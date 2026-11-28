@@ -15,6 +15,7 @@
 //! | `error` | M05 |
 
 pub mod config;
+pub mod forwarding;
 pub mod routing;
 
 use std::net::SocketAddr;
@@ -142,10 +143,8 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     let config = config::load_config(config_path)?;
     let validated = config::validate_config(config).map_err(StartupError::Invalid)?;
 
-    // One client for the process lifetime. Its builder options are refined by
-    // M04-01; building it here proves it can be constructed before any request
-    // arrives.
-    let client = reqwest::Client::builder().build()?;
+    // One client for the process lifetime, shared through the application state.
+    let client = forwarding::build_client()?;
     let state = AppState::new(validated, client);
 
     let address = state.config().address;
