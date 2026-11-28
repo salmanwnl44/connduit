@@ -15,6 +15,7 @@
 //! | `error` | M05 |
 
 pub mod config;
+pub mod error;
 pub mod forwarding;
 pub mod routing;
 
