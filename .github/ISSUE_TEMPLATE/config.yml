@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/salmanwnl44/connduit/security/advisories/new
+    about: Report vulnerabilities privately. Do not open a public issue.
+  - name: Question or design discussion
+    url: https://github.com/salmanwnl44/connduit/discussions
+    about: Ask a question or discuss a design before opening an issue.
+  - name: Contribution guide
+    url: https://github.com/salmanwnl44/connduit/blob/main/CONTRIBUTING.md
+    about: Read the workflow, quality gates, and review rules before contributing.
