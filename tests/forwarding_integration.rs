@@ -465,3 +465,95 @@ fn the_forwarding_path_never_collects_a_body() {
         }
     }
 }
+
+// ---------- failure and cancellation ----------
+
+#[tokio::test]
+async fn a_stream_error_after_headers_does_not_become_a_json_error() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let backend = listener.local_addr().expect("read the backend address");
+
+    let backend_thread = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+        let _ = socket.write_all(b"5\r\nfirst\r\n");
+        let _ = socket.flush();
+        // Close mid-body: no terminating chunk.
+    });
+
+    let state = AppState::new(config_with(&backend, &backend), client());
+    let (base, server) = start_proxy(state).await;
+
+    let response = reqwest::get(format!("{base}/api/users"))
+        .await
+        .expect("headers arrive before the failure");
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    if let Ok(text) = response.text().await {
+        assert!(
+            !text.contains("upstream_error") && !text.contains("internal_error"),
+            "a started response must not be replaced by an error body, got {text:?}"
+        );
+    }
+
+    server.abort();
+    let _ = backend_thread.join();
+}
+
+#[tokio::test]
+async fn a_client_disconnect_does_not_break_the_proxy() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let backend = listener.local_addr().expect("read the backend address");
+
+    let backend_thread = std::thread::spawn(move || {
+        // First connection: stream forever until the client goes away.
+        let (mut first, _) = listener.accept().expect("accept the streaming connection");
+        let mut buffer = [0u8; 2048];
+        let _ = first.read(&mut buffer);
+        let _ = first.write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+        for _ in 0..10_000 {
+            if first
+                .write_all(b"20\r\n0123456789abcdef0123456789abcdef\r\n")
+                .is_err()
+            {
+                break;
+            }
+            if first.flush().is_err() {
+                break;
+            }
+        }
+        drop(first);
+
+        // Second connection: answer normally, proving the proxy still works.
+        let (mut second, _) = listener.accept().expect("accept the second connection");
+        let mut buffer = [0u8; 2048];
+        let _ = second.read(&mut buffer);
+        let _ = second.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nafter");
+        let _ = second.flush();
+    });
+
+    let state = AppState::new(config_with(&backend, &backend), client());
+    let (base, server) = start_proxy(state).await;
+
+    // Read one chunk, then disconnect by dropping the response.
+    let mut first = reqwest::get(format!("{base}/api/users"))
+        .await
+        .expect("the proxy answers");
+    let chunk = first.chunk().await.expect("a chunk arrives");
+    assert!(chunk.is_some(), "the stream must start");
+    drop(first);
+
+    // A second, independent request must still succeed.
+    let second = reqwest::get(format!("{base}/api/users"))
+        .await
+        .expect("the proxy is still healthy");
+
+    assert_eq!(second.status(), StatusCode::OK);
+    assert_eq!(second.text().await.expect("the body reads"), "after");
+
+    server.abort();
+    let _ = backend_thread.join();
+}
