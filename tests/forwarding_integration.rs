@@ -243,3 +243,116 @@ async fn the_query_string_is_preserved() {
 
     server.abort();
 }
+
+// ---------- structured logging ----------
+
+use std::sync::OnceLock;
+
+static LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+
+/// A writer that appends formatted log output to a shared buffer.
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("the log buffer is not poisoned")
+            .extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Installs the capturing subscriber once and returns the shared buffer.
+fn capture_logs() -> Arc<Mutex<Vec<u8>>> {
+    LOGS.get_or_init(|| {
+        let buffer: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::clone(&buffer);
+
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || Sink(Arc::clone(&writer)))
+            .with_max_level(tracing::Level::INFO)
+            .with_ansi(false)
+            .finish();
+
+        let _ = tracing::subscriber::set_global_default(subscriber);
+        buffer
+    })
+    .clone()
+}
+
+#[tokio::test]
+async fn request_logs_carry_the_required_fields_and_no_secrets() {
+    let logs = capture_logs();
+
+    let users = Backend::start("ok", "HTTP/1.1 200 OK");
+    let catalog = Backend::start("unused", "HTTP/1.1 200 OK");
+    let state = AppState::new(config_with(&users.address, &catalog.address), client());
+    let (base, server) = start_proxy(state).await;
+
+    let response = client()
+        .get(format!("{base}/api/users?token=SUPERSECRET"))
+        .header("authorization", "Bearer TOPSECRET")
+        .header("cookie", "session=COOKIESECRET")
+        .send()
+        .await
+        .expect("the proxy answers");
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let captured =
+        String::from_utf8_lossy(&logs.lock().expect("the log buffer is not poisoned")).to_string();
+
+    let line = captured
+        .lines()
+        .find(|line| line.contains("request completed") && line.contains("users-api"))
+        .expect("the request produced a log line");
+
+    // Required fields.
+    assert!(line.contains("route_id=users-api"), "route id: {line}");
+    assert!(line.contains("method=GET"), "method: {line}");
+    assert!(line.contains("status=200"), "status: {line}");
+    assert!(line.contains("duration_ms="), "duration: {line}");
+    assert!(line.contains("outcome=forwarded"), "outcome: {line}");
+
+    // Redaction: no credential, cookie, or query string may reach the log.
+    for secret in ["SUPERSECRET", "TOPSECRET", "COOKIESECRET", "token="] {
+        assert!(
+            !captured.contains(secret),
+            "logs must not contain {secret:?}"
+        );
+    }
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn error_requests_log_their_outcome() {
+    let logs = capture_logs();
+
+    let users = Backend::start("ok", "HTTP/1.1 200 OK");
+    let catalog = Backend::start("unused", "HTTP/1.1 200 OK");
+    let state = AppState::new(config_with(&users.address, &catalog.address), client());
+    let (base, server) = start_proxy(state).await;
+
+    let response = reqwest::get(format!("{base}/definitely-not-a-route"))
+        .await
+        .expect("the proxy answers");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    let captured =
+        String::from_utf8_lossy(&logs.lock().expect("the log buffer is not poisoned")).to_string();
+
+    assert!(
+        captured
+            .lines()
+            .any(|line| line.contains("outcome=route_not_found") && line.contains("status=404")),
+        "a 404 must log its outcome"
+    );
+
+    server.abort();
+}

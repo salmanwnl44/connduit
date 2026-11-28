@@ -177,6 +177,12 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
         .await
         .map_err(|source| StartupError::Bind { address, source })?;
 
+    tracing::info!(
+        address = %address,
+        config_path = %config_path.display(),
+        "listening"
+    );
+
     serve(listener, state).await
 }
 
@@ -230,27 +236,64 @@ async fn shutdown_signal() {
 /// path from the URI without allocating and clones the method only because the
 /// resolver needs an owned comparison value.
 async fn handle(State(state): State<AppState>, request: Request<Body>) -> Response {
+    let started = std::time::Instant::now();
+    let method = request.method().clone();
+
+    let (response, route_id, outcome) = decide(&state, request, &method).await;
+
+    // One structured event per request. The path is deliberately absent: it can
+    // carry tokens, and the route identifier is the stable, bounded label.
+    tracing::info!(
+        route_id = %route_id,
+        method = %method,
+        status = response.status().as_u16(),
+        duration_ms = started.elapsed().as_millis() as u64,
+        outcome = %outcome,
+        "request completed"
+    );
+
+    response
+}
+
+/// Resolves the request and produces the response plus its log metadata.
+async fn decide(
+    state: &AppState,
+    request: Request<Body>,
+    method: &Method,
+) -> (Response, String, &'static str) {
     // An absolute-form target carries a scheme; only origin-form is accepted.
     // Hyper parses it before this point, so the check lives here.
     if request.uri().scheme().is_some() {
-        return GatewayError::BadRequest.into_response();
+        return (
+            GatewayError::BadRequest.into_response(),
+            "-".to_owned(),
+            "bad_request",
+        );
     }
 
-    let method = request.method().clone();
     let path = request.uri().path().to_owned();
 
     if !path.starts_with('/') {
-        return GatewayError::BadRequest.into_response();
+        return (
+            GatewayError::BadRequest.into_response(),
+            "-".to_owned(),
+            "bad_request",
+        );
     }
+
     let path_and_query = request
         .uri()
         .path_and_query()
         .map(|value| value.as_str().to_owned())
         .unwrap_or_else(|| "/".to_owned());
 
-    match state.routes().resolve(&path, &method) {
-        RouteMatch::NotFound => GatewayError::RouteNotFound.into_response(),
-        RouteMatch::MethodNotAllowed { allow, .. } => {
+    match state.routes().resolve(&path, method) {
+        RouteMatch::NotFound => (
+            GatewayError::RouteNotFound.into_response(),
+            "-".to_owned(),
+            "route_not_found",
+        ),
+        RouteMatch::MethodNotAllowed { allow, route } => {
             let mut response = GatewayError::MethodNotAllowed.into_response();
 
             // `allow` holds validated method tokens, so this value cannot fail to
@@ -264,11 +307,13 @@ async fn handle(State(state): State<AppState>, request: Request<Body>) -> Respon
                 response.headers_mut().insert(ALLOW, value);
             }
 
-            response
+            (response, route.id.clone(), "method_not_allowed")
         }
         RouteMatch::Matched(route) => {
+            let route_id = route.id.clone();
             let upstream_id = route.upstream.clone();
-            forward(&state, request, &path_and_query, &upstream_id).await
+            let (response, outcome) = forward(state, request, &path_and_query, &upstream_id).await;
+            (response, route_id, outcome)
         }
     }
 }
@@ -283,7 +328,7 @@ async fn forward(
     request: Request<Body>,
     path_and_query: &str,
     upstream_id: &str,
-) -> Response {
+) -> (Response, &'static str) {
     // Validation guarantees the reference resolves; treat a miss as internal.
     let Some(upstream) = state
         .config()
@@ -291,12 +336,12 @@ async fn forward(
         .iter()
         .find(|candidate| candidate.id == upstream_id)
     else {
-        return GatewayError::Internal.into_response();
+        return (GatewayError::Internal.into_response(), "internal_error");
     };
 
     let target = match forwarding::build_upstream_uri(&upstream.url, path_and_query) {
         Ok(target) => target,
-        Err(_) => return GatewayError::BadRequest.into_response(),
+        Err(_) => return (GatewayError::BadRequest.into_response(), "bad_request"),
     };
 
     let (parts, body) = request.into_parts();
@@ -308,11 +353,11 @@ async fn forward(
     }
 
     let Ok(http_request) = builder.body(forwarding::stream_body(body)) else {
-        return GatewayError::BadRequest.into_response();
+        return (GatewayError::BadRequest.into_response(), "bad_request");
     };
 
     let Ok(request) = reqwest::Request::try_from(http_request) else {
-        return GatewayError::Internal.into_response();
+        return (GatewayError::Internal.into_response(), "internal_error");
     };
 
     match state.upstream().execute(request).await {
@@ -322,10 +367,14 @@ async fn forward(
             let mut relayed = Response::new(Body::from_stream(response.bytes_stream()));
             *relayed.status_mut() = status;
             *relayed.headers_mut() = headers;
-            relayed
+            (relayed, "forwarded")
         }
-        Err(forwarding::UpstreamError::Timeout(_)) => GatewayError::Timeout.into_response(),
-        Err(forwarding::UpstreamError::Transport(_)) => GatewayError::Upstream.into_response(),
+        Err(forwarding::UpstreamError::Timeout(_)) => {
+            (GatewayError::Timeout.into_response(), "upstream_timeout")
+        }
+        Err(forwarding::UpstreamError::Transport(_)) => {
+            (GatewayError::Upstream.into_response(), "upstream_error")
+        }
     }
 }
 
