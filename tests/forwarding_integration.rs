@@ -307,9 +307,15 @@ async fn request_logs_carry_the_required_fields_and_no_secrets() {
     let captured =
         String::from_utf8_lossy(&logs.lock().expect("the log buffer is not poisoned")).to_string();
 
+    // Other tests log concurrently into the same buffer, so select the line by
+    // route *and* method rather than by route alone.
     let line = captured
         .lines()
-        .find(|line| line.contains("request completed") && line.contains("users-api"))
+        .find(|line| {
+            line.contains("request completed")
+                && line.contains("route_id=users-api")
+                && line.contains("method=GET")
+        })
         .expect("the request produced a log line");
 
     // Required fields.
@@ -355,4 +361,107 @@ async fn error_requests_log_their_outcome() {
     );
 
     server.abort();
+}
+
+// ---------- streaming shape ----------
+
+/// Serves one response with chunked framing and the supplied chunks.
+fn chunked_backend(chunks: Vec<Vec<u8>>) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let address = listener.local_addr().expect("read the backend address");
+
+    let handle = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+        for chunk in chunks {
+            let header = format!("{:x}\r\n", chunk.len());
+            let _ = socket.write_all(header.as_bytes());
+            let _ = socket.write_all(&chunk);
+            let _ = socket.write_all(b"\r\n");
+            let _ = socket.flush();
+        }
+        let _ = socket.write_all(b"0\r\n\r\n");
+        let _ = socket.flush();
+    });
+
+    (address, handle)
+}
+
+#[tokio::test]
+async fn an_unknown_length_response_is_relayed() {
+    let chunks = vec![b"alpha".to_vec(), b"-beta-".to_vec(), b"gamma".to_vec()];
+    let (backend, backend_thread) = chunked_backend(chunks);
+
+    let config = config_with(&backend, &backend);
+    let state = AppState::new(config, client());
+    let (base, server) = start_proxy(state).await;
+
+    let response = reqwest::get(format!("{base}/api/users"))
+        .await
+        .expect("the proxy answers");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.text().await.expect("the body reads"),
+        "alpha-beta-gamma"
+    );
+
+    server.abort();
+    let _ = backend_thread.join();
+}
+
+#[tokio::test]
+async fn a_large_body_is_relayed_without_truncation() {
+    // 1 MiB in 8 KiB chunks: large enough that buffering would be obvious,
+    // small enough to keep the suite fast.
+    const CHUNK: usize = 8 * 1024;
+    const CHUNKS: usize = 128;
+
+    let chunks: Vec<Vec<u8>> = (0..CHUNKS)
+        .map(|index| vec![(index % 251) as u8; CHUNK])
+        .collect();
+    let expected: Vec<u8> = chunks.concat();
+
+    let (backend, backend_thread) = chunked_backend(chunks);
+
+    let config = config_with(&backend, &backend);
+    let state = AppState::new(config, client());
+    let (base, server) = start_proxy(state).await;
+
+    let response = reqwest::get(format!("{base}/api/users"))
+        .await
+        .expect("the proxy answers");
+
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let received = response.bytes().await.expect("the body reads");
+    assert_eq!(received.len(), expected.len(), "the body must arrive whole");
+    assert_eq!(received.as_ref(), expected.as_slice(), "no byte may change");
+
+    server.abort();
+    let _ = backend_thread.join();
+}
+
+#[test]
+fn the_forwarding_path_never_collects_a_body() {
+    // A source-level guard: the streaming adapters must be the only way bodies
+    // move. Reading the whole body would defeat them.
+    let sources = [
+        ("src/forwarding.rs", include_str!("../src/forwarding.rs")),
+        ("src/lib.rs", include_str!("../src/lib.rs")),
+    ];
+
+    let forbidden = ["bytes().await", "text().await", "json().await"];
+
+    for (name, source) in sources {
+        for pattern in forbidden {
+            assert!(
+                !source.contains(pattern),
+                "{name} must not call {pattern}: bodies are streamed, never collected"
+            );
+        }
+    }
 }
