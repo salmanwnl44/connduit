@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use connduit::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 use connduit::{AppState, StartupError, run, serve};
 use http::Method;
+use reqwest::StatusCode;
 use tokio::net::TcpListener;
 
 const VALID: &str = r#"
@@ -104,8 +105,80 @@ async fn a_request_reaches_the_handler() {
         .await
         .expect("the server must answer");
 
-    // The placeholder handler answers 501 until M03-03 wires the router.
-    assert_eq!(response.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
+    // The route matches, so the placeholder answers 501 until M04 forwards.
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    let body = response.text().await.expect("the body reads");
+    assert!(
+        body.contains("users-api"),
+        "the placeholder must name the matched route, got: {body}"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_unknown_path_is_404() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = listener.local_addr().expect("read the local address");
+
+    let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
+
+    let response = reqwest::get(format!("http://{address}/not-a-route"))
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_denied_method_is_405_with_allow() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = listener.local_addr().expect("read the local address");
+
+    let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
+
+    let response = client()
+        .post(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(
+        response
+            .headers()
+            .get("allow")
+            .and_then(|value| value.to_str().ok()),
+        Some("GET"),
+        "the Allow header must list exactly the configured methods"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_path_match_with_a_denied_method_is_not_404() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = listener.local_addr().expect("read the local address");
+
+    let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
+
+    let response = client()
+        .delete(format!("http://{address}/api/users/42"))
+        .send()
+        .await
+        .expect("the server must answer");
+
+    // The path exists; only the method is wrong.
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
 
     server.abort();
 }
@@ -123,7 +196,8 @@ async fn the_server_binds_the_configured_address() {
         .await
         .expect("the server must answer");
 
-    assert_eq!(response.status(), reqwest::StatusCode::NOT_IMPLEMENTED);
+    // No route matches, so the listener is proven live by a real 404.
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 
     server.abort();
 }

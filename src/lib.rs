@@ -22,9 +22,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::http::StatusCode;
-use axum::response::IntoResponse;
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderValue, Request, StatusCode, header::ALLOW};
+use axum::response::{IntoResponse, Response};
+use http::Method;
 use tokio::net::TcpListener;
+
+use routing::RouteMatch;
 
 /// Process-wide state shared by every request.
 ///
@@ -160,21 +165,55 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
 ///
 /// Returns [`StartupError::Serve`] when the server stops with an I/O failure.
 pub async fn serve(listener: TcpListener, state: AppState) -> Result<(), StartupError> {
-    let app = Router::new().fallback(placeholder).with_state(state);
+    let app = Router::new().fallback(handle).with_state(state);
     axum::serve(listener, app).await?;
     Ok(())
 }
 
-/// Temporary handler until request routing lands in M03-03.
+/// Handles one request: resolve the route, then answer.
 ///
-/// It answers every request with `501 Not Implemented`, which is the honest
-/// status for a server that has not implemented request handling. It is replaced
-/// by the real router in the next issue and never ships.
-async fn placeholder() -> impl IntoResponse {
-    (
-        StatusCode::NOT_IMPLEMENTED,
-        "connduit: request handling is not implemented yet",
-    )
+/// Every request reaches this function, so it must never panic. It borrows the
+/// path from the URI without allocating and clones the method only because the
+/// resolver needs an owned comparison value.
+async fn handle(State(state): State<AppState>, request: Request<Body>) -> Response {
+    let method = request.method().clone();
+    let path = request.uri().path();
+
+    match state.routes().resolve(path, &method) {
+        RouteMatch::NotFound => text_response(StatusCode::NOT_FOUND, "route_not_found"),
+        RouteMatch::MethodNotAllowed { allow, .. } => {
+            let mut response = text_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+
+            // `allow` holds validated method tokens, so this value cannot fail to
+            // serialize; guard anyway rather than panicking on request input.
+            let joined = allow
+                .iter()
+                .map(Method::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if let Ok(value) = HeaderValue::from_str(&joined) {
+                response.headers_mut().insert(ALLOW, value);
+            }
+
+            response
+        }
+        RouteMatch::Matched(route) => {
+            // Forwarding arrives in M04. Until then a matched route says so
+            // instead of pretending to proxy.
+            text_response(
+                StatusCode::NOT_IMPLEMENTED,
+                format!("forwarding is not implemented yet (route {})", route.id),
+            )
+        }
+    }
+}
+
+/// Builds a plain-text response.
+///
+/// The JSON error contract replaces this body in M05; the status codes and the
+/// `Allow` header are already final.
+fn text_response(status: StatusCode, body: impl Into<String>) -> Response {
+    (status, body.into()).into_response()
 }
 
 #[cfg(test)]
