@@ -14,6 +14,8 @@ use http::header::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
 
+use axum::body::Body;
+
 /// A failure while preparing a request for the upstream.
 #[derive(Debug, thiserror::Error)]
 pub enum ForwardError {
@@ -190,6 +192,16 @@ fn filter(headers: &HeaderMap, drop_host: bool) -> HeaderMap {
     filtered
 }
 
+/// Wraps an inbound body as a streaming upstream body.
+///
+/// The body is never collected: [`reqwest::Body::wrap_stream`] forwards each
+/// chunk as it arrives, so memory use is bounded by the chunk size rather than
+/// the request size. The outbound request therefore has no `Content-Length` and
+/// uses chunked framing.
+pub fn stream_body(body: Body) -> reqwest::Body {
+    reqwest::Body::wrap_stream(body.into_data_stream())
+}
+
 #[cfg(test)]
 mod tests {
     use axum::Router;
@@ -200,7 +212,7 @@ mod tests {
 
     use super::{
         ForwardError, build_client, build_upstream_uri, filter_request_headers,
-        filter_response_headers,
+        filter_response_headers, stream_body,
     };
     use http::{
         HeaderMap, HeaderValue,
@@ -501,5 +513,70 @@ mod tests {
         let filtered = filter_response_headers(&headers(&[("set-cookie", "a=1")]));
 
         assert!(filtered.contains_key("set-cookie"));
+    }
+
+    #[tokio::test]
+    async fn streams_the_body_without_a_content_length() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::body::{Body, Bytes};
+        use axum::routing::post;
+        use http::HeaderMap;
+
+        type Captured = Arc<Mutex<Option<(HeaderMap, Bytes)>>>;
+
+        let captured: Captured = Arc::new(Mutex::new(None));
+        let store = Arc::clone(&captured);
+
+        let app = Router::new().route(
+            "/upload",
+            post(move |headers: HeaderMap, body: Bytes| {
+                let store = Arc::clone(&store);
+                async move {
+                    *store.lock().expect("the capture lock is not poisoned") =
+                        Some((headers, body));
+                    StatusCode::OK
+                }
+            }),
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind an ephemeral port");
+        let address = listener.local_addr().expect("read the local address");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let response = build_client()
+            .expect("the client builds")
+            .post(format!("http://{address}/upload"))
+            .body(stream_body(Body::from("hello streaming world")))
+            .send()
+            .await
+            .expect("the request completes");
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let (headers, body) = captured
+            .lock()
+            .expect("the capture lock is not poisoned")
+            .take()
+            .expect("the upstream received the request");
+
+        assert_eq!(body.as_ref(), b"hello streaming world");
+        assert!(
+            !headers.contains_key("content-length"),
+            "a streamed body must not carry a content length"
+        );
+        assert_eq!(
+            headers
+                .get("transfer-encoding")
+                .and_then(|value| value.to_str().ok()),
+            Some("chunked"),
+            "a streamed body must use chunked framing"
+        );
+
+        server.abort();
     }
 }
