@@ -1,0 +1,286 @@
+# Testing Strategy
+
+**Status:** Binding
+**Owner:** Maintainer
+**Scope:** unit, integration, contract, property, fuzz, load, and security testing.
+
+Tests are the evidence that the gateway behaves correctly under conditions we cannot manually reproduce. The strategy favors a small number of high-signal tests over a large number of shallow ones.
+
+---
+
+## 1. Principles
+
+1. **Test behavior, not implementation.** Assert observable outcomes: status, headers, body, route decision, connection reuse.
+2. **Determinism is mandatory.** No `sleep`, no wall-clock races, no shared mutable state, no public network.
+3. **Isolation.** Each test owns its ports, fixtures, and upstream. Bind to port `0`.
+4. **Fast feedback.** Unit tests run in milliseconds; integration tests in seconds. Slow suites are marked and run in CI, not on every save.
+5. **Failure messages are diagnostic.** A failing test should say what was expected, what happened, and with which input.
+6. **Coverage is a diagnostic, not a goal.** A test that executes code without asserting behavior is noise.
+
+---
+
+## 2. Test layers
+
+| Layer | Location | Scope | Speed | Required for |
+|---|---|---|---|---|
+| Unit | `src/**` `#[cfg(test)]` | Pure functions, parsing, mapping | ms | Every behavior |
+| Integration | `tests/` | Real TCP, local upstream, full request path | s | Every feature |
+| Contract | `tests/contract/` | RFC semantics, header matrix, status codes | s | Protocol behavior |
+| Property | `tests/property/` | Invariants over generated inputs | s–min | Normalization, routing |
+| Fuzz | `fuzz/` | Parser robustness, panic freedom | min–hours | Before v0.1 |
+| Load/soak | `benches/`, `tests/load/` | Throughput, latency, memory, FDs | min | Before release |
+| Security | `tests/security/` | Smuggling, traversal, injection | s | Security-sensitive change |
+
+---
+
+## 3. What to test
+
+### 3.1 Routing and normalization
+
+- exact match wins over prefix match;
+- longest segment prefix wins among prefixes;
+- segment boundaries are respected (`/api` does not match `/apix`);
+- method mismatch returns `405` with a correct `Allow` header;
+- unknown path returns `404`;
+- normalization is idempotent;
+- encoded separators do not change route selection;
+- query strings are preserved byte-for-byte;
+- unreserved characters are preserved;
+- traversal attempts are rejected or normalized per spec;
+- duplicate slashes and dot segments follow the specified order.
+
+Use a **golden table**: input path, expected normalized path, expected route. One row per case, reviewed like code.
+
+### 3.2 Forwarding
+
+- request-line and headers are forwarded per RFC 9110/9112;
+- hop-by-hop headers are removed;
+- `Connection` tokens are honored;
+- `Content-Length` and `Transfer-Encoding` conflicts are rejected;
+- duplicate and obs-fold headers follow the spec;
+- body streaming works above the buffer budget;
+- response status, headers, and body are preserved;
+- trailers are handled or explicitly rejected;
+- upstream connection reuse is observable;
+- a stale reused connection triggers exactly one retry for idempotent requests;
+- non-idempotent requests are never retried;
+- timeouts fire at the specified phases.
+
+### 3.3 Resource governance
+
+- in-flight limit returns `503` at the boundary, not a panic;
+- file-descriptor budget is enforced;
+- buffer pool never exceeds its bound;
+- graceful shutdown drains and exits within the deadline;
+- cancellation does not leak a connection.
+
+### 3.4 Configuration
+
+- valid configuration loads;
+- unknown keys are rejected;
+- invalid values fail closed with a useful diagnostic;
+- secrets are not present in `Debug` output or logs;
+- defaults are applied and documented.
+
+### 3.5 Error mapping
+
+- every error variant maps to the intended status;
+- internal detail is absent from the response;
+- the correlation ID is present in logs and, if specified, the response;
+- no double logging.
+
+---
+
+## 4. Test structure and naming
+
+```rust
+#[test]
+fn exact_match_wins_over_prefix_match() {
+    // Arrange
+    // Act
+    // Assert
+}
+```
+
+- Names describe the behavior: `method_mismatch_returns_405_with_allow_header`.
+- One behavior per test. Multiple assertions are fine when they describe one outcome.
+- Use helpers for fixtures, not for hiding the behavior under test.
+- Keep the arrange/act/assert structure visible.
+
+Integration test layout:
+
+```text
+tests/
+  routing/
+    exact_match.rs
+    prefix_match.rs
+    normalization.rs
+  forwarding/
+    headers.rs
+    streaming.rs
+    retry.rs
+  security/
+    smuggling.rs
+    traversal.rs
+  common/
+    upstream.rs      # local test server
+    fixtures.rs      # config and request builders
+```
+
+`tests/common` is a module, not a test target. Use `mod common;` and keep helpers free of assertions that belong in the test.
+
+---
+
+## 5. Determinism rules
+
+- **No `sleep`.** Use Tokio's paused time (`start_paused = true`) or explicit synchronization.
+- **No public network.** Use a local upstream bound to `127.0.0.1:0`.
+- **No shared ports.** Let the OS assign a port and read it back.
+- **No shared files** without a unique temporary directory per test.
+- **No ordering assumptions** between tests.
+- **No reliance on hash iteration order.** Sort or use an ordered structure.
+- **No wall-clock assertions.** Inject a clock or use paused time.
+- **No retries to hide flakiness.** A flaky test is a defect.
+
+---
+
+## 6. Property-based testing
+
+Use property tests for invariants that are hard to enumerate:
+
+- normalization is idempotent: `normalize(normalize(p)) == normalize(p)`;
+- normalization never panics on arbitrary bytes;
+- route selection is deterministic for the same table and path;
+- exact match is never shadowed by a prefix;
+- a matched route always has a method decision;
+- query preservation: parse and re-emit yields the same bytes.
+
+Properties must be paired with at least one example-based test that documents the expected behavior. A property test that passes vacuously is worse than no test.
+
+---
+
+## 7. Fuzzing
+
+Fuzz targets are required before v0.1 for:
+
+- request-line parsing;
+- header parsing and folding;
+- path normalization;
+- configuration parsing;
+- chunked transfer decoding.
+
+Requirements:
+
+- No panic, abort, or unbounded allocation on any input.
+- Run for at least 24 hours in CI/nightly before a release; 72 hours before v0.1.
+- Keep a corpus of minimized regressions in `fuzz/corpus/`.
+- Every crash becomes a regression test, not just a corpus entry.
+
+---
+
+## 8. Load, soak, and chaos
+
+Before a release:
+
+- **Baseline:** throughput and p50/p95/p99 latency at a defined concurrency.
+- **Soak:** 24 hours at steady load; memory and FD usage must be flat.
+- **Spike:** sudden concurrency increase; behavior must be fail-fast and recover.
+- **Chaos:** upstream latency, connection resets, and half-closed connections; retries and timeouts must behave as specified.
+
+Record the environment, tool, command, and variance. A benchmark without a baseline is not evidence.
+
+---
+
+## 9. Security testing
+
+- Request-smuggling matrix: `CL.TE`, `TE.CL`, duplicate `Content-Length`, obfuscated `Transfer-Encoding`, whitespace variants.
+- Path traversal and normalization confusion.
+- Header injection via CRLF in values.
+- Host header poisoning.
+- Oversized headers and bodies.
+- Slowloris and idle connection behavior.
+- Error responses do not leak internals.
+
+See `docs/security/THREAT_MODEL.md` for the threat list.
+
+---
+
+## 10. Coverage
+
+| Area | Target |
+|---|---|
+| Overall line coverage | ≥ 80% |
+| Routing, normalization, headers | ≥ 90% branch |
+| Forwarding error and retry paths | ≥ 90% branch |
+| Config validation | ≥ 90% branch |
+
+Rules:
+
+- Coverage is reported, not gamed.
+- Exclusions require a written justification.
+- A coverage decrease needs an explanation in the PR.
+- Mutation testing is encouraged for critical modules.
+
+---
+
+## 11. CI matrix
+
+| Job | Channel | OS | Blocking |
+|---|---|---|---|
+| Format | stable | Linux | Yes |
+| Clippy | stable | Linux | Yes |
+| Test | stable | Linux, Windows, macOS | Yes |
+| MSRV check | MSRV | Linux | Yes |
+| Docs | stable | Linux | Yes |
+| Deny / audit | stable | Linux | Yes |
+| Fuzz (short) | nightly | Linux | No, until pre-release |
+| Benchmarks | stable | Linux | No, until baseline |
+
+Nightly-only features are not allowed in the main build. If a tool requires nightly, it runs as a separate non-blocking job until the project explicitly adopts nightly.
+
+---
+
+## 12. Flaky tests
+
+1. Label the test and open an issue within one working day.
+2. Quarantine it for at most 14 days.
+3. Fix the root cause or delete the test. Do not leave it skipped indefinitely.
+4. A flaky test in a release gate blocks the release until resolved or explicitly waived.
+
+---
+
+## 13. Required tests by change type
+
+| Change | Minimum tests |
+|---|---|
+| New route behavior | Unit + integration + golden table row |
+| Header handling | Contract matrix + smuggling regression |
+| Retry or timeout | Fault-injection integration test with paused time |
+| Config key | Valid/invalid unit tests + startup integration |
+| Error mapping | Unit test per variant + response assertion |
+| Performance change | Benchmark before/after |
+| Dependency upgrade | Full suite + deny/audit |
+| Security fix | Regression test that fails before the fix |
+
+---
+
+## 14. What not to test
+
+- Private implementation details that are free to change.
+- Generated code or third-party crates.
+- Trivial getters and setters.
+- The exact wording of log messages (assert fields and levels instead).
+- Behavior that is explicitly unspecified in `DESIGN.md`.
+
+---
+
+## 15. Test review checklist
+
+- [ ] The test fails for the right reason before the fix.
+- [ ] It asserts observable behavior, not internals.
+- [ ] It is deterministic and isolated.
+- [ ] It covers the failure mode, not just the happy path.
+- [ ] It uses synthetic data and no secrets.
+- [ ] It has a diagnostic failure message.
+- [ ] It is in the correct layer and location.
+- [ ] It does not duplicate an existing test.

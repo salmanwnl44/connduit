@@ -1,0 +1,16 @@
+#!/bin/sh
+# Fast local gate. Install with:
+#   git config core.hooksPath .githooks
+#
+# This hook intentionally runs only the fast checks. Dependency policy and
+# security audits run in CI, where the tools are installed and pinned.
+set -eu
+
+echo "==> cargo fmt --check"
+cargo fmt --all -- --check
+
+echo "==> cargo clippy -D warnings"
+cargo clippy --all-targets --all-features -- -D warnings
+
+echo "==> cargo test"
+cargo test --all-features

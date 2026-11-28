@@ -1,0 +1,13 @@
+# Default owner for everything in the repository.
+* @salmanwnl44
+
+# Security and governance surfaces require explicit review.
+/SECURITY.md @salmanwnl44
+/AGENTS.md @salmanwnl44
+/CONTRIBUTING.md @salmanwnl44
+/docs/security/ @salmanwnl44
+/docs/llmops/ @salmanwnl44
+/.github/workflows/ @salmanwnl44
+/Cargo.toml @salmanwnl44
+/deny.toml @salmanwnl44
+/rust-toolchain.toml @salmanwnl44

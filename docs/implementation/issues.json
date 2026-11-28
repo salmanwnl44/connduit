@@ -1,0 +1,850 @@
+{
+  "labels": [
+    { "name": "module:m00", "color": "1D76DB", "description": "Foundation: crate, toolchain, CI" },
+    { "name": "module:m01", "color": "0E8A16", "description": "Configuration" },
+    { "name": "module:m02", "color": "5319E7", "description": "Routing" },
+    { "name": "module:m03", "color": "B60205", "description": "Server and lifecycle" },
+    { "name": "module:m04", "color": "D93F0B", "description": "Forwarding" },
+    { "name": "module:m05", "color": "FBCA04", "description": "Errors and observability" },
+    { "name": "module:m06", "color": "006B75", "description": "Verification and release" },
+    { "name": "type:feature", "color": "0E8A16", "description": "New behavior" },
+    { "name": "type:test", "color": "FBCA04", "description": "Test coverage" },
+    { "name": "type:chore", "color": "BFD4F2", "description": "Build, tooling, CI" },
+    { "name": "type:docs", "color": "0075CA", "description": "Documentation" },
+    { "name": "type:security", "color": "B60205", "description": "Security-relevant change" },
+    { "name": "priority:p0", "color": "B60205", "description": "Blocks the vertical slice" },
+    { "name": "priority:p1", "color": "D93F0B", "description": "Required before release" },
+    { "name": "priority:p2", "color": "FBCA04", "description": "Nice to have; may slip" },
+    { "name": "area:foundation", "color": "C5DEF5", "description": "Build and repository setup" },
+    { "name": "area:config", "color": "BFDADC", "description": "TOML schema and validation" },
+    { "name": "area:routing", "color": "D4C5F9", "description": "Path and method matching" },
+    { "name": "area:server", "color": "F9D0C4", "description": "Listener, state, shutdown" },
+    { "name": "area:forwarding", "color": "FEF2C0", "description": "Upstream client, headers, bodies" },
+    { "name": "area:errors", "color": "F7C6C7", "description": "Error taxonomy and mapping" },
+    { "name": "area:observability", "color": "C2E0C6", "description": "Logs and redaction" },
+    { "name": "area:ci", "color": "E6E6E6", "description": "Continuous integration" },
+    { "name": "area:release", "color": "D4C5F9", "description": "Release verification" },
+    { "name": "tracking", "color": "000000", "description": "Module tracking issue" }
+  ],
+  "modules": [
+    {
+      "id": "M00",
+      "name": "Foundation",
+      "goal": "Make the crate build reproducibly with the approved toolchain, lints, and CI.",
+      "exit": "fmt, check, test, and clippy pass on a clean checkout; CI runs the same commands.",
+      "labels": ["module:m00", "area:foundation"]
+    },
+    {
+      "id": "M01",
+      "name": "Configuration",
+      "goal": "Load and validate the TOML contract before the listener binds.",
+      "exit": "Every invalid fixture fails before bind with a field-level diagnostic; the example config passes.",
+      "labels": ["module:m01", "area:config"]
+    },
+    {
+      "id": "M02",
+      "name": "Routing",
+      "goal": "Select a route deterministically by path prefix and method.",
+      "exit": "Table-driven tests cover exact, child, root, case, percent-encoded, overlap, 404, and 405 cases.",
+      "labels": ["module:m02", "area:routing"]
+    },
+    {
+      "id": "M03",
+      "name": "Server",
+      "goal": "Run one Axum listener with immutable shared state and clean lifecycle behavior.",
+      "exit": "Requests reach the handler; bind failure and Ctrl+C behave correctly.",
+      "labels": ["module:m03", "area:server"]
+    },
+    {
+      "id": "M04",
+      "name": "Forwarding",
+      "goal": "Forward streamed requests to one origin-only upstream and stream the response back.",
+      "exit": "Two routes reach two local backends without full-body buffering; the 10s header deadline maps correctly.",
+      "labels": ["module:m04", "area:forwarding"]
+    },
+    {
+      "id": "M05",
+      "name": "Errors and Observability",
+      "goal": "Map failures to stable JSON errors and emit safe structured logs.",
+      "exit": "400, 404, 405, 500, 502, and 504 are tested; logs contain required fields and no secrets.",
+      "labels": ["module:m05", "area:errors", "area:observability"]
+    },
+    {
+      "id": "M06",
+      "name": "Verification and Release",
+      "goal": "Prove the release statement with streaming, failure, and clean-checkout checks.",
+      "exit": "All quality gates pass from a clean checkout; README and CHANGELOG match tested behavior.",
+      "labels": ["module:m06", "area:release"]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "M00-01",
+      "title": "Create crate skeleton and manifest",
+      "module": "M00",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:foundation"],
+      "depends": [],
+      "files": ["Cargo.toml", "Cargo.lock", "src/lib.rs", "src/main.rs"],
+      "scope": [
+        "Create the `connduit` package with edition 2024 and MSRV 1.85.",
+        "Add `src/lib.rs` with the module surface and a library entry point.",
+        "Add a thin `src/main.rs` that calls the library entry point.",
+        "Set `publish = false` and the package metadata."
+      ],
+      "out": [
+        "No gateway behavior.",
+        "No dependencies beyond the approved baseline.",
+        "No CI or release workflow."
+      ],
+      "notes": [
+        "Use the flat layout in `docs/implementation/MODULE_MAP.md`.",
+        "Keep `main` thin; startup logic belongs in `lib`.",
+        "Do not create empty placeholder modules.",
+        "Until M03, `main` should exit non-zero with a clear 'not implemented' message."
+      ],
+      "acceptance": [
+        "`cargo check --all-targets` succeeds on a clean checkout.",
+        "`cargo run` exits non-zero with a clear message until M03.",
+        "`Cargo.lock` is committed."
+      ],
+      "tests": [
+        "`cargo check --all-targets`",
+        "`cargo test --all-targets` (0 tests is acceptable at this stage)"
+      ],
+      "refs": [
+        "versions/connduit-v0.0.1-engineering-pack/docs/ARCHITECTURE.md",
+        "versions/connduit-v0.0.1-engineering-pack/Cargo.toml.example"
+      ]
+    },
+    {
+      "id": "M00-02",
+      "title": "Configure toolchain, formatting, and lints",
+      "module": "M00",
+      "type": "chore",
+      "priority": "P0",
+      "labels": ["area:foundation", "area:ci"],
+      "depends": ["M00-01"],
+      "files": ["rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "Cargo.toml"],
+      "scope": [
+        "Pin the stable toolchain with rustfmt and clippy.",
+        "Add rustfmt and clippy configuration.",
+        "Add `[lints.rust] unsafe_code = 'forbid'` and `missing_docs = 'warn'`.",
+        "Add `[lints.clippy] all = 'warn'`.",
+        "Add a release profile."
+      ],
+      "out": ["No behavior changes.", "No dependency changes."],
+      "notes": [
+        "CI promotes warnings to errors with `-D warnings`.",
+        "`missing_docs` will fail the build for undocumented public items."
+      ],
+      "acceptance": [
+        "`cargo fmt --all -- --check` passes.",
+        "`cargo clippy --all-targets --all-features -- -D warnings` passes."
+      ],
+      "tests": ["`cargo fmt --all -- --check`", "`cargo clippy --all-targets --all-features -- -D warnings`"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/Cargo.toml.example"]
+    },
+    {
+      "id": "M00-03",
+      "title": "Add CI quality gates and repository hygiene",
+      "module": "M00",
+      "type": "chore",
+      "priority": "P0",
+      "labels": ["area:foundation", "area:ci"],
+      "depends": ["M00-02"],
+      "files": [".github/workflows/ci.yml", ".gitignore", ".editorconfig", ".gitattributes", "deny.toml"],
+      "scope": [
+        "Add CI jobs for fmt, clippy, tests on Linux/Windows/macOS, MSRV 1.85, docs, cargo-deny, and cargo-audit.",
+        "Ignore build output, local state, and secrets.",
+        "Enforce LF line endings.",
+        "Add dependency and license policy."
+      ],
+      "out": ["No release workflow.", "No deployment."],
+      "notes": [
+        "Use `--locked` for reproducible builds.",
+        "The MSRV job must override `rust-toolchain.toml` with `cargo +1.85.0`.",
+        "Keep the workflow readable; one job per concern."
+      ],
+      "acceptance": [
+        "CI runs on push and pull request.",
+        "All jobs pass on the initial commit.",
+        "`cargo deny check` and `cargo audit` are configured."
+      ],
+      "tests": ["CI run", "`cargo deny check`", "`cargo audit`"],
+      "refs": ["docs/engineering/QUALITY_GATES.md"]
+    },
+    {
+      "id": "M01-01",
+      "title": "Implement `--config <PATH>` CLI entry",
+      "module": "M01",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:config"],
+      "depends": ["M00-01"],
+      "files": ["src/main.rs", "src/lib.rs"],
+      "scope": [
+        "Parse `--config <PATH>` with clap derive.",
+        "Print a clear usage error when the argument is missing.",
+        "Return non-zero on startup failure.",
+        "Wire the path to configuration loading."
+      ],
+      "out": ["No environment-variable interpolation.", "No default config path.", "No hot reload."],
+      "notes": [
+        "The address is required in the config; do not add a CLI address override.",
+        "Do not add a `--version` behavior beyond what clap provides by default."
+      ],
+      "acceptance": [
+        "`--help` succeeds.",
+        "Missing `--config` exits non-zero with a usage message.",
+        "A valid path reaches configuration loading."
+      ],
+      "tests": ["CLI unit or integration test", "Manual `cargo run -- --help`"],
+      "refs": [
+        "versions/connduit-v0.0.1-engineering-pack/docs/PRODUCT_SCOPE.md",
+        "versions/connduit-v0.0.1-engineering-pack/DESIGN.md"
+      ]
+    },
+    {
+      "id": "M01-02",
+      "title": "Define typed configuration model",
+      "module": "M01",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:config"],
+      "depends": ["M00-01"],
+      "files": ["src/config.rs"],
+      "scope": [
+        "Add Serde structs for root, server, upstreams, and routes.",
+        "Reject unknown fields with `deny_unknown_fields`.",
+        "Use `SocketAddr`, `Url`, and `Method` after validation.",
+        "Keep the model free of I/O."
+      ],
+      "out": ["No file I/O.", "No semantic validation.", "No network."],
+      "notes": [
+        "Use explicit types instead of loosely related strings.",
+        "Do not parse URLs or methods per request."
+      ],
+      "acceptance": [
+        "The model deserializes the example config.",
+        "Unknown fields fail deserialization.",
+        "No `unwrap` on user-controlled input."
+      ],
+      "tests": ["Unit deserialization tests"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/CONFIGURATION.md"]
+    },
+    {
+      "id": "M01-03",
+      "title": "Implement strict TOML loader",
+      "module": "M01",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:config"],
+      "depends": ["M01-02"],
+      "files": ["src/config.rs"],
+      "scope": [
+        "Read the file with `std::fs`.",
+        "Parse TOML into the typed model.",
+        "Reject unknown fields.",
+        "Map parse errors with file and field context."
+      ],
+      "out": ["No semantic validation.", "No environment interpolation."],
+      "notes": [
+        "A missing file, malformed TOML, and unknown field must be distinct typed errors.",
+        "Do not silently accept misspelled keys."
+      ],
+      "acceptance": [
+        "Missing file returns a typed error.",
+        "Malformed TOML returns a typed error.",
+        "Unknown field returns a typed error."
+      ],
+      "tests": ["Fixture tests for missing, malformed, and unknown-field configs"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/CONFIGURATION.md"]
+    },
+    {
+      "id": "M01-04",
+      "title": "Implement semantic validation and diagnostics",
+      "module": "M01",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:config"],
+      "depends": ["M01-02", "M01-03"],
+      "files": ["src/config.rs"],
+      "scope": [
+        "Validate `version == 1`.",
+        "Validate the listener `SocketAddr`.",
+        "Require at least one upstream and one route.",
+        "Enforce unique non-empty IDs.",
+        "Enforce route path rules: leading `/`, no trailing `/` for non-root, no query or fragment.",
+        "Enforce non-empty valid method tokens.",
+        "Reject duplicate route prefixes.",
+        "Require every route to reference an existing upstream.",
+        "Enforce origin-only `http://` upstreams: scheme, host, no credentials, no non-root path, no query, no fragment."
+      ],
+      "out": ["No DNS resolution.", "No network calls."],
+      "notes": [
+        "Errors must identify the field or item, for example `routes[1].upstream`.",
+        "Do not fall back to defaults for invalid explicit values."
+      ],
+      "acceptance": [
+        "Each validation rule has a failing fixture.",
+        "The valid example config passes.",
+        "Errors are field-level, not generic."
+      ],
+      "tests": ["Fixture tests for every validation rule"],
+      "refs": [
+        "versions/connduit-v0.0.1-engineering-pack/docs/CONFIGURATION.md",
+        "versions/connduit-v0.0.1-engineering-pack/DESIGN.md"
+      ]
+    },
+    {
+      "id": "M01-05",
+      "title": "Add configuration fixtures and unit tests",
+      "module": "M01",
+      "type": "test",
+      "priority": "P0",
+      "labels": ["area:config"],
+      "depends": ["M01-03", "M01-04"],
+      "files": ["tests/config_tests.rs", "tests/fixtures/"],
+      "scope": [
+        "Add valid one-route and two-route fixtures.",
+        "Add invalid fixtures for every validation rule.",
+        "Assert that error messages contain the field path."
+      ],
+      "out": ["No network integration tests."],
+      "notes": ["Keep fixtures small and synthetic.", "Do not use real credentials or hostnames."],
+      "acceptance": ["All fixtures pass or fail as specified.", "Tests are deterministic."],
+      "tests": ["`cargo test --test config_tests`"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/TEST_PLAN.md"]
+    },
+    {
+      "id": "M02-01",
+      "title": "Implement segment-boundary prefix matcher",
+      "module": "M02",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:routing"],
+      "depends": ["M00-01"],
+      "files": ["src/routing.rs"],
+      "scope": [
+        "Match the raw encoded path.",
+        "Match case-sensitively without percent-decoding.",
+        "Make the root prefix `/` match every absolute path.",
+        "Match only at a segment boundary.",
+        "Reject non-root configured prefixes that end in `/` during validation."
+      ],
+      "out": ["No method check.", "No network."],
+      "notes": [
+        "`/api/users` matches `/api/users` and `/api/users/7`, not `/api/users-old`.",
+        "Do not allocate per path segment."
+      ],
+      "acceptance": [
+        "The table in `HTTP_BEHAVIOR.md` passes.",
+        "The function is pure and allocation-conscious."
+      ],
+      "tests": ["Unit tests for exact, child, false-prefix, and root cases"],
+      "refs": [
+        "versions/connduit-v0.0.1-engineering-pack/DESIGN.md",
+        "versions/connduit-v0.0.1-engineering-pack/docs/HTTP_BEHAVIOR.md"
+      ]
+    },
+    {
+      "id": "M02-02",
+      "title": "Implement longest-prefix route table",
+      "module": "M02",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:routing"],
+      "depends": ["M02-01"],
+      "files": ["src/routing.rs"],
+      "scope": [
+        "Build a route table sorted by descending prefix length.",
+        "Return the longest matching prefix.",
+        "Keep duplicate-prefix rejection in validation, not runtime."
+      ],
+      "out": ["No method check.", "No per-request URL parsing."],
+      "notes": ["Precompute the route table once at startup."],
+      "acceptance": ["Overlapping prefixes select the longest.", "Duplicate prefixes are impossible after validation."],
+      "tests": ["Unit tests for overlap and ordering"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/DESIGN.md"]
+    },
+    {
+      "id": "M02-03",
+      "title": "Implement method allowlist and 404/405 decision",
+      "module": "M02",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:routing"],
+      "depends": ["M02-01"],
+      "files": ["src/routing.rs"],
+      "scope": [
+        "Define `RouteMatch` as `Matched`, `NotFound`, or `MethodNotAllowed { allow }`.",
+        "Check the method after a path match.",
+        "Include `Allow` with the configured methods on 405.",
+        "Do not add implicit HEAD or OPTIONS."
+      ],
+      "out": ["No response rendering.", "No network."],
+      "notes": ["A path match with a denied method is 405, not 404."],
+      "acceptance": ["404 for no path.", "405 with `Allow` for a denied method.", "Matched for an allowed method."],
+      "tests": ["Unit tests for all three outcomes"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/HTTP_BEHAVIOR.md"]
+    },
+    {
+      "id": "M02-04",
+      "title": "Add table-driven routing tests",
+      "module": "M02",
+      "type": "test",
+      "priority": "P0",
+      "labels": ["area:routing"],
+      "depends": ["M02-01", "M02-02", "M02-03"],
+      "files": ["tests/routing_tests.rs"],
+      "scope": [
+        "Cover exact, child, segment mismatch, root `/`, case sensitivity, percent-encoded paths, trailing slash, overlap, longest prefix, 404, 405, and `Allow`."
+      ],
+      "out": ["No network."],
+      "notes": ["Use a single table with expected outcomes.", "Do not depend on iteration order."],
+      "acceptance": ["All table cases pass.", "Tests are deterministic."],
+      "tests": ["`cargo test --test routing_tests`"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/TEST_PLAN.md"]
+    },
+    {
+      "id": "M03-01",
+      "title": "Build shared application state",
+      "module": "M03",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:server"],
+      "depends": ["M01-04", "M02-02"],
+      "files": ["src/lib.rs", "src/main.rs"],
+      "scope": [
+        "Define `AppState` with validated config, route table, and one shared Reqwest client.",
+        "Share state with `Arc` where Axum requires it.",
+        "Keep configuration immutable for the process lifetime."
+      ],
+      "out": ["No handler logic.", "No per-request client."],
+      "notes": ["Do not introduce global mutable state."],
+      "acceptance": ["State is constructed once at startup.", "No per-request client creation."],
+      "tests": ["Unit test for state construction"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/ARCHITECTURE.md"]
+    },
+    {
+      "id": "M03-02",
+      "title": "Start the Axum listener",
+      "module": "M03",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:server"],
+      "depends": ["M03-01"],
+      "files": ["src/main.rs", "src/lib.rs"],
+      "scope": [
+        "Bind the configured `SocketAddr`.",
+        "Serve with Axum.",
+        "Exit non-zero on bind failure with a useful diagnostic.",
+        "Run exactly one listener."
+      ],
+      "out": ["No TLS.", "No admin or health endpoint."],
+      "notes": ["Do not add readiness semantics in v0.0.1."],
+      "acceptance": ["Binds the configured address.", "An occupied port exits non-zero.", "A request reaches the handler."],
+      "tests": ["Bind-failure integration test"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/DESIGN.md"]
+    },
+    {
+      "id": "M03-03",
+      "title": "Wire the handler to the router",
+      "module": "M03",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:server", "area:routing"],
+      "depends": ["M02-03", "M03-02"],
+      "files": ["src/main.rs", "src/lib.rs"],
+      "scope": [
+        "Extract the method and path from the request.",
+        "Call the router.",
+        "Return a placeholder response for a matched route until M04 lands.",
+        "Return 404 and 405 from the router decision."
+      ],
+      "out": ["No forwarding yet.", "No admin routes."],
+      "notes": ["Keep the handler thin; forwarding belongs in M04."],
+      "acceptance": ["404 and 405 are observable.", "A matched route reaches a placeholder response."],
+      "tests": ["Integration test for 404 and 405"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/DESIGN.md"]
+    },
+    {
+      "id": "M03-04",
+      "title": "Add graceful shutdown and process tests",
+      "module": "M03",
+      "type": "test",
+      "priority": "P1",
+      "labels": ["area:server"],
+      "depends": ["M03-03"],
+      "files": ["src/main.rs", "tests/forwarding_integration.rs"],
+      "scope": [
+        "Handle Ctrl+C with a graceful shutdown.",
+        "Do not panic on shutdown.",
+        "Return status 0 on a clean shutdown."
+      ],
+      "out": ["No systemd or Windows service integration."],
+      "notes": ["Do not leave detached tasks running."],
+      "acceptance": ["Ctrl+C stops the process cleanly.", "No panic and no hanging tasks."],
+      "tests": ["Process test where the platform supports it"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/TEST_PLAN.md"]
+    },
+    {
+      "id": "M04-01",
+      "title": "Create one shared Reqwest client",
+      "module": "M04",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:forwarding"],
+      "depends": ["M00-01"],
+      "files": ["src/forwarding.rs"],
+      "scope": [
+        "Build one `reqwest::Client` at startup.",
+        "Use HTTP only; do not enable TLS features.",
+        "Keep connection pooling enabled.",
+        "Disable redirects and retries."
+      ],
+      "out": ["No per-request client.", "No TLS configuration."],
+      "notes": [
+        "Do not set the Reqwest total timeout; the 10s deadline is applied in M04-05.",
+        "The client is shared through `AppState`."
+      ],
+      "acceptance": ["One client is shared for the process lifetime.", "Redirect policy is disabled."],
+      "tests": ["Unit test for builder configuration"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/HTTP_BEHAVIOR.md"]
+    },
+    {
+      "id": "M04-02",
+      "title": "Build origin-only upstream URI",
+      "module": "M04",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:forwarding"],
+      "depends": ["M01-04"],
+      "files": ["src/forwarding.rs"],
+      "scope": [
+        "Combine the configured origin with the incoming origin-form path and query.",
+        "Preserve the raw path and query.",
+        "Reject absolute-form request targets.",
+        "Do not rewrite the path.",
+        "Do not support an upstream base path."
+      ],
+      "out": ["No percent-decoding or re-encoding.", "No client-controlled host."],
+      "notes": [
+        "The upstream URL is origin-only by validation.",
+        "Avoid `Url::join` normalization that changes the raw path."
+      ],
+      "acceptance": [
+        "`/api/users?x=1` maps to the origin with the same path and query.",
+        "Absolute-form targets are rejected.",
+        "The client cannot choose the upstream host."
+      ],
+      "tests": ["Unit tests for root, non-root, query, and absolute-form"],
+      "refs": [
+        "versions/connduit-v0.0.1-engineering-pack/DESIGN.md",
+        "versions/connduit-v0.0.1-engineering-pack/docs/HTTP_BEHAVIOR.md"
+      ]
+    },
+    {
+      "id": "M04-03",
+      "title": "Filter request and response headers, append `Via`",
+      "module": "M04",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:forwarding"],
+      "depends": ["M04-02"],
+      "files": ["src/forwarding.rs"],
+      "scope": [
+        "Remove standard hop-by-hop headers.",
+        "Parse `Connection` tokens and remove nominated headers.",
+        "Remove `Proxy-Connection`.",
+        "Remove `Content-Length` and `Transfer-Encoding` when adapting streamed bodies.",
+        "Do not copy the inbound `Host`.",
+        "Preserve permitted end-to-end headers.",
+        "Append `Via: 1.1 connduit` on requests and responses."
+      ],
+      "out": ["No `Forwarded` or `X-Forwarded-*` trust semantics."],
+      "notes": [
+        "Header filtering is centralized.",
+        "Parse `Connection` as a token list, not a single string."
+      ],
+      "acceptance": [
+        "Each removal rule is tested.",
+        "`Connection` token parsing is tested.",
+        "`Via` is appended once."
+      ],
+      "tests": ["Unit tests for request and response filters"],
+      "refs": [
+        "versions/connduit-v0.0.1-engineering-pack/DESIGN.md",
+        "versions/connduit-v0.0.1-engineering-pack/docs/HTTP_BEHAVIOR.md"
+      ]
+    },
+    {
+      "id": "M04-04",
+      "title": "Stream the request body",
+      "module": "M04",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:forwarding"],
+      "depends": ["M03-03", "M04-02"],
+      "files": ["src/forwarding.rs"],
+      "scope": [
+        "Convert the Axum body into a stream-backed Reqwest request body.",
+        "Preserve the method, path, and query.",
+        "Do not collect the complete body."
+      ],
+      "out": ["No full-body buffering.", "No request transformation."],
+      "notes": [
+        "`Body::into_data_stream` and `reqwest::Body::wrap_stream` are the expected tools.",
+        "Verify the exact API against the pinned versions."
+      ],
+      "acceptance": ["A multi-chunk request reaches the backend.", "Memory does not grow with body size."],
+      "tests": ["Integration test with a chunked request"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/DESIGN.md"]
+    },
+    {
+      "id": "M04-05",
+      "title": "Execute upstream request with 10s header deadline",
+      "module": "M04",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:forwarding"],
+      "depends": ["M04-01", "M04-02", "M04-03", "M04-04"],
+      "files": ["src/forwarding.rs"],
+      "scope": [
+        "Execute the request through the shared client.",
+        "Wrap the `execute` future in `tokio::time::timeout` using one upstream-headers deadline.",
+        "Source the deadline from a single injected `Duration` whose production value is 10s, so tests can pass a short value instead of sleeping for 10 real seconds.",
+        "Map a timeout before headers to 504.",
+        "Map other transport errors before headers to 502.",
+        "Consume the response body outside the timeout.",
+        "Do not use Reqwest's total request timeout."
+      ],
+      "out": [
+        "No retries.",
+        "No idle timeout.",
+        "No maximum stream duration.",
+        "No configurable timeout in TOML; the production value stays fixed at 10s in v0.0.1."
+      ],
+      "notes": [
+        "Reqwest's total timeout can include body consumption and truncate streams.",
+        "The deadline includes connection setup, request transmission, and response headers.",
+        "The injected duration is an internal test seam, not a user-facing setting; it must not leak into the TOML schema."
+      ],
+      "acceptance": [
+        "A backend that delays response headers past the deadline maps to 504.",
+        "A connection failure maps to 502.",
+        "A response stream that outlives the deadline is not cut off once headers have arrived.",
+        "Tests exercise the deadline with a short injected duration, not a 10-second wait."
+      ],
+      "tests": [
+        "Mock backend that delays headers past a short injected deadline",
+        "Mock backend that streams past the deadline after sending headers",
+        "Assert none of these tests sleeps for the production 10s value"
+      ],
+      "refs": [
+        "versions/connduit-v0.0.1-engineering-pack/DESIGN.md",
+        "versions/connduit-v0.0.1-engineering-pack/docs/HTTP_BEHAVIOR.md"
+      ]
+    },
+    {
+      "id": "M04-06",
+      "title": "Stream the response body",
+      "module": "M04",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:forwarding"],
+      "depends": ["M04-05"],
+      "files": ["src/forwarding.rs"],
+      "scope": [
+        "Convert the Reqwest byte stream into an Axum response body.",
+        "Preserve the upstream status and permitted headers.",
+        "Terminate the downstream stream on an upstream body failure.",
+        "Do not collect the complete body."
+      ],
+      "out": ["No response transformation."],
+      "notes": [
+        "Once downstream headers are sent, a stream failure cannot become a JSON error.",
+        "Use backpressure through the body adapters."
+      ],
+      "acceptance": ["An early chunk reaches the client.", "A stream failure truncates without a JSON replacement."],
+      "tests": ["Early-chunk test", "Stream-failure test"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/DESIGN.md"]
+    },
+    {
+      "id": "M04-07",
+      "title": "Add two-backend integration tests",
+      "module": "M04",
+      "type": "test",
+      "priority": "P0",
+      "labels": ["area:forwarding"],
+      "depends": ["M04-06", "M03-03"],
+      "files": ["tests/forwarding_integration.rs"],
+      "scope": [
+        "Start two local mock backends.",
+        "Route two paths to distinct backends.",
+        "Cover GET, POST, query preservation, status, and permitted headers.",
+        "Do not call the public internet."
+      ],
+      "out": ["No load or benchmark test."],
+      "notes": ["Bind to port 0 and use the assigned port.", "Use channels or barriers, not sleeps."],
+      "acceptance": ["Both routes reach the correct backend.", "Status and body are preserved.", "Tests are deterministic."],
+      "tests": ["`cargo test --test forwarding_integration`"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/TEST_PLAN.md"]
+    },
+    {
+      "id": "M05-01",
+      "title": "Define error taxonomy and JSON body",
+      "module": "M05",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:errors"],
+      "depends": ["M00-01"],
+      "files": ["src/error.rs"],
+      "scope": [
+        "Add an enum for bad request, not found, method not allowed, internal, upstream, and timeout.",
+        "Assign stable codes.",
+        "Serialize `{ \"error\": { \"code\": \"...\", \"message\": \"...\" } }`.",
+        "Keep internal details out of the client body."
+      ],
+      "out": ["No parser-level JSON guarantee."],
+      "notes": ["Use `thiserror` for the domain error and a small serializer for the body."],
+      "acceptance": ["Each variant maps to a status and code.", "The JSON shape matches the specification."],
+      "tests": ["Unit tests for mapping and serialization"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/HTTP_BEHAVIOR.md"]
+    },
+    {
+      "id": "M05-02",
+      "title": "Map statuses and codes",
+      "module": "M05",
+      "type": "feature",
+      "priority": "P0",
+      "labels": ["area:errors"],
+      "depends": ["M05-01", "M02-03", "M04-05"],
+      "files": ["src/error.rs", "src/forwarding.rs"],
+      "scope": [
+        "Map 400 `bad_request`.",
+        "Map 404 `route_not_found`.",
+        "Map 405 `method_not_allowed` with `Allow`.",
+        "Map 500 `internal_error`.",
+        "Map 502 `upstream_error`.",
+        "Map 504 `upstream_timeout`."
+      ],
+      "out": ["No 413, 429, or 503 in v0.0.1."],
+      "notes": [
+        "The pack defines 400 and 500 but did not assign them in its task board; this issue closes that gap.",
+        "Never expose internal error chains."
+      ],
+      "acceptance": ["Each code has a test.", "405 includes `Allow`.", "No internal details leak."],
+      "tests": ["Integration tests for 400, 404, 405, 500, 502, and 504"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/HTTP_BEHAVIOR.md"]
+    },
+    {
+      "id": "M05-03",
+      "title": "Add structured logs and redaction tests",
+      "module": "M05",
+      "type": "test",
+      "priority": "P1",
+      "labels": ["area:observability"],
+      "depends": ["M05-01", "M03-03", "M04-05"],
+      "files": ["src/main.rs", "src/forwarding.rs", "tests/forwarding_integration.rs"],
+      "scope": [
+        "Log the listener address and config path at startup.",
+        "Log route ID, method, status, elapsed time, and outcome at request completion.",
+        "Never log Authorization, Cookie, Set-Cookie, or full query strings.",
+        "Use tracing fields rather than formatted ad-hoc strings."
+      ],
+      "out": ["No metrics endpoint.", "No OpenTelemetry."],
+      "notes": ["The pack requires structured logs but did not require a log-field test; this issue closes that gap."],
+      "acceptance": ["Required fields are present.", "Sensitive values are absent.", "Tests assert both."],
+      "tests": ["Capture logs and assert fields and absence"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/DESIGN.md"]
+    },
+    {
+      "id": "M06-01",
+      "title": "Add chunked, large-body, and early-chunk tests",
+      "module": "M06",
+      "type": "test",
+      "priority": "P1",
+      "labels": ["area:forwarding", "area:release"],
+      "depends": ["M04-06", "M04-07"],
+      "files": ["tests/forwarding_integration.rs"],
+      "scope": [
+        "Test a large body.",
+        "Test a chunked or unknown-length response.",
+        "Prove the client receives the first chunk before the backend finishes.",
+        "Prove no full-body collection helper is used in the forwarding path."
+      ],
+      "out": ["No benchmark.", "No load test."],
+      "notes": [
+        "Use channels or barriers, not arbitrary sleeps.",
+        "Reuse the short injected upstream-headers deadline from `M04-05`; do not wait 10 real seconds."
+      ],
+      "acceptance": ["Tests prove streaming.", "No arbitrary sleeps.", "The suite remains fast."],
+      "tests": ["`cargo test --test forwarding_integration`"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/TEST_PLAN.md"]
+    },
+    {
+      "id": "M06-02",
+      "title": "Add stream-failure and cancellation tests",
+      "module": "M06",
+      "type": "test",
+      "priority": "P1",
+      "labels": ["area:forwarding", "area:release"],
+      "depends": ["M04-06"],
+      "files": ["tests/forwarding_integration.rs"],
+      "scope": [
+        "Test an upstream stream error after response headers.",
+        "Test client disconnect cancellation where the body stack supports it."
+      ],
+      "out": ["No chaos testing."],
+      "notes": ["A started response must not be replaced with a JSON error."],
+      "acceptance": ["No panic.", "No JSON replacement after headers.", "Cancellation does not leak the connection."],
+      "tests": ["Integration tests"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/HTTP_BEHAVIOR.md"]
+    },
+    {
+      "id": "M06-03",
+      "title": "Run full quality gate and clean-checkout smoke test",
+      "module": "M06",
+      "type": "chore",
+      "priority": "P0",
+      "labels": ["area:release", "area:ci"],
+      "depends": ["M00-03", "M01-05", "M02-04", "M03-04", "M04-07", "M05-03", "M06-01", "M06-02"],
+      "files": [".github/workflows/ci.yml", "tests/"],
+      "scope": [
+        "Run fmt, check, test, clippy, and docs.",
+        "Run cargo deny and cargo audit.",
+        "Build from a clean checkout.",
+        "Smoke-test the example config against local mock backends."
+      ],
+      "out": ["No release publication.", "No tag."],
+      "notes": ["CI is the final authority; reproduce it locally."],
+      "acceptance": ["All gates pass.", "A clean checkout works.", "No warnings."],
+      "tests": ["Full gate commands", "Clean-checkout script"],
+      "refs": ["docs/engineering/QUALITY_GATES.md"]
+    },
+    {
+      "id": "M06-04",
+      "title": "Review dependencies/licenses and finalize release docs",
+      "module": "M06",
+      "type": "docs",
+      "priority": "P1",
+      "labels": ["area:release"],
+      "depends": ["M06-03"],
+      "files": ["deny.toml", "README.md", "CHANGELOG.md"],
+      "scope": [
+        "Review the dependency tree and licenses.",
+        "Update the README quick start and limitations.",
+        "Add a CHANGELOG entry.",
+        "Confirm the experimental developer preview statement."
+      ],
+      "out": ["No version tag.", "No publish."],
+      "notes": ["Do not claim production readiness or benchmark leadership."],
+      "acceptance": ["Licenses are allowed.", "README is accurate.", "CHANGELOG is updated."],
+      "tests": ["Manual review", "`cargo deny check`"],
+      "refs": ["versions/connduit-v0.0.1-engineering-pack/docs/PRODUCT_SCOPE.md"]
+    }
+  ]
+}

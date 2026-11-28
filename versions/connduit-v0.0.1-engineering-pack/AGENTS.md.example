@@ -1,0 +1,19 @@
+# AGENTS.md.example — CONNDUIT v0.0.1
+
+This is a template of v0.0.1-specific rules. Merge the relevant rules into the repository's existing root `AGENTS.md`; do not place this file as an active nested `AGENTS.md`.
+
+Before editing, read:
+- `docs/AI_CODING_GUIDE.md`
+- `docs/PRODUCT_SCOPE.md`
+- `DESIGN.md`
+- `docs/ARCHITECTURE.md`
+- `docs/CONFIGURATION.md`
+- `docs/HTTP_BEHAVIOR.md`
+- `docs/DEFINITION_OF_DONE.md`
+- `TASKS.md`
+
+The v0.0.1 scope is frozen. Implement only the configurable HTTP reverse proxy described by these documents.
+
+Before each task, state its acceptance criteria, files expected to change, and test plan. Make the smallest coherent change, run the required checks, inspect the diff, and report actual results. Never claim a command passed unless it was executed.
+
+If this project is merged into a repository that already has a root `AGENTS.md`, merge these requirements into that existing file. Do not retain two competing root instruction files.
