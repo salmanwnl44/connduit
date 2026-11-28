@@ -41,7 +41,7 @@ use routing::RouteMatch;
 pub struct AppState {
     config: Arc<config::ValidatedConfig>,
     routes: routing::RouteTable,
-    client: reqwest::Client,
+    upstream: forwarding::Upstream,
 }
 
 impl AppState {
@@ -65,8 +65,25 @@ impl AppState {
         Self {
             config: Arc::new(config),
             routes: routing::RouteTable::new(routes),
-            client,
+            upstream: forwarding::Upstream::new(client),
         }
+    }
+
+    /// Builds the state with a custom upstream-header deadline.
+    ///
+    /// Tests use this so a 504 case does not wait ten seconds.
+    #[must_use]
+    pub fn with_header_timeout(
+        config: config::ValidatedConfig,
+        client: reqwest::Client,
+        header_timeout: std::time::Duration,
+    ) -> Self {
+        let mut state = Self::new(config, client);
+        state.upstream = forwarding::Upstream::with_header_timeout(
+            state.upstream.client().clone(),
+            header_timeout,
+        );
+        state
     }
 
     /// Returns the immutable validated configuration.
@@ -84,7 +101,13 @@ impl AppState {
     /// Returns the shared upstream client.
     #[must_use]
     pub fn client(&self) -> &reqwest::Client {
-        &self.client
+        self.upstream.client()
+    }
+
+    /// Returns the upstream executor, including its header deadline.
+    #[must_use]
+    pub fn upstream(&self) -> &forwarding::Upstream {
+        &self.upstream
     }
 }
 
@@ -206,9 +229,14 @@ async fn shutdown_signal() {
 /// resolver needs an owned comparison value.
 async fn handle(State(state): State<AppState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
-    let path = request.uri().path();
+    let path = request.uri().path().to_owned();
+    let path_and_query = request
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str().to_owned())
+        .unwrap_or_else(|| "/".to_owned());
 
-    match state.routes().resolve(path, &method) {
+    match state.routes().resolve(&path, &method) {
         RouteMatch::NotFound => text_response(StatusCode::NOT_FOUND, "route_not_found"),
         RouteMatch::MethodNotAllowed { allow, .. } => {
             let mut response = text_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
@@ -227,12 +255,68 @@ async fn handle(State(state): State<AppState>, request: Request<Body>) -> Respon
             response
         }
         RouteMatch::Matched(route) => {
-            // Forwarding arrives in M04. Until then a matched route says so
-            // instead of pretending to proxy.
-            text_response(
-                StatusCode::NOT_IMPLEMENTED,
-                format!("forwarding is not implemented yet (route {})", route.id),
-            )
+            let upstream_id = route.upstream.clone();
+            forward(&state, request, &path_and_query, &upstream_id).await
+        }
+    }
+}
+
+/// Forwards one matched request to its upstream and relays the response.
+///
+/// The header deadline covers everything up to the response headers. The body is
+/// streamed afterwards, outside the deadline, so a slow but healthy stream is
+/// never cut short.
+async fn forward(
+    state: &AppState,
+    request: Request<Body>,
+    path_and_query: &str,
+    upstream_id: &str,
+) -> Response {
+    // Validation guarantees the reference resolves; treat a miss as internal.
+    let Some(upstream) = state
+        .config()
+        .upstreams
+        .iter()
+        .find(|candidate| candidate.id == upstream_id)
+    else {
+        return text_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+    };
+
+    let target = match forwarding::build_upstream_uri(&upstream.url, path_and_query) {
+        Ok(target) => target,
+        Err(_) => return text_response(StatusCode::BAD_REQUEST, "bad_request"),
+    };
+
+    let (parts, body) = request.into_parts();
+    let filtered = forwarding::filter_request_headers(&parts.headers);
+
+    let mut builder = Request::builder().method(parts.method).uri(target);
+    if let Some(slot) = builder.headers_mut() {
+        *slot = filtered;
+    }
+
+    let Ok(http_request) = builder.body(forwarding::stream_body(body)) else {
+        return text_response(StatusCode::BAD_REQUEST, "bad_request");
+    };
+
+    let Ok(request) = reqwest::Request::try_from(http_request) else {
+        return text_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+    };
+
+    match state.upstream().execute(request).await {
+        Ok(response) => {
+            let status = response.status();
+            let headers = forwarding::filter_response_headers(response.headers());
+            let mut relayed = Response::new(Body::from_stream(response.bytes_stream()));
+            *relayed.status_mut() = status;
+            *relayed.headers_mut() = headers;
+            relayed
+        }
+        Err(forwarding::UpstreamError::Timeout(_)) => {
+            text_response(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout")
+        }
+        Err(forwarding::UpstreamError::Transport(_)) => {
+            text_response(StatusCode::BAD_GATEWAY, "upstream_error")
         }
     }
 }

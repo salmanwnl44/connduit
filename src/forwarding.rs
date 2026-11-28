@@ -13,6 +13,78 @@ use http::header::{
     TRANSFER_ENCODING, UPGRADE, VIA,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
+use std::time::Duration;
+
+/// The production deadline: from dispatch until upstream response headers.
+pub const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A failure while executing a request against an upstream.
+#[derive(Debug, thiserror::Error)]
+pub enum UpstreamError {
+    /// The upstream did not produce response headers before the deadline.
+    #[error("upstream did not return response headers within {0:?}")]
+    Timeout(Duration),
+    /// The request failed before response headers were received.
+    #[error("upstream request failed: {0}")]
+    Transport(#[from] reqwest::Error),
+}
+
+/// Executes upstream requests with a response-header deadline.
+///
+/// The deadline covers connection setup, request transmission, and reception of
+/// the response headers. It deliberately does **not** cover body consumption:
+/// wrapping the whole exchange would cut a slow stream that is behaving
+/// correctly.
+#[derive(Debug, Clone)]
+pub struct Upstream {
+    client: Client,
+    header_timeout: Duration,
+}
+
+impl Upstream {
+    /// Uses the production deadline.
+    #[must_use]
+    pub fn new(client: Client) -> Self {
+        Self {
+            client,
+            header_timeout: UPSTREAM_HEADER_TIMEOUT,
+        }
+    }
+
+    /// Uses a custom deadline, for tests that must not wait ten seconds.
+    #[must_use]
+    pub fn with_header_timeout(client: Client, header_timeout: Duration) -> Self {
+        Self {
+            client,
+            header_timeout,
+        }
+    }
+
+    /// Returns the shared client.
+    #[must_use]
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// Executes the request and returns the response once its headers arrive.
+    ///
+    /// The body is left unread, so the caller streams it outside the deadline.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`UpstreamError::Timeout`] when headers do not arrive in time and
+    /// [`UpstreamError::Transport`] for any other transport failure.
+    pub async fn execute(
+        &self,
+        request: reqwest::Request,
+    ) -> Result<reqwest::Response, UpstreamError> {
+        match tokio::time::timeout(self.header_timeout, self.client.execute(request)).await {
+            Ok(Ok(response)) => Ok(response),
+            Ok(Err(error)) => Err(UpstreamError::Transport(error)),
+            Err(_) => Err(UpstreamError::Timeout(self.header_timeout)),
+        }
+    }
+}
 
 use axum::body::Body;
 

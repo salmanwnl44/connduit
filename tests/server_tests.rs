@@ -49,11 +49,15 @@ impl Drop for TempConfig {
 }
 
 fn validated() -> ValidatedConfig {
+    validated_with("http://127.0.0.1:3001")
+}
+
+fn validated_with(upstream: &str) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
-            url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+            url: url::Url::parse(upstream).expect("the test URL parses"),
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -93,27 +97,141 @@ async fn an_occupied_port_is_a_startup_error() {
 }
 
 #[tokio::test]
-async fn a_request_reaches_the_handler() {
+async fn an_unreachable_upstream_is_502() {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind an ephemeral port");
     let address = listener.local_addr().expect("read the local address");
 
+    // Nothing listens on the configured upstream port.
     let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
 
     let response = reqwest::get(format!("http://{address}/api/users"))
         .await
         .expect("the server must answer");
 
-    // The route matches, so the placeholder answers 501 until M04 forwards.
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_matched_route_is_forwarded_to_the_upstream() {
+    let backend = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let backend_address = backend.local_addr().expect("read the backend address");
+
+    let backend_thread = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut socket, _) = backend.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+        let _ = socket.write_all(
+            b"HTTP/1.1 200 OK\r\ncontent-length: 19\r\ncontent-type: text/plain\r\n\r\nhello from upstream",
+        );
+        let _ = socket.flush();
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let state = AppState::new(
+        validated_with(&format!("http://{backend_address}")),
+        client(),
+    );
+    let server = tokio::spawn(serve(listener, state));
+
+    let response = reqwest::get(format!("http://{address}/api/users"))
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::OK);
     let body = response.text().await.expect("the body reads");
-    assert!(
-        body.contains("users-api"),
-        "the placeholder must name the matched route, got: {body}"
+    assert_eq!(body, "hello from upstream");
+
+    server.abort();
+    let _ = backend_thread.join();
+}
+
+#[tokio::test]
+async fn delayed_headers_are_504() {
+    let backend = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let backend_address = backend.local_addr().expect("read the backend address");
+
+    let backend_thread = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut socket, _) = backend.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+        // Hold the headers well past the injected deadline.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+        let _ = socket.flush();
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let state = AppState::with_header_timeout(
+        validated_with(&format!("http://{backend_address}")),
+        client(),
+        std::time::Duration::from_millis(100),
+    );
+    let server = tokio::spawn(serve(listener, state));
+
+    let response = reqwest::get(format!("http://{address}/api/users"))
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+
+    server.abort();
+    let _ = backend_thread.join();
+}
+
+#[tokio::test]
+async fn a_body_that_outlives_the_deadline_is_not_cut_off() {
+    let backend = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let backend_address = backend.local_addr().expect("read the backend address");
+
+    let backend_thread = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut socket, _) = backend.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+        // Headers arrive immediately; the body arrives long after the deadline.
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n");
+        let _ = socket.flush();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let _ = socket.write_all(b"slow!");
+        let _ = socket.flush();
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let state = AppState::with_header_timeout(
+        validated_with(&format!("http://{backend_address}")),
+        client(),
+        std::time::Duration::from_millis(100),
+    );
+    let server = tokio::spawn(serve(listener, state));
+
+    let response = reqwest::get(format!("http://{address}/api/users"))
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.text().await.expect("the body reads");
+    assert_eq!(
+        body, "slow!",
+        "a body arriving after the header deadline must still be relayed"
     );
 
     server.abort();
+    let _ = backend_thread.join();
 }
 
 #[tokio::test]
@@ -178,11 +296,12 @@ async fn shutdown_is_graceful_and_leaves_no_task_running() {
         },
     ));
 
-    // Prove the server is live before shutting it down.
+    // Prove the server is live before shutting it down. The upstream is not
+    // running, so a live proxy answers 502 rather than hanging.
     let response = reqwest::get(format!("http://{address}/api/users"))
         .await
         .expect("the server must answer");
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
 
     shutdown
         .send(())
