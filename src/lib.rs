@@ -26,11 +26,12 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderValue, Request, StatusCode, header::ALLOW};
+use axum::http::{HeaderValue, Request, header::ALLOW};
 use axum::response::{IntoResponse, Response};
 use http::Method;
 use tokio::net::TcpListener;
 
+use error::GatewayError;
 use routing::RouteMatch;
 
 /// Process-wide state shared by every request.
@@ -229,8 +230,18 @@ async fn shutdown_signal() {
 /// path from the URI without allocating and clones the method only because the
 /// resolver needs an owned comparison value.
 async fn handle(State(state): State<AppState>, request: Request<Body>) -> Response {
+    // An absolute-form target carries a scheme; only origin-form is accepted.
+    // Hyper parses it before this point, so the check lives here.
+    if request.uri().scheme().is_some() {
+        return GatewayError::BadRequest.into_response();
+    }
+
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
+
+    if !path.starts_with('/') {
+        return GatewayError::BadRequest.into_response();
+    }
     let path_and_query = request
         .uri()
         .path_and_query()
@@ -238,9 +249,9 @@ async fn handle(State(state): State<AppState>, request: Request<Body>) -> Respon
         .unwrap_or_else(|| "/".to_owned());
 
     match state.routes().resolve(&path, &method) {
-        RouteMatch::NotFound => text_response(StatusCode::NOT_FOUND, "route_not_found"),
+        RouteMatch::NotFound => GatewayError::RouteNotFound.into_response(),
         RouteMatch::MethodNotAllowed { allow, .. } => {
-            let mut response = text_response(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed");
+            let mut response = GatewayError::MethodNotAllowed.into_response();
 
             // `allow` holds validated method tokens, so this value cannot fail to
             // serialize; guard anyway rather than panicking on request input.
@@ -280,12 +291,12 @@ async fn forward(
         .iter()
         .find(|candidate| candidate.id == upstream_id)
     else {
-        return text_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+        return GatewayError::Internal.into_response();
     };
 
     let target = match forwarding::build_upstream_uri(&upstream.url, path_and_query) {
         Ok(target) => target,
-        Err(_) => return text_response(StatusCode::BAD_REQUEST, "bad_request"),
+        Err(_) => return GatewayError::BadRequest.into_response(),
     };
 
     let (parts, body) = request.into_parts();
@@ -297,11 +308,11 @@ async fn forward(
     }
 
     let Ok(http_request) = builder.body(forwarding::stream_body(body)) else {
-        return text_response(StatusCode::BAD_REQUEST, "bad_request");
+        return GatewayError::BadRequest.into_response();
     };
 
     let Ok(request) = reqwest::Request::try_from(http_request) else {
-        return text_response(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+        return GatewayError::Internal.into_response();
     };
 
     match state.upstream().execute(request).await {
@@ -313,21 +324,9 @@ async fn forward(
             *relayed.headers_mut() = headers;
             relayed
         }
-        Err(forwarding::UpstreamError::Timeout(_)) => {
-            text_response(StatusCode::GATEWAY_TIMEOUT, "upstream_timeout")
-        }
-        Err(forwarding::UpstreamError::Transport(_)) => {
-            text_response(StatusCode::BAD_GATEWAY, "upstream_error")
-        }
+        Err(forwarding::UpstreamError::Timeout(_)) => GatewayError::Timeout.into_response(),
+        Err(forwarding::UpstreamError::Transport(_)) => GatewayError::Upstream.into_response(),
     }
-}
-
-/// Builds a plain-text response.
-///
-/// The JSON error contract replaces this body in M05; the status codes and the
-/// `Allow` header are already final.
-fn text_response(status: StatusCode, body: impl Into<String>) -> Response {
-    (status, body.into()).into_response()
 }
 
 #[cfg(test)]

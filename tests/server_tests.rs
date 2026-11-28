@@ -578,3 +578,120 @@ async fn an_upstream_body_failure_truncates_instead_of_rewriting() {
     server.abort();
     let _ = backend_thread.join();
 }
+
+#[tokio::test]
+async fn an_unknown_path_returns_the_documented_json_body() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
+
+    let response = reqwest::get(format!("http://{address}/nope"))
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok()),
+        Some("application/json"),
+        "errors must be JSON"
+    );
+
+    let body = response.text().await.expect("the body reads");
+    let value: serde_json::Value = serde_json::from_str(&body).expect("the body is JSON");
+    assert_eq!(value["error"]["code"], "route_not_found");
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_denied_method_returns_the_documented_json_body() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
+
+    let response = client()
+        .post(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let body = response.text().await.expect("the body reads");
+    let value: serde_json::Value = serde_json::from_str(&body).expect("the body is JSON");
+    assert_eq!(value["error"]["code"], "method_not_allowed");
+
+    server.abort();
+}
+
+// A multi-thread runtime is required: the raw client blocks, and a
+// current-thread runtime would never schedule the server task.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_absolute_form_target_is_400() {
+    use std::io::{Read, Write};
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
+
+    let raw = std::thread::spawn(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        // A keep-alive connection never reaches EOF, so bound the read.
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("set a read timeout");
+        socket
+            .write_all(b"GET http://evil.example/api/users HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n")
+            .expect("write the request");
+        let mut response = String::new();
+        let _ = socket.read_to_string(&mut response);
+        response
+    })
+    .join()
+    .expect("the raw client thread completes");
+
+    assert!(
+        raw.starts_with("HTTP/1.1 400"),
+        "an absolute-form target must be rejected with 400, got: {raw}"
+    );
+    assert!(raw.contains("bad_request"), "the JSON code must be present");
+    assert!(
+        !raw.contains("evil.example"),
+        "the response must not echo the client-supplied host"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_route_with_a_missing_upstream_is_500() {
+    let mut config = validated();
+    // Bypass validation to simulate an impossible state and prove the handler
+    // fails closed rather than panicking.
+    config.routes[0].upstream = "missing".to_owned();
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let server = tokio::spawn(serve(listener, AppState::new(config, client())));
+
+    let response = reqwest::get(format!("http://{address}/api/users"))
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = response.text().await.expect("the body reads");
+    let value: serde_json::Value = serde_json::from_str(&body).expect("the body is JSON");
+    assert_eq!(value["error"]["code"], "internal_error");
+
+    server.abort();
+}
