@@ -1,0 +1,35 @@
+# Connduit v0.0.1 example configuration.
+#
+# Copy this file and edit it. There is no default path and no environment
+# interpolation: the process reads exactly the file passed to --config.
+#
+# Contract: https://github.com/salmanwnl44/connduit
+#   docs live in versions/connduit-v0.0.1-engineering-pack/docs/CONFIGURATION.md
+
+version = 1
+
+[server]
+# Required. There is no implicit default.
+address = "127.0.0.1:8080"
+
+[[upstreams]]
+id = "users"
+# Origin only: scheme and authority, no path, query, credentials, or fragment.
+url = "http://127.0.0.1:3001"
+
+[[upstreams]]
+id = "catalog"
+url = "http://127.0.0.1:3002"
+
+[[routes]]
+id = "users-api"
+# Absolute prefix; matched case-sensitively on the raw path at a segment boundary.
+path = "/api/users"
+methods = ["GET", "POST"]
+upstream = "users"
+
+[[routes]]
+id = "catalog-api"
+path = "/api/catalog"
+methods = ["GET"]
+upstream = "catalog"
