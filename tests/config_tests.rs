@@ -137,3 +137,18 @@ fn every_fixture_is_listed() {
 
     assert!(problems.is_empty(), "{problems:#?}");
 }
+
+#[test]
+fn the_shipped_example_configuration_is_valid() {
+    // The example must never drift from the contract: operators copy it first.
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("config")
+        .join("connduit.example.toml");
+
+    let config = load_config(&path).expect("the example must load");
+    let validated = validate_config(config).expect("the example must validate");
+
+    assert_eq!(validated.address.to_string(), "127.0.0.1:8080");
+    assert_eq!(validated.upstreams.len(), 2);
+    assert_eq!(validated.routes.len(), 2);
+}
