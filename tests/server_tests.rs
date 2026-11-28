@@ -408,3 +408,173 @@ async fn the_server_binds_the_configured_address() {
 
     server.abort();
 }
+
+/// Spawns a backend that answers with fixed status, headers, and body.
+fn static_backend(
+    status_line: &'static str,
+    extra_headers: &'static str,
+    body: &'static str,
+) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let address = listener.local_addr().expect("read the backend address");
+
+    let handle = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut socket, _) = listener.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+        let response = format!(
+            "{status_line}\r\ncontent-length: {}\r\n{extra_headers}\r\n{body}",
+            body.len()
+        );
+        let _ = socket.write_all(response.as_bytes());
+        let _ = socket.flush();
+    });
+
+    (address, handle)
+}
+
+#[tokio::test]
+async fn upstream_status_and_headers_are_relayed() {
+    let (backend, backend_thread) =
+        static_backend("HTTP/1.1 418 I'm a teapot", "x-custom: kept\r\n", "teapot");
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let state = AppState::new(validated_with(&format!("http://{backend}")), client());
+    let server = tokio::spawn(serve(listener, state));
+
+    let response = reqwest::get(format!("http://{address}/api/users"))
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), reqwest::StatusCode::IM_A_TEAPOT);
+    assert_eq!(
+        response
+            .headers()
+            .get("x-custom")
+            .and_then(|v| v.to_str().ok()),
+        Some("kept"),
+        "end-to-end response headers must survive"
+    );
+    let via = response
+        .headers()
+        .get("via")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    assert!(via.contains("connduit"), "Via is appended, got {via:?}");
+    assert_eq!(response.text().await.expect("the body reads"), "teapot");
+
+    server.abort();
+    let _ = backend_thread.join();
+}
+
+#[tokio::test]
+async fn the_first_chunk_reaches_the_client_before_the_body_finishes() {
+    use std::io::{Read, Write};
+    use std::sync::mpsc;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let backend = listener.local_addr().expect("read the backend address");
+    let (release, wait) = mpsc::channel::<()>();
+
+    let backend_thread = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+        let _ = socket.write_all(b"5\r\nfirst\r\n");
+        let _ = socket.flush();
+
+        // If the proxy buffers, this signal never arrives and the marker is sent
+        // instead, so the caller can tell the difference.
+        match wait.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(()) => {
+                let _ = socket.write_all(b"6\r\nsecond\r\n0\r\n\r\n");
+            }
+            Err(_) => {
+                let _ = socket.write_all(b"7\r\nTIMEOUT\r\n0\r\n\r\n");
+            }
+        }
+        let _ = socket.flush();
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let state = AppState::new(validated_with(&format!("http://{backend}")), client());
+    let server = tokio::spawn(serve(listener, state));
+
+    let mut response = reqwest::get(format!("http://{address}/api/users"))
+        .await
+        .expect("the server must answer");
+
+    let first = response
+        .chunk()
+        .await
+        .expect("the first chunk reads")
+        .expect("there is a first chunk");
+    assert_eq!(first.as_ref(), b"first");
+
+    // Only now let the backend finish.
+    release.send(()).expect("the backend is waiting");
+
+    let mut rest = Vec::new();
+    while let Some(chunk) = response.chunk().await.expect("the rest reads") {
+        rest.extend_from_slice(&chunk);
+    }
+    assert_eq!(
+        rest, b"second",
+        "the second chunk must follow, not a timeout marker"
+    );
+
+    server.abort();
+    let _ = backend_thread.join();
+}
+
+#[tokio::test]
+async fn an_upstream_body_failure_truncates_instead_of_rewriting() {
+    use std::io::{Read, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let backend = listener.local_addr().expect("read the backend address");
+
+    let backend_thread = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+        let _ = socket.write_all(b"5\r\nfirst\r\n");
+        let _ = socket.flush();
+        // Close without the terminating chunk: the stream ends mid-body.
+    });
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+    let state = AppState::new(validated_with(&format!("http://{backend}")), client());
+    let server = tokio::spawn(serve(listener, state));
+
+    let response = reqwest::get(format!("http://{address}/api/users"))
+        .await
+        .expect("headers arrive before the failure");
+
+    // Headers were already relayed, so the status stays 200.
+    assert_eq!(response.status(), StatusCode::OK);
+
+    // Reading fails or truncates; either way it must not become a JSON error.
+    if let Ok(text) = response.text().await {
+        assert!(
+            !text.contains("upstream_error"),
+            "a started response must not be replaced by an error body, got {text:?}"
+        );
+    }
+
+    server.abort();
+    let _ = backend_thread.join();
+}
