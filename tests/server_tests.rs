@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use connduit::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
-use connduit::{AppState, StartupError, run, serve};
+use connduit::{AppState, StartupError, run, serve, serve_with_shutdown};
 use http::Method;
 use reqwest::StatusCode;
 use tokio::net::TcpListener;
@@ -160,6 +160,94 @@ async fn a_denied_method_is_405_with_allow() {
     );
 
     server.abort();
+}
+
+#[tokio::test]
+async fn shutdown_is_graceful_and_leaves_no_task_running() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = listener.local_addr().expect("read the local address");
+    let (shutdown, wait) = tokio::sync::oneshot::channel::<()>();
+
+    let server = tokio::spawn(serve_with_shutdown(
+        listener,
+        AppState::new(validated(), client()),
+        async move {
+            let _ = wait.await;
+        },
+    ));
+
+    // Prove the server is live before shutting it down.
+    let response = reqwest::get(format!("http://{address}/api/users"))
+        .await
+        .expect("the server must answer");
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+
+    shutdown
+        .send(())
+        .expect("the shutdown receiver must be alive");
+
+    // The task must finish rather than hang, and must not panic.
+    let joined = tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        .await
+        .expect("shutdown must complete within five seconds")
+        .expect("the server task must not panic");
+
+    assert!(joined.is_ok(), "graceful shutdown must not error");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn ctrl_c_stops_the_process_cleanly() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    // Reserve a port, then release it so the child can bind it.
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a probe port");
+    let address = probe.local_addr().expect("read the local address");
+    drop(probe);
+
+    let config =
+        std::env::temp_dir().join(format!("connduit-shutdown-{}.toml", std::process::id()));
+    std::fs::write(
+        &config,
+        VALID.replace("127.0.0.1:8080", &address.to_string()),
+    )
+    .expect("write the temporary config");
+
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_connduit"))
+        .arg("--config")
+        .arg(&config)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn the binary");
+
+    // Wait until it accepts connections. Bounded polling rather than a fixed
+    // sleep, so a slow machine does not make the test flaky.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut listening = false;
+    while Instant::now() < deadline {
+        if std::net::TcpStream::connect(address).is_ok() {
+            listening = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(listening, "the server must start listening");
+
+    let sent = std::process::Command::new("kill")
+        .arg("-INT")
+        .arg(child.id().to_string())
+        .status()
+        .expect("send SIGINT");
+    assert!(sent.success(), "kill -INT must succeed");
+
+    let status = child.wait().expect("wait for the child");
+    let _ = std::fs::remove_file(&config);
+
+    assert!(status.success(), "Ctrl+C must exit zero, got {status:?}");
 }
 
 #[tokio::test]

@@ -165,9 +165,39 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
 ///
 /// Returns [`StartupError::Serve`] when the server stops with an I/O failure.
 pub async fn serve(listener: TcpListener, state: AppState) -> Result<(), StartupError> {
+    serve_with_shutdown(listener, state, shutdown_signal()).await
+}
+
+/// Serves requests until `shutdown` completes, then stops accepting.
+///
+/// Taking the shutdown future as a parameter keeps the signal wiring out of
+/// tests: a test can pass a channel instead of waiting for Ctrl+C.
+///
+/// # Errors
+///
+/// Returns [`StartupError::Serve`] when the server stops with an I/O failure.
+pub async fn serve_with_shutdown<F>(
+    listener: TcpListener,
+    state: AppState,
+    shutdown: F,
+) -> Result<(), StartupError>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     let app = Router::new().fallback(handle).with_state(state);
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await?;
     Ok(())
+}
+
+/// Resolves when the process receives Ctrl+C.
+///
+/// A failure to install the handler means the OS will not deliver the signal at
+/// all; shutting down is still the safe response, so the error is ignored rather
+/// than panicking.
+async fn shutdown_signal() {
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 /// Handles one request: resolve the route, then answer.
