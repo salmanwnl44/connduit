@@ -1,0 +1,96 @@
+# Architecture Decision Records
+
+An Architecture Decision Record (ADR) captures a decision that is expensive to reverse, the context that forced it, and its consequences. ADRs are the project's memory. Without them, the same debates recur and new contributors (including AI agents) optimize for the wrong constraints.
+
+---
+
+## 1. When an ADR is required
+
+Write an ADR before implementation when the change:
+
+- adds, removes, or replaces a dependency;
+- changes a module boundary, dependency direction, or concurrency model;
+- changes the public library API, configuration schema, or wire behavior;
+- introduces `unsafe`, a new runtime, a background task, or a new network surface;
+- changes a security control or trust boundary;
+- creates a compatibility or migration obligation;
+- chooses between two reasonable architectures with long-term cost.
+
+If you are unsure, write one. A short ADR is cheaper than an unexplained decision.
+
+---
+
+## 2. Lifecycle
+
+| Status | Meaning |
+|---|---|
+| `proposed` | Under discussion; not binding |
+| `accepted` | Ratified; implementation may proceed |
+| `rejected` | Considered and declined; kept for history |
+| `deprecated` | No longer recommended, but not yet replaced |
+| `superseded` | Replaced by a newer ADR; link to it |
+
+Rules:
+
+- ADRs are **immutable** once accepted. Correct the record with a new ADR, not by editing history.
+- A superseding ADR must link to the one it replaces.
+- A rejected ADR is still valuable; it prevents the same proposal from being re-litigated without new information.
+- An ADR without a decision is a discussion document, not an ADR.
+
+---
+
+## 3. Numbering and naming
+
+- Sequential, four digits: `0001`, `0002`, …
+- File name: `NNNN-short-kebab-case-title.md`.
+- Never reuse a number, even if an ADR is rejected.
+- One decision per ADR. If you need "and" in the title, split it.
+
+---
+
+## 4. Format
+
+Copy [`template.md`](template.md). Every ADR contains:
+
+1. **Title and metadata** — number, status, date, deciders, supersedes/superseded by.
+2. **Context** — the forces, constraints, and problem. Facts, not preferences.
+3. **Decision** — the choice, stated in the active voice.
+4. **Consequences** — positive, negative, and neutral outcomes; what becomes easier and harder.
+5. **Alternatives considered** — at least one real alternative and why it was rejected.
+6. **References** — issues, specs, benchmarks, prior art.
+
+A good ADR can be read in five minutes and still explain the trade-off a year later.
+
+---
+
+## 5. Review
+
+- ADRs are reviewed in a pull request like code.
+- Dependency ADRs include license, maintenance, MSRV, binary-size, and security-surface analysis.
+- Security ADRs include a threat-model impact statement.
+- The maintainer accepts or rejects. For a solo project, apply the 24-hour cooling-off before accepting a high-risk ADR.
+- An accepted ADR is linked from `ARCHITECTURE.md` or the relevant document.
+
+---
+
+## 6. Index
+
+| ADR | Title | Status | Date |
+|---|---|---|---|
+| [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted | 2026-11-26 |
+| [0002](0002-ai-assisted-development-governance.md) | Govern AI-assisted development | Accepted | 2026-11-26 |
+| [0003](0003-specification-before-implementation.md) | Specification before implementation | Accepted | 2026-11-26 |
+| [0004](0004-rust-toolchain-baseline.md) | Adopt Rust 2024 edition, MSRV 1.85, and a stable toolchain | Accepted | 2026-11-26 |
+
+---
+
+## 7. Anti-patterns
+
+| Anti-pattern | Problem | Fix |
+|---|---|---|
+| ADR after the fact | Rationalizes a decision instead of evaluating it | Write before implementation |
+| No alternatives | Hides the trade-off | Include at least one real alternative |
+| No consequences | Pretends the decision is free | List what becomes harder |
+| Editing an accepted ADR | Destroys the historical record | Supersede it |
+| Decision by document dump | No one can find the decision | One decision, one page |
+| ADR for everything | Process overhead | Reserve for expensive-to-reverse choices |
