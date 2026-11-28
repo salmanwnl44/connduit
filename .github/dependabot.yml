@@ -16,3 +16,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    # `dtolnay/rust-toolchain` uses the ref as the *toolchain version*, not the
+    # action version. The MSRV job pins 1.85.0 on purpose, so bumping it would
+    # silently stop testing the minimum supported Rust version.
+    ignore:
+      - dependency-name: "dtolnay/rust-toolchain"
