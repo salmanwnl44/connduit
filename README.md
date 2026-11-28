@@ -89,14 +89,16 @@ These are roadmap items, not omissions to be worked around.
 
 | Document | Purpose |
 |---|---|
+| [`versions/connduit-v0.0.1-engineering-pack/`](versions/connduit-v0.0.1-engineering-pack/) | The frozen v0.0.1 specification and task board |
+| [`AGENTS.md`](AGENTS.md) | Binding engineering contract for contributors and agents |
+| [`ARCHITECTURE.md`](ARCHITECTURE.md) | Component model and invariants |
+| [`docs/implementation/`](docs/implementation/) | Module map, work breakdown, traceability, GitHub conventions |
+| [`docs/engineering/`](docs/engineering/) | Coding standards, testing strategy, quality gates |
+| [`SECURITY.md`](SECURITY.md) | Threat model and disclosure process |
 | [`config/connduit.example.toml`](config/connduit.example.toml) | Example configuration, validated by a test |
 | [`CHANGELOG.md`](CHANGELOG.md) | Change history |
 | [`Cargo.toml`](Cargo.toml) | Dependencies, lints, and release profile |
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | The quality gate that runs on every pull request |
-
-The engineering standards, architecture decision records, threat model, and the
-frozen v0.0.1 specification pack are maintained alongside the code but are not
-yet published in this repository.
 
 ## Building and testing
 
@@ -107,8 +109,8 @@ cargo test --all-features
 cargo deny check
 ```
 
-`cargo audit` and the MSRV check on Rust 1.85 also run in CI, on Linux, Windows,
-and macOS.
+The full gate is documented in [`docs/engineering/QUALITY_GATES.md`](docs/engineering/QUALITY_GATES.md)
+and runs in CI on Linux, Windows, and macOS, plus an MSRV job on Rust 1.85.
 
 ## License
 
