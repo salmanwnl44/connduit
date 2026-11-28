@@ -118,9 +118,9 @@ Stop and escalate on material conflicts. Do not silently pick one.
 
 ## Current blocking gaps
 
-The repository is not yet ready for implementation. See [`docs/engineering/BOOTSTRAP_AUDIT.md`](engineering/BOOTSTRAP_AUDIT.md) for the full list. The two blockers are:
+The bootstrap blockers recorded in [`docs/engineering/BOOTSTRAP_AUDIT.md`](engineering/BOOTSTRAP_AUDIT.md) are resolved:
 
-1. `DESIGN.md` is empty despite being declared the normative Baseline 1.1 specification.
-2. The repository contains Node scaffolding (`package.json`, `package-lock.json`) for a Rust project.
+1. `DESIGN.md` is no longer empty. It points at the frozen v0.0.1 specification and states that Baseline 1.1 is not yet defined.
+2. The Node scaffolding has been removed; the repository is a Rust crate only.
 
-Do not write gateway behavior until both are resolved.
+The audit document is kept as a record of the state at audit time, not as current guidance.

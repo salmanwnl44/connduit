@@ -40,9 +40,6 @@ lcov.info
 tarpaulin-report.*
 *.profraw
 
-# Legacy Node scaffolding (remove with package.json)
-node_modules/
-npm-debug.log*
 
 # Fuzzing build output; keep fuzz/corpus for regressions
 fuzz/target/
