@@ -212,62 +212,62 @@ The following order is the implementation contract.
                              1 Accept connection and 408 or close when
                                acquire connection    over connection limit
                                permit; start
-                               client-header         
-                               deadline              
+                               client-header
+                               deadline
 
                              2 Parse request and     400, 414, 431, or 501
-                               validate framing,     
-                               header limits, and    
-                               request-target size   
+                               validate framing,
+                               header limits, and
+                               request-target size
 
                              3 Create request        Internal error if
                                context and capture   context creation
                                one immutable         fails
-                               snapshot reference    
+                               snapshot reference
 
                              4 Normalize request     400
-                               path                  
+                               path
 
                              5 Match route by path,  404 or 405 with
                                then check method;    `Allow`
-                               apply the CORS        
-                               preflight exception   
+                               apply the CORS
+                               preflight exception
 
                              6 Apply pre-auth        403 or 429
-                               policy, cheap IP      
-                               limit, and CORS       
-                               preflight handling    
+                               policy, cheap IP
+                               limit, and CORS
+                               preflight handling
 
                              7 Acquire global        503
-                               in-flight permit      
+                               in-flight permit
 
                              8 Authenticate and      401 or 403
-                               authorize when        
-                               enabled               
+                               authorize when
+                               enabled
 
                              9 Apply identity-based  429
-                               rate limits when      
-                               enabled               
+                               rate limits when
+                               enabled
 
                             10 Acquire the selected  503 with
                                upstream's permit     `Retry-After`
-                               using its bounded     
-                               queue policy          
+                               using its bounded
+                               queue policy
 
                             11 Select an eligible    503
-                               target                
+                               target
 
                             12 Connect, send request 502 or 504
-                               headers, and stream   
-                               request body          
+                               headers, and stream
+                               request body
 
                             13 Receive upstream      502 or 504
-                               response headers      
+                               response headers
 
                             14 Stream response body; Abort connection
                                retain permits until  after headers have
                                completion or         been sent
-                               cancellation          
+                               cancellation
 
                             15 Record final outcome, Telemetry failure
                                access log, and       must not block
@@ -432,27 +432,27 @@ supported.
   Timeout               Meaning                                    Default
   --------------------- --------------------- ----------------------------
   `client_header`       Time to receive                               10 s
-                        complete client       
-                        request headers       
+                        complete client
+                        request headers
 
   `upstream_connect`    Time to establish                              5 s
-                        upstream connection   
+                        upstream connection
 
   `upstream_ttfb`       Time from sending                             60 s
-                        request to receiving  
-                        upstream response     
-                        headers               
+                        request to receiving
+                        upstream response
+                        headers
 
   `read_idle`           Maximum gap between                           60 s
-                        received body chunks  
-                        in either direction   
+                        received body chunks
+                        in either direction
 
   `write_idle`          Maximum period                                30 s
-                        without progress      
-                        writing to a peer     
+                        without progress
+                        writing to a peer
 
   `total`               Optional overall                              None
-                        request deadline      
+                        request deadline
   ------------------------------------------------------------------------
 
 `write_idle` must be enforced at the I/O layer. A body-frame-only
@@ -762,31 +762,31 @@ traces, secrets, filesystem paths, or internal implementation details.
   No matching route                   404
 
   Route exists but method is not      405 with `Allow`
-  allowed                             
+  allowed
 
   Request body exceeds limit before   413
-  forwarding                          
+  forwarding
 
   Request target too long             414
 
   Headers too large or too numerous   431
 
   Unsupported transfer coding or      501
-  protocol upgrade                    
+  protocol upgrade
 
   Upstream refused/reset connection,  502
-  protocol error, or DNS failure      
+  protocol error, or DNS failure
 
   Capacity exhausted, no eligible     503, optionally `Retry-After`
-  target, or gateway draining         
+  target, or gateway draining
 
   Timeout before response headers,    504
-  including connect timeout           
+  including connect timeout
 
   Gateway internal failure            500
 
   Failure after response headers were Abort connection
-  sent                                
+  sent
   -----------------------------------------------------------------------
 
 A client disconnect produces no response. It is recorded as a
@@ -1221,54 +1221,54 @@ Track:
   ----------------------- ----------------------- -----------------------
   M00                     Confirm design          Before implementation
                           defaults; run technical freeze
-                          spikes S1--S7           
+                          spikes S1--S7
 
   M01                     CI, lint, tests,        v0.1
-                          `lib.rs` foundation,    
-                          thin CLI                
+                          `lib.rs` foundation,
+                          thin CLI
 
   M02                     Mock upstream harness   v0.1
-                          and HTTP listener       
+                          and HTTP listener
 
   M03                     Config parser,          v0.1
-                          validator, router, path 
-                          normalizer, fuzz        
-                          targets                 
+                          validator, router, path
+                          normalizer, fuzz
+                          targets
 
   M04                     Reverse proxy, header   v0.1
-                          contract, first         
-                          end-to-end streamed     
-                          request                 
+                          contract, first
+                          end-to-end streamed
+                          request
 
   M05                     Timeouts, caps,         v0.1
-                          bulkheads,              
-                          cancellation,           
-                          stale-connection        
-                          behavior                
+                          bulkheads,
+                          cancellation,
+                          stale-connection
+                          behavior
 
   M06                     Error model, graceful   v0.1
-                          shutdown, counters,     
-                          admin listener, logging 
+                          shutdown, counters,
+                          admin listener, logging
 
   M07                     Docker, release         v0.1 release
-                          binaries, npm channel,  
-                          documentation, support  
-                          matrix                  
+                          binaries, npm channel,
+                          documentation, support
+                          matrix
 
   M08                     Listener TLS, upstream  v0.2
-                          TLS, DNS policy         
+                          TLS, DNS policy
 
   M09                     State registry, safe    v0.2
-                          reload, generation      
-                          monitoring              
+                          reload, generation
+                          monitoring
 
   M10                     Health state machine,   v0.2 release
-                          multiple targets,       
-                          slow-client protection  
+                          multiple targets,
+                          slow-client protection
 
   M11+                    Access control, traffic v0.3--v0.6
-                          management, operations, 
-                          hardening               
+                          management, operations,
+                          hardening
   -----------------------------------------------------------------------
 
 Each milestone must end with demonstrable behavior, tests, and
@@ -1288,7 +1288,7 @@ choices.
   ----------------------- ----------------------- -----------------------
   S1                      HTTP client pooling,    Written behavior table
                           per-host limits, stale  and passing tests
-                          reuse, cancellation     
+                          reuse, cancellation
 
   S2                      I/O-level read-idle and Working wrapper with no
                           write-idle enforcement  unacceptable throughput
@@ -1312,8 +1312,8 @@ choices.
 
   S7                      npm shim signals, exit  Packaging test matrix
                           codes,                  passes
-                          `--ignore-scripts`, and 
-                          pnpm                    
+                          `--ignore-scripts`, and
+                          pnpm
   -----------------------------------------------------------------------
 
 ### 19.1 Architecture decisions to record
@@ -1355,39 +1355,39 @@ confirmed before public release.
 
   License                 MIT if the owner wants  Requires owner
                           permissive open source; confirmation
-                          otherwise choose before 
-                          first public release    
+                          otherwise choose before
+                          first public release
 
   Contribution policy     Public issues and pull  Recommended
-                          requests with a         
-                          maintainer review       
-                          requirement             
+                          requests with a
+                          maintainer review
+                          requirement
 
   ACME                    Out of scope through    Baseline decision
-                          v1.0; use               
-                          bring-your-own          
-                          certificates or an      
-                          external TLS terminator 
+                          v1.0; use
+                          bring-your-own
+                          certificates or an
+                          external TLS terminator
 
   Windows                 Target v0.3, not v0.1   Baseline decision
 
   Audience                Developers operating    Recommended positioning
-                          HTTP services,          
-                          including Node and AI   
-                          application developers  
+                          HTTP services,
+                          including Node and AI
+                          application developers
 
   Differentiation         Installation            Product commitment
-                          experience,             
-                          configuration           
-                          diagnostics,            
-                          predictable streaming   
-                          and operational         
-                          behavior                
+                          experience,
+                          configuration
+                          diagnostics,
+                          predictable streaming
+                          and operational
+                          behavior
 
   Calendar                Do not promise dates    Requires owner input
-                          until effort and        
-                          contributor capacity    
-                          are known               
+                          until effort and
+                          contributor capacity
+                          are known
   -----------------------------------------------------------------------
 
 No license should be declared in package metadata or release artifacts

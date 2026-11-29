@@ -42,7 +42,7 @@ Names and install behavior must be proven by the packaging spike before publicat
 | Windows | Not in v0.1.0 |
 | macOS x64 | Not in v0.1.0 |
 
-TLS crypto-provider selection must cross-compile for every Tier 1 target before packaging is considered complete, even though the v0.1 listener/upstream protocol scope is plaintext HTTP.
+TLS crypto-provider selection and cross-compilation become a packaging gate when TLS enters scope. v0.1.0 is plaintext only, so it carries no TLS stack; see ADR-0007.
 
 ## Release safeguards
 

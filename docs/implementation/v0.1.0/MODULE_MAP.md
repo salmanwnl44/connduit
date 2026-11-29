@@ -222,16 +222,19 @@ Do not split for symmetry. `proxy` and `upstream` are separate because queueing/
 
 ---
 
-## 9. Open decisions (blocking, tracked as M00-07)
+## 9. Decisions (resolved 2026-11-30)
 
-| ID | Decision | Default if unanswered |
+| ID | Decision | Recorded in |
 |---|---|---|
-| D1 | Config schema version: bump to 2, dual-accept, or ship `config migrate` first | bump to 2 |
-| D2 | Windows: drop artefacts, or ship best-effort as unsupported | ship best-effort, labelled unsupported |
-| D3 | TLS spike S6: remove, or link a provider unused | remove from v0.1 spikes |
-| D4 | Metrics: counters only (pack) or the fuller set in `ROADMAP.md` | counters only |
-| D5 | Root `DESIGN.md`: point at the v0.1.0 pack | yes |
-| D6 | `testkit`: dev module inside `tests/` or a workspace crate | start as `tests/support`, promote only if fuzz and benches need it |
+| D1 | Config schema is **version 2**; version 1 is rejected with a migration pointer; no auto-migration | ADR-0005 |
+| D2 | Windows is **not** a v0.1.0 release target: CI still builds it as a portability signal, no artefact is published | ADR-0006 |
+| D3 | TLS spike S6 removed; TLS cross-compilation becomes a gate only when TLS enters scope | ADR-0007 |
+| D4 | Counters only for v0.1.0; no Prometheus or OTel export | ADR-0007 |
+| D5 | Root `DESIGN.md` points at both packs, shipped vs in progress | ADR-0007 |
+| D6 | `testkit` starts as a `tests/support` module, promoted to a crate only if fuzz and benches both need it | ADR-0007 |
+
+The migration path for operators is documented in
+[`docs/operations/migration-v0.0.1-to-v0.1.0.md`](../../operations/migration-v0.0.1-to-v0.1.0.md).
 
 ---
 

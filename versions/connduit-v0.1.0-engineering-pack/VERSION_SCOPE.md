@@ -40,7 +40,7 @@ Route configured HTTP requests to configured backends while preserving documente
 - Prometheus endpoint, OpenTelemetry, authenticated admin API, and diagnostics.
 - ACME/certificate automation.
 - Third-party plugin or extension API.
-- Windows support in the v0.1 platform promise.
+- Windows support in the v0.1 platform promise. CI still builds and tests Windows as a portability signal, but no Windows release artefact is published (ADR-0006).
 
 ## Release discipline
 

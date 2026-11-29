@@ -3,7 +3,7 @@
 ## Format and rules
 
 - TOML is the configuration format.
-- The schema version is explicit (`version = 1`).
+- The schema version is explicit (`version = 2`). Version 1 is the v0.0.1 schema and is rejected with a migration pointer (ADR-0005).
 - Unknown fields are rejected.
 - Configuration is parsed and fully validated before activation.
 - IDs are stable and unique within their respective resource types.
