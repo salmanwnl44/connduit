@@ -15,7 +15,7 @@
 //! | `error` | M05 |
 
 pub mod config;
-pub mod error;
+pub mod errors;
 pub mod forwarding;
 pub mod routing;
 
@@ -31,7 +31,7 @@ use axum::response::{IntoResponse, Response};
 use http::Method;
 use tokio::net::TcpListener;
 
-use error::GatewayError;
+use errors::GatewayError;
 use routing::RouteMatch;
 
 /// Process-wide state shared by every request.
