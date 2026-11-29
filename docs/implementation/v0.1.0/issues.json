@@ -1,0 +1,472 @@
+{
+  "version": "0.1.0",
+  "labels": [
+    { "name": "v01:m00", "color": "1D76DB", "description": "v0.1.0 M00 design freeze and spikes" },
+    { "name": "v01:m01", "color": "0E8A16", "description": "v0.1.0 M01 foundation and restructure" },
+    { "name": "v01:m02", "color": "5319E7", "description": "v0.1.0 M02 harness and listener" },
+    { "name": "v01:m03", "color": "B60205", "description": "v0.1.0 M03 config, normalization, routing" },
+    { "name": "v01:m04", "color": "D93F0B", "description": "v0.1.0 M04 proxy vertical slice" },
+    { "name": "v01:m05", "color": "FBCA04", "description": "v0.1.0 M05 timeouts, capacity, cancellation" },
+    { "name": "v01:m06", "color": "006B75", "description": "v0.1.0 M06 operations" },
+    { "name": "v01:m07", "color": "C5DEF5", "description": "v0.1.0 M07 packaging and release" }
+  ],
+  "modules": [
+    { "id": "M00", "name": "Design freeze and spikes", "goal": "Resolve the pack's internal conflicts and produce evidence for the risky mechanisms before implementation.", "exit": "Owner decisions recorded; each spike has a written behaviour table backed by a passing test or a documented negative result." },
+    { "id": "M01", "name": "Foundation and restructure", "goal": "Move to the design's module layout, add the CLI surface, and make telemetry and CI ready for the new targets.", "exit": "fmt, check, clippy, test, docs, deny and audit pass; connduit validate works; JSON logs emit." },
+    { "id": "M02", "name": "Harness and listener", "goal": "A deterministic mock upstream and a listener that accepts within limits and shuts down predictably.", "exit": "Integration tests run against the harness; bind failure, connection limits and drain are tested." },
+    { "id": "M03", "name": "Config, normalization, routing", "goal": "Strict v0.1 configuration, one path normalization, and exact or prefix routing with rewrite.", "exit": "Every validation rule has a failing fixture; normalization property and fuzz tests pass; routing table passes." },
+    { "id": "M04", "name": "Proxy vertical slice", "goal": "One real request routed to one backend with the documented header contract and streamed bodies.", "exit": "End-to-end test proves routing, header policy, request ID, streaming both ways, and mid-stream truncation." },
+    { "id": "M05", "name": "Timeouts, capacity, cancellation, retry", "goal": "Deadlines at the I/O layer, bounded permits, safe cancellation, and the single documented retry.", "exit": "Timeout, capacity, permit-release and retry tests pass using paused time; no test sleeps." },
+    { "id": "M06", "name": "Operations", "goal": "Admin endpoints, bounded counters, redacted logs, readiness and draining.", "exit": "livez and readyz behave during drain; logs carry required fields and no secrets; counters are bounded." },
+    { "id": "M07", "name": "Packaging and release", "goal": "Container image, Tier 1 binaries, npm developer channel, and the release evidence.", "exit": "Clean installs work on every declared target; versions match; checksums and provenance attached." }
+  ],
+  "tasks": [
+    {
+      "id": "M00-01", "module": "M00", "type": "chore", "priority": "P0", "area": "foundation",
+      "title": "Resolve the pack's scope conflicts and record the decisions",
+      "depends": [],
+      "files": ["versions/connduit-v0.1.0-engineering-pack/VERSION_SCOPE.md", "versions/connduit-v0.1.0-engineering-pack/IMPLEMENTATION_PLAN.md", "versions/connduit-v0.1.0-engineering-pack/RELEASE_CHECKLIST.md", "docs/implementation/v0.1.0/MODULE_MAP.md"],
+      "scope": ["Decide D1 config schema version, D2 Windows policy, D3 TLS spike, D4 metrics scope, D5 root DESIGN pointer, D6 testkit shape.", "Record each decision as an ADR under docs/architecture/adr/.", "Correct the pack where it contradicts itself: S6 vs VERSION_SCOPE, Windows vs the shipping release, license vs RELEASE_CHECKLIST."],
+      "acceptance": ["Each of D1-D6 has a recorded decision and a one-line consequence.", "No pack document contradicts another after the edits."],
+      "tests": ["Manual review; link check."],
+      "refs": ["versions/connduit-v0.1.0-engineering-pack/VERSION_SCOPE.md", "docs/implementation/v0.1.0/MODULE_MAP.md"]
+    },
+    {
+      "id": "M00-02", "module": "M00", "type": "chore", "priority": "P0", "area": "forwarding",
+      "title": "Spike S1: client pooling, per-host limits, stale reuse, cancellation",
+      "depends": ["M00-01"],
+      "files": ["docs/architecture/spikes/S1-http-client.md"],
+      "scope": ["Answer how the chosen client pools connections and how per-host limits interact with per-upstream in-flight limits.", "Determine how a stale reused connection surfaces and whether one retry is safe.", "Determine what cancellation does to a checked-out connection."],
+      "acceptance": ["A written behaviour table answers each question.", "Each claim is backed by a test or by cited upstream documentation."],
+      "tests": ["Small proof-of-concept tests under tests/spikes/."],
+      "refs": ["versions/connduit-v0.1.0-engineering-pack/DESIGN.md section 8", "IMPLEMENTATION_PLAN.md spike S1"]
+    },
+    {
+      "id": "M00-03", "module": "M00", "type": "chore", "priority": "P0", "area": "forwarding",
+      "title": "Spike S2: I/O-level read-idle and write-idle enforcement",
+      "depends": ["M00-01"],
+      "files": ["docs/architecture/spikes/S2-idle-deadlines.md"],
+      "scope": ["Prove idle deadlines can be enforced where the I/O happens rather than around body polling.", "Measure the cost of the wrapper."],
+      "acceptance": ["A working wrapper exists with a test proving a stalled read and a stalled write both abort.", "Throughput impact is measured, not guessed."],
+      "tests": ["Wrapper test with a stalled peer."],
+      "refs": ["HTTP_CONTRACT.md streaming and deadlines", "IMPLEMENTATION_PLAN.md spike S2"]
+    },
+    {
+      "id": "M00-04", "module": "M00", "type": "chore", "priority": "P1", "area": "routing",
+      "title": "Spike S3: router and policy composition precedence",
+      "depends": ["M00-01"],
+      "files": ["docs/architecture/spikes/S3-routing-precedence.md"],
+      "scope": ["Demonstrate matching precedence between exact and prefix routes.", "Show how normalization, matching, rewrite, and method policy compose without duplicating work."],
+      "acceptance": ["A precedence table exists and matches the implementation plan.", "Normalization is proven to happen once."],
+      "tests": ["Table-driven proof."],
+      "refs": ["DESIGN.md section 4", "HTTP_CONTRACT.md routing"]
+    },
+    {
+      "id": "M00-05", "module": "M00", "type": "chore", "priority": "P1", "area": "config",
+      "title": "Spike S4: TOML diagnostic quality versus YAML",
+      "depends": ["M00-01"],
+      "files": ["docs/architecture/spikes/S4-config-diagnostics.md"],
+      "scope": ["Compare the span and path information available from the TOML parser against YAML for the v0.1 schema.", "Confirm TOML stays the default."],
+      "acceptance": ["A sample invalid file produces a diagnostic naming file, table path, and line.", "Decision recorded; TOML retained unless evidence overturns it."],
+      "tests": ["Diagnostic snapshot test."],
+      "refs": ["CONFIGURATION.md validation", "IMPLEMENTATION_PLAN.md spike S4"]
+    },
+    {
+      "id": "M00-06", "module": "M00", "type": "chore", "priority": "P1", "area": "server",
+      "title": "Spike S5: semaphore resize and cancellation semantics",
+      "depends": ["M00-01"],
+      "files": ["docs/architecture/spikes/S5-permits.md"],
+      "scope": ["Prove permit acquisition, queued wait, and release under success, timeout, and cancellation.", "Confirm limits cannot be exceeded while a queued request waits."],
+      "acceptance": ["A test releases permits on every exit path including cancellation.", "Queued requests observe the documented queue_wait behaviour."],
+      "tests": ["Permit release tests with paused time."],
+      "refs": ["DESIGN.md section 7", "IMPLEMENTATION_PLAN.md spike S5"]
+    },
+    {
+      "id": "M00-07", "module": "M00", "type": "chore", "priority": "P2", "area": "release",
+      "title": "Spike S7: npm shim signals, exit codes, and --ignore-scripts",
+      "depends": ["M00-01"],
+      "files": ["docs/architecture/spikes/S7-npm-shim.md"],
+      "scope": ["Determine how a Node shim forwards SIGINT, SIGTERM, and SIGHUP to the Rust child and propagates its exit code.", "Confirm the package works with scripts disabled and under pnpm."],
+      "acceptance": ["A prototype shim forwards signals and exit codes.", "Install works with --ignore-scripts; behaviour documented."],
+      "tests": ["Prototype script test on Linux and macOS."],
+      "refs": ["DISTRIBUTION.md launcher requirements", "IMPLEMENTATION_PLAN.md spike S7"]
+    },
+
+    {
+      "id": "M01-01", "module": "M01", "type": "refactor", "priority": "P0", "area": "foundation",
+      "title": "Restructure to the design module layout without behaviour change",
+      "depends": ["M00-01"],
+      "files": ["src/", "docs/implementation/v0.1.0/MODULE_MAP.md"],
+      "scope": ["Move flat files into the directory modules named in DESIGN section 2.2: config, routing, proxy, upstream, errors, request, runtime.", "Keep every existing test passing unchanged."],
+      "acceptance": ["No behaviour change: 134 existing tests still pass.", "No module is created before it owns behaviour; proxy and upstream may be introduced together with existing forwarding code split logically."],
+      "tests": ["cargo test --all-features"],
+      "refs": ["DESIGN.md section 2.2", "MODULE_MAP.md section 2"]
+    },
+    {
+      "id": "M01-02", "module": "M01", "type": "chore", "priority": "P0", "area": "foundation",
+      "title": "Dependency decisions and ADRs for property testing, fuzzing, and JSON logs",
+      "depends": ["M01-01"],
+      "files": ["Cargo.toml", "deny.toml", "docs/architecture/adr/"],
+      "scope": ["Write ADRs for proptest as a dev dependency, libfuzzer-sys for fuzz targets, and the tracing-subscriber json feature.", "Confirm licences are on the allowlist and MSRV is unaffected."],
+      "acceptance": ["cargo deny check passes with the new dependencies.", "Each ADR covers purpose, alternatives, licence, maintenance, MSRV, binary size, and security surface."],
+      "tests": ["cargo deny check", "cargo audit"],
+      "refs": ["AGENTS.md section 9"]
+    },
+    {
+      "id": "M01-03", "module": "M01", "type": "feature", "priority": "P0", "area": "config",
+      "title": "Add the validate subcommand and stable exit codes",
+      "depends": ["M01-01"],
+      "files": ["src/cli/", "src/main.rs"],
+      "scope": ["Keep run with --config; add connduit validate --config PATH.", "Define exit codes: 0 success, 1 startup error, 2 usage error, 3 validation failure.", "Never bind a listener during validate."],
+      "acceptance": ["validate on a good file exits 0 and prints nothing to stdout.", "validate on a bad file exits 3 and prints every diagnostic.", "validate never binds."],
+      "tests": ["CLI integration test asserting exit codes."],
+      "refs": ["VERSION_SCOPE.md item 13", "CONFIGURATION.md"]
+    },
+    {
+      "id": "M01-04", "module": "M01", "type": "feature", "priority": "P0", "area": "observability",
+      "title": "Emit JSON logs through a bounded non-blocking writer",
+      "depends": ["M01-02"],
+      "files": ["src/telemetry/", "src/main.rs"],
+      "scope": ["Switch the subscriber to JSON output with stable field names.", "Use a bounded queue: when full, drop with a counted marker rather than blocking the request path."],
+      "acceptance": ["Log lines are valid JSON with the required fields.", "A saturated queue never blocks a request; drops are counted."],
+      "tests": ["Log capture test asserting JSON and field names.", "Saturation test with paused time."],
+      "refs": ["DESIGN.md telemetry", "VERSION_SCOPE.md item 11"]
+    },
+    {
+      "id": "M01-05", "module": "M01", "type": "chore", "priority": "P1", "area": "ci",
+      "title": "Extend CI to the Tier 1 targets and fuzz build",
+      "depends": ["M01-02"],
+      "files": [".github/workflows/ci.yml", ".github/workflows/release.yml"],
+      "scope": ["Add Linux x64 GNU, Linux ARM64 GNU, Linux x64 musl, macOS ARM64 jobs.", "Add a fuzz build check and a property-test job.", "Keep the existing MSRV gate and Windows best-effort job per decision D2."],
+      "acceptance": ["Every Tier 1 target builds in CI.", "Fuzz targets compile without running long campaigns."],
+      "tests": ["CI run."],
+      "refs": ["SUPPORT_MATRIX.md"]
+    },
+
+    {
+      "id": "M02-01", "module": "M02", "type": "feature", "priority": "P0", "area": "release",
+      "title": "Build the deterministic mock-upstream harness",
+      "depends": ["M00-03", "M01-01"],
+      "files": ["tests/support/", "tests/integration/"],
+      "scope": ["Provide a mock backend that can delay headers, delay body chunks, stall, reset mid-stream, and assert what it received.", "Bind to port 0 and expose the assigned address."],
+      "acceptance": ["Every fault mode is reachable from a test without sleeps.", "The harness is not linked into the binary."],
+      "tests": ["Self-test of each fault mode."],
+      "refs": ["TEST_PLAN.md integration tests"]
+    },
+    {
+      "id": "M02-02", "module": "M02", "type": "feature", "priority": "P0", "area": "server",
+      "title": "Accept connections within the configured connection limit",
+      "depends": ["M02-01"],
+      "files": ["src/listener/"],
+      "scope": ["Accept on the configured address, accounting for each connection.", "Refuse beyond max_connections without accepting then dropping silently.", "Expose the accept path to the runtime for readiness."],
+      "acceptance": ["The configured limit is enforced and never exceeded.", "Bind failure reports the address and the OS reason."],
+      "tests": ["Integration test opening max_connections+1 sockets."],
+      "refs": ["HTTP_CONTRACT.md capacity", "CONFIGURATION.md"]
+    },
+    {
+      "id": "M02-03", "module": "M02", "type": "feature", "priority": "P0", "area": "server",
+      "title": "Enforce client header and framing limits",
+      "depends": ["M02-02"],
+      "files": ["src/request/"],
+      "scope": ["Enforce max_header_bytes and max_header_count.", "Reject duplicate Host, conflicting Content-Length, and CL with TE.", "Record what the HTTP library already rejects so the contract is explicit."],
+      "acceptance": ["Each rejection is mapped to the documented status.", "The difference between library-level and handler-level rejection is documented."],
+      "tests": ["Framing abuse tests over raw sockets."],
+      "refs": ["HTTP_CONTRACT.md request framing"]
+    },
+    {
+      "id": "M02-04", "module": "M02", "type": "feature", "priority": "P0", "area": "server",
+      "title": "Graceful shutdown with bounded draining",
+      "depends": ["M02-02"],
+      "files": ["src/listener/", "src/runtime/"],
+      "scope": ["On SIGINT or SIGTERM stop accepting, flip readiness, and let in-flight requests finish within a bound.", "Exit zero after a clean drain; non-zero on forced termination."],
+      "acceptance": ["Readiness flips before the listener closes.", "Drain completes within the bound; no task is left running."],
+      "tests": ["Unix process test: start, request, signal, assert exit and drain."],
+      "refs": ["VERSION_SCOPE.md item 14"]
+    },
+
+    {
+      "id": "M03-01", "module": "M03", "type": "feature", "priority": "P0", "area": "config",
+      "title": "Implement the v0.1 configuration model",
+      "depends": ["M00-01", "M01-01"],
+      "files": ["src/config/"],
+      "scope": ["Model listeners, limits, timeouts, admin, upstream targets, route match and rewrite.", "Apply decision D1 for the schema version.", "Reject unknown fields at every level."],
+      "acceptance": ["The reference example parses.", "Unknown and later-version fields are rejected with a path."],
+      "tests": ["Deserialization tests per table."],
+      "refs": ["CONFIGURATION.md", "config/connduit.example.toml"]
+    },
+    {
+      "id": "M03-02", "module": "M03", "type": "feature", "priority": "P0", "area": "config",
+      "title": "Validate the v0.1 configuration with field-level diagnostics",
+      "depends": ["M03-01"],
+      "files": ["src/config/"],
+      "scope": ["Implement every rule in CONFIGURATION.md: required fields, duplicates, unknown upstream references, schemes, method tokens, timeout and limit ranges, listener/admin conflicts, trusted-proxy CIDRs, fd-budget check.", "Report every failure in one pass with file and table path."],
+      "acceptance": ["Each rule has a failing fixture.", "Diagnostics name file, path, and line where available."],
+      "tests": ["Fixture suite under tests/fixtures/config."],
+      "refs": ["CONFIGURATION.md validation", "Spike S4"]
+    },
+    {
+      "id": "M03-03", "module": "M03", "type": "feature", "priority": "P0", "area": "routing",
+      "title": "Normalize the path exactly once",
+      "depends": ["M03-02", "M00-04"],
+      "files": ["src/routing/"],
+      "scope": ["Resolve dot segments; do not merge repeated slashes.", "Reject %2F, %5C, NUL, and invalid percent encoding with 400.", "Return a NormalizedPath newtype consumed by both matching and forwarding."],
+      "acceptance": ["The same normalized value is used for matching and forwarding, proven by a test.", "Each rejected form returns 400."],
+      "tests": ["Table of accepted and rejected forms.", "Property test for idempotence."],
+      "refs": ["HTTP_CONTRACT.md routing", "VERSION_SCOPE.md item 3"]
+    },
+    {
+      "id": "M03-04", "module": "M03", "type": "feature", "priority": "P0", "area": "routing",
+      "title": "Match exact and prefix routes and decide methods",
+      "depends": ["M03-03"],
+      "files": ["src/routing/"],
+      "scope": ["Support path_type exact and prefix; exact distinguishes /a from /a/.", "Prefix matching ignores a trailing slash and observes segment boundaries.", "Longest prefix wins; method denial is 405 with Allow."],
+      "acceptance": ["The routing table passes for both match types.", "No implicit HEAD or OPTIONS."],
+      "tests": ["Table-driven routing tests including overlap and exact/prefix precedence."],
+      "refs": ["HTTP_CONTRACT.md routing"]
+    },
+    {
+      "id": "M03-05", "module": "M03", "type": "feature", "priority": "P1", "area": "routing",
+      "title": "Implement strip_prefix rewriting",
+      "depends": ["M03-04"],
+      "files": ["src/routing/"],
+      "scope": ["When strip_prefix is true, remove the matched prefix before forwarding.", "Preserve the query string.", "Default is false."],
+      "acceptance": ["The remaining path is correct for root, nested, and exact matches.", "The query is untouched."],
+      "tests": ["Rewrite tests per match type."],
+      "refs": ["DESIGN.md section 4", "CONFIGURATION.md"]
+    },
+    {
+      "id": "M03-06", "module": "M03", "type": "test", "priority": "P0", "area": "routing",
+      "title": "Add property and fuzz targets for config, paths, and routing",
+      "depends": ["M03-02", "M03-03", "M01-02"],
+      "files": ["tests/property/", "fuzz/"],
+      "scope": ["Property: normalization is idempotent; matching is deterministic; validation never panics.", "Fuzz: config parser, path normalization, header parsing, route matcher."],
+      "acceptance": ["Corpus runs are clean for a bounded time.", "A crashing input is a test failure, not a warning."],
+      "tests": ["cargo test --features property", "cargo fuzz run for a bounded duration"],
+      "refs": ["TEST_PLAN.md property and fuzz"]
+    },
+
+    {
+      "id": "M04-01", "module": "M04", "type": "feature", "priority": "P0", "area": "server",
+      "title": "Build the request context and generate request IDs",
+      "depends": ["M02-03", "M03-04"],
+      "files": ["src/request/", "src/proxy/"],
+      "scope": ["Carry method, normalized path, headers, IDs, and timing through one context.", "Always generate a request ID; honour inbound only from configured trusted proxies."],
+      "acceptance": ["Every response and log line carries the same request ID.", "An untrusted inbound ID is replaced."],
+      "tests": ["Integration test asserting ID consistency and replacement."],
+      "refs": ["HTTP_CONTRACT.md request IDs"]
+    },
+    {
+      "id": "M04-02", "module": "M04", "type": "feature", "priority": "P0", "area": "forwarding",
+      "title": "Apply the header contract and Host policy",
+      "depends": ["M04-01"],
+      "files": ["src/proxy/"],
+      "scope": ["Remove hop-by-hop and Connection-nominated headers.", "Rewrite Host to the target authority; preserve only when configured.", "Generate forwarding metadata; trust inbound only from trusted proxies.", "Never forward framing headers blindly."],
+      "acceptance": ["Each rule is tested in both directions.", "An untrusted Forwarded or X-Forwarded-For is never treated as identity."],
+      "tests": ["Header matrix tests including spoofed metadata."],
+      "refs": ["HTTP_CONTRACT.md header forwarding"]
+    },
+    {
+      "id": "M04-03", "module": "M04", "type": "feature", "priority": "P0", "area": "forwarding",
+      "title": "Execute against a resolved upstream target",
+      "depends": ["M04-02", "M00-02"],
+      "files": ["src/upstream/"],
+      "scope": ["Resolve the hostname at connect time with the system resolver.", "Use one shared client with the pooling policy from S1.", "Surface connect failures distinctly from TTFB failures."],
+      "acceptance": ["A connect failure maps to the documented status.", "One client is shared for the process lifetime."],
+      "tests": ["Integration tests against a closed port and a live mock."],
+      "refs": ["DESIGN.md section 8", "Spike S1"]
+    },
+    {
+      "id": "M04-04", "module": "M04", "type": "feature", "priority": "P0", "area": "forwarding",
+      "title": "Stream the request body upstream",
+      "depends": ["M04-03"],
+      "files": ["src/proxy/"],
+      "scope": ["Wrap the inbound body as a streaming upstream body.", "Propagate backpressure; never collect.", "Preserve method and query."],
+      "acceptance": ["A multi-chunk body arrives intact with chunked framing.", "No collection helper appears in the path."],
+      "tests": ["Early-chunk and large-body tests."],
+      "refs": ["HTTP_CONTRACT.md streaming"]
+    },
+    {
+      "id": "M04-05", "module": "M04", "type": "feature", "priority": "P0", "area": "forwarding",
+      "title": "Stream the response and truncate on mid-stream failure",
+      "depends": ["M04-04"],
+      "files": ["src/proxy/"],
+      "scope": ["Relay status and permitted headers.", "Stream the body with backpressure.", "After headers, abort the client connection on upstream failure instead of injecting JSON."],
+      "acceptance": ["The first chunk reaches the client before the upstream finishes.", "A mid-stream failure truncates and never becomes a JSON body."],
+      "tests": ["Early-chunk barrier test", "Mid-stream reset test"],
+      "refs": ["HTTP_CONTRACT.md mid-stream failure"]
+    },
+    {
+      "id": "M04-06", "module": "M04", "type": "feature", "priority": "P0", "area": "errors",
+      "title": "Extend the error taxonomy for 413, 501, and 503",
+      "depends": ["M04-05"],
+      "files": ["src/errors/"],
+      "scope": ["Add payload_too_large, not_implemented for upgrades, and capacity_exceeded with Retry-After.", "Keep existing codes stable.", "Ensure no internal detail leaks."],
+      "acceptance": ["Every code maps to the documented status.", "503 carries Retry-After; 501 is used for Upgrade requests."],
+      "tests": ["Unit mapping tests plus integration for each code."],
+      "refs": ["HTTP_CONTRACT.md", "VERSION_SCOPE.md item 10"]
+    },
+
+    {
+      "id": "M05-01", "module": "M05", "type": "feature", "priority": "P0", "area": "forwarding",
+      "title": "Enforce split client-header, connect, and TTFB deadlines",
+      "depends": ["M04-03"],
+      "files": ["src/proxy/", "src/upstream/"],
+      "scope": ["Apply client_header, upstream_connect, and upstream_ttfb independently.", "Leave no total timeout.", "Map each expiry to its documented status."],
+      "acceptance": ["Each deadline is testable with a short injected value.", "A slow body after headers is never cut off."],
+      "tests": ["Paused-time tests per deadline."],
+      "refs": ["HTTP_CONTRACT.md timeout table"]
+    },
+    {
+      "id": "M05-02", "module": "M05", "type": "feature", "priority": "P0", "area": "forwarding",
+      "title": "Enforce read-idle and write-idle at the I/O layer",
+      "depends": ["M00-03", "M05-01"],
+      "files": ["src/proxy/"],
+      "scope": ["Apply read_idle and write_idle to the actual reads and writes.", "Abort the stream when exceeded."],
+      "acceptance": ["A stalled read and a stalled write both abort at the deadline.", "The implementation is at the I/O layer, not around polling."],
+      "tests": ["Stalled peer tests using paused time."],
+      "refs": ["HTTP_CONTRACT.md", "Spike S2"]
+    },
+    {
+      "id": "M05-03", "module": "M05", "type": "feature", "priority": "P0", "area": "limits",
+      "title": "Bound global and per-upstream in-flight requests",
+      "depends": ["M00-06", "M04-03"],
+      "files": ["src/limits/"],
+      "scope": ["Global and per-upstream permits with bounded queue wait.", "Reject with 503 and Retry-After when the queue wait elapses.", "Never exceed the configured limits."],
+      "acceptance": ["Capacity rejection returns 503 with Retry-After.", "Limits hold under concurrent load."],
+      "tests": ["Concurrency tests with a blocking mock upstream."],
+      "refs": ["DESIGN.md section 7", "Spike S5"]
+    },
+    {
+      "id": "M05-04", "module": "M05", "type": "feature", "priority": "P0", "area": "limits",
+      "title": "Enforce the request body cap",
+      "depends": ["M05-03"],
+      "files": ["src/limits/", "src/proxy/"],
+      "scope": ["Reject known oversized bodies with 413 before forwarding.", "Abort streaming bodies that exceed the cap.", "Never send a JSON error after headers."],
+      "acceptance": ["Both known and streaming overflow behave as documented.", "The cap is configurable and validated."],
+      "tests": ["Oversized known-length and chunked bodies."],
+      "refs": ["HTTP_CONTRACT.md body limit"]
+    },
+    {
+      "id": "M05-05", "module": "M05", "type": "test", "priority": "P0", "area": "limits",
+      "title": "Prove permits are released on cancellation",
+      "depends": ["M05-03"],
+      "files": ["tests/integration/"],
+      "scope": ["Cancel a client mid-request and assert every permit returns.", "Cancel during queue wait and during body streaming."],
+      "acceptance": ["Permit counts return to zero on every path.", "No task or connection is leaked."],
+      "tests": ["Cancellation matrix test."],
+      "refs": ["TEST_PLAN.md cancellation"]
+    },
+    {
+      "id": "M05-06", "module": "M05", "type": "feature", "priority": "P1", "area": "forwarding",
+      "title": "Implement the single stale-connection retry",
+      "depends": ["M00-02", "M04-03"],
+      "files": ["src/upstream/"],
+      "scope": ["Retry at most once, only when a reused connection fails before any response byte and the body was not consumed.", "Do not retry non-idempotent requests with a consumed body.", "Count retries."],
+      "acceptance": ["The positive case retries once.", "Every negative case does not retry."],
+      "tests": ["Fault-injecting upstream covering both directions."],
+      "refs": ["HTTP_CONTRACT.md stale-connection recovery"]
+    },
+
+    {
+      "id": "M06-01", "module": "M06", "type": "feature", "priority": "P0", "area": "observability",
+      "title": "Serve the admin listener with livez and readyz",
+      "depends": ["M02-04", "M03-02"],
+      "files": ["src/admin/"],
+      "scope": ["Separate listener bound to the configured admin address only.", "livez reflects process liveness; readyz reflects accepting and not draining.", "Read-only stats endpoint with counters."],
+      "acceptance": ["readyz turns false when draining starts and livez stays true.", "The admin listener is not reachable on the public address."],
+      "tests": ["Integration test for both endpoints and address isolation."],
+      "refs": ["VERSION_SCOPE.md item 12"]
+    },
+    {
+      "id": "M06-02", "module": "M06", "type": "feature", "priority": "P1", "area": "observability",
+      "title": "Add bounded counters for requests, errors, retries, and capacity",
+      "depends": ["M06-01"],
+      "files": ["src/telemetry/"],
+      "scope": ["Count requests, outcomes, retries, capacity rejections, and drops.", "Bounded cardinality: no path, ID, or IP as a label."],
+      "acceptance": ["Counters are correct under concurrency.", "Cardinality is bounded by construction."],
+      "tests": ["Counter accuracy test."],
+      "refs": ["VERSION_SCOPE.md item 11"]
+    },
+    {
+      "id": "M06-03", "module": "M06", "type": "test", "priority": "P0", "area": "observability",
+      "title": "Assert the log field contract and redaction",
+      "depends": ["M01-04", "M04-01"],
+      "files": ["tests/security/"],
+      "scope": ["Assert required fields on startup and request events.", "Assert credentials, cookies, authorization, and sensitive query values never appear.", "Assert the queue-drop path is visible."],
+      "acceptance": ["Every required field is present in captured output.", "No secret value appears in any line."],
+      "tests": ["Log capture tests."],
+      "refs": ["TEST_PLAN.md log redaction"]
+    },
+    {
+      "id": "M06-04", "module": "M06", "type": "docs", "priority": "P1", "area": "release",
+      "title": "Document operations: runbook, endpoints, and drain behaviour",
+      "depends": ["M06-01", "M06-02"],
+      "files": ["docs/operations/"],
+      "scope": ["Document startup, validation, readiness, drain, shutdown, and the admin endpoints.", "Document what each counter means and when to alert."],
+      "acceptance": ["An operator can run and drain the gateway using only this document.", "Every described behaviour exists and is tested."],
+      "tests": ["Manual walkthrough against the released binary."],
+      "refs": ["VERSION_SCOPE.md item 12"]
+    },
+    {
+      "id": "M06-05", "module": "M06", "type": "chore", "priority": "P1", "area": "observability",
+      "title": "Confirm the admin listener cannot be exposed publicly by accident",
+      "depends": ["M06-01"],
+      "files": ["src/admin/", "docs/security/"],
+      "scope": ["Default the admin address to loopback.", "Refuse a non-loopback admin address unless explicitly allowed by decision.", "Document the exposure risk."],
+      "acceptance": ["A public admin address is rejected by validation or requires an explicit opt-in.", "The default cannot be reached from off-host."],
+      "tests": ["Validation test for both cases."],
+      "refs": ["DESIGN.md security model", "RELEASE_CHECKLIST.md admin exposure"]
+    },
+
+    {
+      "id": "M07-01", "module": "M07", "type": "chore", "priority": "P0", "area": "release",
+      "title": "Build and smoke-test the container image",
+      "depends": ["M06-04"],
+      "files": ["Dockerfile", ".github/workflows/release.yml"],
+      "scope": ["Multi-stage build producing a minimal image.", "Run as non-root with no shell where practical.", "Smoke test start, serve, and drain inside the container."],
+      "acceptance": ["The image starts, serves a request, and drains on SIGTERM.", "Image size and base image are documented."],
+      "tests": ["CI container smoke job."],
+      "refs": ["DISTRIBUTION.md"]
+    },
+    {
+      "id": "M07-02", "module": "M07", "type": "chore", "priority": "P0", "area": "release",
+      "title": "Publish Tier 1 binaries with checksums and provenance",
+      "depends": ["M01-05"],
+      "files": [".github/workflows/release.yml"],
+      "scope": ["Build Linux x64 GNU, Linux ARM64 GNU, Linux x64 musl, macOS ARM64.", "Attach SHA256SUMS and build provenance.", "Apply decision D2 for Windows."],
+      "acceptance": ["Every Tier 1 artefact is attached to the release.", "Checksums verify and provenance is present."],
+      "tests": ["Download and run each artefact."],
+      "refs": ["SUPPORT_MATRIX.md", "DISTRIBUTION.md"]
+    },
+    {
+      "id": "M07-03", "module": "M07", "type": "chore", "priority": "P1", "area": "release",
+      "title": "Publish the npm root launcher package",
+      "depends": ["M00-07", "M07-02"],
+      "files": ["npm/connduit/"],
+      "scope": ["Locate the platform binary package and spawn it with inherited streams.", "Support CONNDUIT_BINARY override.", "Forward signals and propagate exit codes; check version match."],
+      "acceptance": ["Install with --ignore-scripts works.", "Signals and exit codes propagate."],
+      "tests": ["npm install and signal tests per spike S7."],
+      "refs": ["DISTRIBUTION.md launcher requirements"]
+    },
+    {
+      "id": "M07-04", "module": "M07", "type": "chore", "priority": "P1", "area": "release",
+      "title": "Publish the npm platform packages and selection logic",
+      "depends": ["M07-03"],
+      "files": ["npm/platform/"],
+      "scope": ["Publish one package per Tier 1 target with the binary inside.", "Select by platform and architecture; print a clear unsupported-platform error.", "Keep root and platform versions in lockstep."],
+      "acceptance": ["Selection picks the right package on each target.", "Unsupported platforms fail with a clear message."],
+      "tests": ["Install matrix per TEST_PLAN packaging tests."],
+      "refs": ["DISTRIBUTION.md platform matrix"]
+    },
+    {
+      "id": "M07-05", "module": "M07", "type": "docs", "priority": "P0", "area": "release",
+      "title": "Finalise the support matrix, changelog, and release checklist",
+      "depends": ["M07-02", "M07-04"],
+      "files": ["README.md", "CHANGELOG.md", "docs/"],
+      "scope": ["Update the support matrix to only verified targets and features.", "Describe breaking changes from v0.0.1, especially the configuration schema.", "Execute the release checklist and record evidence."],
+      "acceptance": ["No claim exceeds what is implemented and tested.", "Migration from v0.0.1 is documented."],
+      "tests": ["Manual review against RELEASE_CHECKLIST.md."],
+      "refs": ["RELEASE_CHECKLIST.md"]
+    }
+  ]
+}

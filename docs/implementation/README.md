@@ -18,6 +18,7 @@ This directory turns the frozen v0.0.1 specification into modules, work packages
 | [`GITHUB.md`](GITHUB.md) | Labels, milestones, issue/PR conventions, sync policy |
 | [`issues.json`](issues.json) | Machine-readable issue specification used to create GitHub issues |
 | [`issue-numbers.json`](issue-numbers.json) | Stable ID → live GitHub issue number map, plus tracking issues |
+| [`v0.1.0/`](v0.1.0/) | v0.1.0 module map, work breakdown, and 44 issues (see below) |
 
 ---
 
@@ -78,6 +79,21 @@ Issue numbers:
 | M06 Verification and release | #39 | 4 | #29–#32 |
 
 The first issue to work is `M00-01` (#3). `M01` does not start until `M00-01` builds.
+
+---
+
+## v0.1.0
+
+The next milestone has its own plan set:
+
+| Document | Purpose |
+|---|---|
+| [`v0.1.0/MODULE_MAP.md`](v0.1.0/MODULE_MAP.md) | Architecture derived from the v0.1.0 pack |
+| [`v0.1.0/WORK_BREAKDOWN.md`](v0.1.0/WORK_BREAKDOWN.md) | 44 work packages across M00-M07 |
+| [`v0.1.0/issues.json`](v0.1.0/issues.json) | Machine-readable issue specification |
+| [`v0.1.0/issue-numbers.json`](v0.1.0/issue-numbers.json) | ID to GitHub issue number map |
+
+Start with **M00-01**, which resolves the pack's internal conflicts. Nothing in M03 or later should begin until those decisions are recorded.
 
 ---
 
