@@ -85,7 +85,7 @@ Scope:
 - in-flight request limits and fail-fast `503`;
 - graceful shutdown and draining;
 - structured logs with redaction;
-- metrics and traces;
+- bounded internal counters; no metrics endpoint or tracing export in v0.1.0 (ADR-0007);
 - liveness and readiness endpoints;
 - configuration validation and startup diagnostics.
 
@@ -94,7 +94,7 @@ Exit criteria:
 - [ ] Saturation tests show bounded memory and fail-fast behavior.
 - [ ] Graceful shutdown drains within the deadline and exits correctly.
 - [ ] Logs contain no secrets, cookies, or authorization headers.
-- [ ] Metrics cover rate, errors, duration, saturation, and retries.
+- [ ] Counters cover rate, errors, duration, saturation, and retries with bounded cardinality.
 - [ ] A runbook exists for every alert.
 
 ---

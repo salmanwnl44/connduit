@@ -2,7 +2,7 @@
 
 ## Product and owner decisions
 - [ ] Confirm product/package naming and check registry/trademark confusion.
-- [ ] Select and approve the project license.
+- [x] Licence confirmed as MIT (ADR-0007); declared in `LICENSE` and `Cargo.toml`.
 - [ ] Add a verified security contact and disclosure process.
 - [ ] Confirm the exact release version and `next` npm dist-tag policy.
 
