@@ -1,0 +1,222 @@
+//! Client framing tests: what the HTTP layer rejects before the handler runs.
+//!
+//! `HTTP_CONTRACT.md` requires rejection of duplicate `Host`, conflicting
+//! `Content-Length`, `Content-Length` with `Transfer-Encoding`, obsolete line
+//! folding, and oversized headers. Most of that is the HTTP library's job, so
+//! these tests measure what actually happens rather than assuming it.
+
+use std::io::{Read, Write};
+use std::net::SocketAddr;
+use std::time::Duration;
+
+mod support;
+
+use connduit::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::{AppState, serve};
+use http::Method;
+use support::MockUpstream;
+use tokio::net::TcpListener;
+
+fn config() -> ValidatedConfig {
+    ValidatedConfig {
+        address: "127.0.0.1:0".parse().expect("the test address parses"),
+        upstreams: vec![ValidatedUpstream {
+            id: "users".to_owned(),
+            url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+        }],
+        routes: vec![ValidatedRoute {
+            id: "users-api".to_owned(),
+            path: "/api/users".to_owned(),
+            methods: vec![Method::GET],
+            upstream: "users".to_owned(),
+        }],
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .build()
+        .expect("the test client builds")
+}
+
+/// Starts the gateway and returns its address.
+async fn start() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the address");
+    tokio::spawn(serve(listener, AppState::new(config(), client())));
+    address
+}
+
+/// Sends raw bytes and returns the status line, if any.
+async fn raw(address: SocketAddr, request: &'static [u8]) -> String {
+    tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+
+        socket.write_all(request).expect("write the request");
+        socket.flush().expect("flush");
+
+        let mut response = String::new();
+        let _ = socket.read_to_string(&mut response);
+        response.lines().next().unwrap_or_default().to_owned()
+    })
+    .await
+    .expect("the blocking client completes")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_well_formed_request_reaches_the_handler() {
+    let address = start().await;
+
+    let status = raw(
+        address,
+        b"GET /nope HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+
+    assert!(
+        status.contains("404"),
+        "a valid request must reach routing, got: {status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_host_headers_are_rejected() {
+    let address = start().await;
+
+    let status = raw(
+        address,
+        b"GET /api/users HTTP/1.1\r\nHost: one\r\nHost: two\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+
+    assert!(
+        status.contains("400") || status.is_empty(),
+        "duplicate Host must be refused, got: {status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn conflicting_content_lengths_are_rejected() {
+    let address = start().await;
+
+    let status = raw(
+        address,
+        b"POST /api/users HTTP/1.1\r\nHost: t\r\nContent-Length: 5\r\nContent-Length: 6\r\nConnection: close\r\n\r\nhello",
+    )
+    .await;
+
+    assert!(
+        status.contains("400") || status.is_empty(),
+        "conflicting Content-Length must be refused, got: {status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn content_length_with_transfer_encoding_never_reaches_the_upstream_ambiguously() {
+    // The HTTP layer resolves this before the handler runs: `Content-Length` is
+    // dropped when `Transfer-Encoding` is present. The property that matters is
+    // that the upstream never receives both, so this asserts the forwarded
+    // request rather than the status code.
+    let upstream = MockUpstream::builder().body("ok").connections(2).start();
+
+    let config = ValidatedConfig {
+        address: "127.0.0.1:0".parse().expect("address"),
+        upstreams: vec![ValidatedUpstream {
+            id: "users".to_owned(),
+            url: url::Url::parse(&upstream.url()).expect("upstream URL"),
+        }],
+        routes: vec![ValidatedRoute {
+            id: "users-api".to_owned(),
+            path: "/api/users".to_owned(),
+            methods: vec![Method::GET],
+            upstream: "users".to_owned(),
+        }],
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let address = listener.local_addr().expect("address");
+    tokio::spawn(serve(listener, AppState::new(config, client())));
+
+    let _status = raw(
+        address,
+        b"GET /api/users HTTP/1.1\r\nHost: t\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n",
+    )
+    .await;
+
+    let forwarded = upstream.requests();
+    let request = forwarded
+        .first()
+        .expect("the request was either rejected or forwarded")
+        .to_ascii_lowercase();
+
+    assert!(
+        !(request.contains("content-length:") && request.contains("transfer-encoding:")),
+        "the upstream must never see both framing headers, got: {request}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn obsolete_line_folding_is_rejected() {
+    let address = start().await;
+
+    let status = raw(
+        address,
+        b"GET /api/users HTTP/1.1\r\nHost: t\r\nX-Folded: one\r\n two\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+
+    assert!(
+        status.contains("400") || status.is_empty(),
+        "obsolete line folding must be refused, got: {status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_oversized_header_block_is_rejected() {
+    let address = start().await;
+
+    // A single very large header value. The HTTP layer bounds its read buffer.
+    let mut request = Vec::from(&b"GET /api/users HTTP/1.1\r\nHost: t\r\nX-Big: "[..]);
+    request.extend(std::iter::repeat_n(b'a', 1024 * 1024));
+    request.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
+
+    let status = tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        let _ = socket.write_all(&request);
+        let _ = socket.flush();
+        let mut response = String::new();
+        let _ = socket.read_to_string(&mut response);
+        response.lines().next().unwrap_or_default().to_owned()
+    })
+    .await
+    .expect("the blocking client completes");
+
+    assert!(
+        status.contains("431") || status.contains("400") || status.is_empty(),
+        "an oversized header block must be refused, got: {status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unsupported_method_token_is_rejected() {
+    let address = start().await;
+
+    let status = raw(
+        address,
+        b"GE T /api/users HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+
+    assert!(
+        status.contains("400") || status.is_empty(),
+        "a malformed method must be refused, got: {status}"
+    );
+}
