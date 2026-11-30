@@ -17,6 +17,7 @@
 pub mod config;
 pub mod errors;
 pub mod forwarding;
+pub mod listener;
 pub mod routing;
 pub mod telemetry;
 
@@ -188,19 +189,39 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     let state = AppState::new(validated, client);
 
     let address = state.config().address;
-    let listener = TcpListener::bind(address)
+    let bound = TcpListener::bind(address)
         .await
         .map_err(|source| StartupError::Bind { address, source })?;
+
+    // The connection limit is enforced before accept, so the gateway never takes
+    // ownership of a connection it cannot serve. M03 wires the value from config.
+    let listener = listener::LimitedListener::new(bound, listener::DEFAULT_MAX_CONNECTIONS);
 
     tracing::info!(
         address = %address,
         config_path = %config_path.display(),
+        max_connections = listener.limit(),
         "listening"
     );
 
-    serve(listener, state).await
+    serve_limited(listener, state).await
 }
 
+/// Serves on a connection-limited listener until the process stops.
+///
+/// # Errors
+///
+/// Returns [`StartupError::Serve`] when the server stops with an I/O failure.
+pub async fn serve_limited(
+    listener: listener::LimitedListener,
+    state: AppState,
+) -> Result<(), StartupError> {
+    let app = Router::new().fallback(handle).with_state(state);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
+    Ok(())
+}
 /// Serves requests on an already-bound listener until the future is dropped.
 ///
 /// Taking a listener rather than an address lets callers bind port `0` in tests
