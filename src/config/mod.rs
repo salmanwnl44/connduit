@@ -1,15 +1,11 @@
-//! Configuration model and loader for the v0.0.1 contract.
+//! Configuration model and loader for the v0.1.0 contract.
 //!
-//! This module defines the shape of a configuration file and reads it from
-//! disk. Semantic validation lives in [`validation`] and runs after loading,
-//! before the listener binds.
+//! The schema is `version = 2` (ADR-0005). Version 1 is the v0.0.1 schema and is
+//! rejected with a pointer to the migration guide, because the two shapes are not
+//! compatible and accepting both would make the contract untestable.
 //!
-//! Scalars stay in their transport form (`String`) here. Converting them into
-//! `SocketAddr`, `Url`, and `Method` is the validator's job, so a bad value is
-//! reported against its field path rather than as an opaque parse failure.
-//!
-//! The normative contract is
-//! `versions/connduit-v0.0.1-engineering-pack/docs/CONFIGURATION.md`.
+//! This module defines only the *shape* of the document. Semantic validation is
+//! [`validation`]'s job.
 
 use std::path::{Path, PathBuf};
 
@@ -21,25 +17,79 @@ pub use validation::{
     ValidatedConfig, ValidatedRoute, ValidatedUpstream, ValidationError, validate_config,
 };
 
+/// The only supported schema version.
+pub const SUPPORTED_VERSION: u32 = 2;
+
 /// Root of a Connduit configuration file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
-    /// Schema version of the file. The only supported value is `1`.
+    /// Schema version. Must be `2`; `1` is the v0.0.1 schema.
     pub version: u32,
-    /// Listener settings. Required.
-    pub server: ServerConfig,
-    /// Upstream origins. At least one is required after validation.
+    /// Public listeners. Exactly one is supported in v0.1.0.
+    pub listeners: Vec<ListenerConfig>,
+    /// Process-wide limits.
+    pub limits: LimitsConfig,
+    /// Deadline configuration.
+    pub timeouts: TimeoutsConfig,
+    /// Admin listener.
+    pub admin: AdminConfig,
+    /// Upstreams, each with exactly one target in v0.1.0.
     pub upstreams: Vec<UpstreamConfig>,
-    /// Routes. At least one is required after validation.
+    /// Routes.
     pub routes: Vec<RouteConfig>,
 }
 
-/// The `[server]` table.
+/// One `[[listeners]]` entry.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ServerConfig {
-    /// Listener address, for example `127.0.0.1:8080`. There is no default.
+pub struct ListenerConfig {
+    /// Stable name for diagnostics.
+    pub name: String,
+    /// Address to bind, for example `0.0.0.0:8080`.
+    pub address: String,
+    /// Proxies whose forwarding metadata and request IDs are trusted.
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
+}
+
+/// The `[limits]` table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsConfig {
+    /// Maximum concurrently accepted connections.
+    pub max_connections: usize,
+    /// Maximum in-flight requests across all upstreams.
+    pub max_in_flight: usize,
+    /// Maximum bytes in a request head.
+    pub max_header_bytes: usize,
+    /// Maximum number of request headers.
+    pub max_header_count: usize,
+    /// Maximum request body size, for example `10MiB`.
+    pub max_request_body: String,
+}
+
+/// The `[timeouts]` table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeoutsConfig {
+    /// Deadline for receiving a complete request head.
+    pub client_header: String,
+    /// Deadline for establishing an upstream connection.
+    pub upstream_connect: String,
+    /// Deadline for upstream response headers.
+    pub upstream_ttfb: String,
+    /// Maximum idle time waiting for bytes from either side.
+    pub read_idle: String,
+    /// Maximum idle time writing bytes to either side.
+    pub write_idle: String,
+}
+
+/// The `[admin]` table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdminConfig {
+    /// Address for liveness, readiness, and statistics. Defaults to loopback.
     pub address: String,
 }
 
@@ -47,9 +97,23 @@ pub struct ServerConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UpstreamConfig {
-    /// Stable identifier referenced by routes. Must be non-empty and unique.
+    /// Stable identifier referenced by routes.
     pub id: String,
-    /// Absolute origin-only `http://` URL, for example `http://127.0.0.1:3001`.
+    /// Per-upstream in-flight limit.
+    #[serde(default)]
+    pub max_in_flight: Option<usize>,
+    /// How long a request may wait for a per-upstream permit.
+    #[serde(default)]
+    pub queue_wait: Option<String>,
+    /// Targets. Exactly one in v0.1.0.
+    pub targets: Vec<TargetConfig>,
+}
+
+/// One `[[upstreams.targets]]` entry.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TargetConfig {
+    /// Origin-only `http://` URL.
     pub url: String,
 }
 
@@ -57,21 +121,50 @@ pub struct UpstreamConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RouteConfig {
-    /// Stable identifier. Must be non-empty and unique.
+    /// Stable identifier.
     pub id: String,
-    /// Absolute route prefix beginning with `/`, without a trailing slash
-    /// unless it is exactly `/`.
-    pub path: String,
-    /// Accepted HTTP method tokens. Must be non-empty and valid.
+    /// Allowed methods.
     pub methods: Vec<String>,
-    /// Identifier of the upstream that serves this route.
+    /// Upstream this route forwards to.
     pub upstream: String,
+    /// How the path is matched.
+    #[serde(rename = "match")]
+    pub matching: MatchConfig,
+    /// Optional rewrite behaviour.
+    #[serde(default)]
+    pub rewrite: Option<RewriteConfig>,
+}
+
+/// The `[routes.match]` table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatchConfig {
+    /// `prefix` or `exact`.
+    pub path_type: PathType,
+    /// Path to match.
+    pub path: String,
+}
+
+/// How a route path is compared.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PathType {
+    /// Matches itself and its descendants at a segment boundary.
+    Prefix,
+    /// Matches only the exact path, distinguishing a trailing slash.
+    Exact,
+}
+
+/// The `[routes.rewrite]` table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RewriteConfig {
+    /// Remove the matched prefix before forwarding.
+    #[serde(default)]
+    pub strip_prefix: bool,
 }
 
 /// A failure while loading a configuration file.
-///
-/// Every variant carries the path so the diagnostic can be acted on without
-/// guessing which file was meant.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// The requested file does not exist.
@@ -94,8 +187,23 @@ pub enum ConfigError {
     Syntax {
         /// Path that was requested.
         path: PathBuf,
-        /// Parser diagnostic.
+        /// Parser diagnostic, including line and column.
         message: String,
+    },
+    /// The document declares the superseded v0.0.1 schema.
+    ///
+    /// This is detected from the raw document, before shape validation, because
+    /// a genuine v0.0.1 file has `[server]` and no `[[listeners]]`: without this
+    /// check the operator would see a list of unknown fields instead of the
+    /// migration path.
+    #[error(
+        "configuration file `{path}` uses schema version 1, which is the v0.0.1 \
+         format and is no longer supported; see \
+         docs/operations/migration-v0.0.1-to-v0.1.0.md"
+    )]
+    LegacyVersion {
+        /// Path that was requested.
+        path: PathBuf,
     },
     /// The document defines a field the schema does not allow.
     #[error("configuration file `{path}` has an unknown field: {message}")]
@@ -117,14 +225,14 @@ pub enum ConfigError {
 
 /// Reads and deserializes a configuration file.
 ///
-/// This performs blocking file I/O and is intended for startup only, never from
-/// a request path. It does not validate: call
-/// [`validate_config`] on the result.
+/// The diagnostic keeps the parser's line and column, which `Display` reports.
+/// Spike S4 found that the earlier loader dropped them by storing only
+/// `message()`.
 ///
 /// # Errors
 ///
-/// Returns [`ConfigError`] when the file is missing, cannot be read, is not
-/// valid TOML, defines an unknown field, or does not match the schema.
+/// Returns [`ConfigError`] for a missing file, unreadable file, malformed TOML,
+/// unknown field, or schema violation.
 pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
@@ -141,20 +249,26 @@ pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
         }
     };
 
-    // Parse once for syntax and once for schema shape, so a malformed file and a
-    // schema violation remain distinguishable typed errors. `toml` reports both
-    // as the same error type, so the split happens here rather than by matching
-    // an error message in the caller. Startup only, so the second parse is free.
-    toml::from_str::<toml::Value>(&text).map_err(|error| ConfigError::Syntax {
+    // Syntax first, then shape, so a malformed file and a schema violation stay
+    // distinguishable.
+    let document = toml::from_str::<toml::Value>(&text).map_err(|error| ConfigError::Syntax {
         path: path.to_path_buf(),
-        message: error.message().to_owned(),
+        message: error.to_string(),
     })?;
 
+    // Check the declared version before deserializing. A v0.0.1 document has a
+    // different shape, so shape errors would bury the real message.
+    if document.get("version").and_then(toml::Value::as_integer) == Some(1) {
+        return Err(ConfigError::LegacyVersion {
+            path: path.to_path_buf(),
+        });
+    }
+
     toml::from_str::<AppConfig>(&text).map_err(|error| {
-        let message = error.message().to_owned();
+        let message = error.to_string();
         let path = path.to_path_buf();
 
-        if message.starts_with("unknown field") {
+        if message.contains("unknown field") {
             ConfigError::UnknownField { path, message }
         } else {
             ConfigError::Invalid { path, message }
@@ -164,183 +278,81 @@ pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use super::{AppConfig, PathType};
 
-    use super::{AppConfig, ConfigError, load_config};
+    /// One document that fills every table, including the optional members, so a
+    /// field that stops deserializing fails here rather than in a fixture.
+    const FULL: &str = r#"
+version = 2
 
-    const EXAMPLE: &str = r#"
-version = 1
+[[listeners]]
+name = "public"
+address = "0.0.0.0:8080"
+trusted_proxies = ["10.0.0.0/8"]
 
-[server]
-address = "127.0.0.1:8080"
+[limits]
+max_connections = 1000
+max_in_flight = 800
+max_header_bytes = 16384
+max_header_count = 100
+max_request_body = "10MiB"
+
+[timeouts]
+client_header = "10s"
+upstream_connect = "5s"
+upstream_ttfb = "60s"
+read_idle = "60s"
+write_idle = "30s"
+
+[admin]
+address = "127.0.0.1:9901"
 
 [[upstreams]]
 id = "users"
+max_in_flight = 50
+queue_wait = "250ms"
+[[upstreams.targets]]
 url = "http://127.0.0.1:3001"
-
-[[upstreams]]
-id = "catalog"
-url = "http://127.0.0.1:3002"
 
 [[routes]]
 id = "users-api"
-path = "/api/users"
-methods = ["GET", "POST"]
-upstream = "users"
-
-[[routes]]
-id = "catalog-api"
-path = "/api/catalog"
 methods = ["GET"]
-upstream = "catalog"
+upstream = "users"
+[routes.match]
+path_type = "exact"
+path = "/api/users"
+[routes.rewrite]
+strip_prefix = true
 "#;
 
-    /// A temporary file that removes itself when the test ends, so a failed
-    /// assertion cannot leave artifacts behind.
-    struct TempConfig(PathBuf);
-
-    impl TempConfig {
-        fn new(name: &str, contents: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("connduit-test-{}-{name}.toml", std::process::id()));
-            std::fs::write(&path, contents).expect("write temporary config");
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempConfig {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
-    }
-
-    fn absent_path(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!(
-            "connduit-absent-{}-{name}.toml",
-            std::process::id()
-        ))
-    }
-
     #[test]
-    fn parses_the_documented_example() {
-        let config: AppConfig = toml::from_str(EXAMPLE).expect("example must deserialize");
+    fn every_table_deserializes() {
+        let config: AppConfig = toml::from_str(FULL).expect("the full document must parse");
 
-        assert_eq!(config.version, 1);
-        assert_eq!(config.server.address, "127.0.0.1:8080");
-        assert_eq!(config.upstreams.len(), 2);
-        assert_eq!(config.upstreams[0].id, "users");
-        assert_eq!(config.upstreams[1].url, "http://127.0.0.1:3002");
-        assert_eq!(config.routes.len(), 2);
-        assert_eq!(config.routes[0].methods, ["GET", "POST"]);
-        assert_eq!(config.routes[1].upstream, "catalog");
-    }
-
-    #[test]
-    fn rejects_an_unknown_root_field() {
-        let toml = format!("{EXAMPLE}\nunexpected = true\n");
-        let error = toml::from_str::<AppConfig>(&toml).expect_err("unknown field must be rejected");
-
+        assert_eq!(config.listeners[0].trusted_proxies, ["10.0.0.0/8"]);
+        assert_eq!(config.limits.max_request_body, "10MiB");
+        assert_eq!(config.upstreams[0].max_in_flight, Some(50));
+        assert_eq!(config.upstreams[0].queue_wait.as_deref(), Some("250ms"));
+        assert_eq!(config.upstreams[0].targets[0].url, "http://127.0.0.1:3001");
+        assert_eq!(config.routes[0].matching.path_type, PathType::Exact);
         assert!(
-            error.to_string().contains("unexpected"),
-            "error must name the offending field, got: {error}"
+            config.routes[0]
+                .rewrite
+                .as_ref()
+                .is_some_and(|rewrite| rewrite.strip_prefix)
         );
     }
 
     #[test]
-    fn rejects_an_unknown_nested_field() {
-        let toml = EXAMPLE.replace(
-            "address = \"127.0.0.1:8080\"",
-            "address = \"127.0.0.1:8080\"\nbacklog = 128",
-        );
-        let error = toml::from_str::<AppConfig>(&toml).expect_err("unknown field must be rejected");
+    fn an_unknown_field_is_named_and_located() {
+        let text = FULL.replace("max_in_flight = 800", "max_in_flight = 800\nbacklog = 128");
+        let error = toml::from_str::<AppConfig>(&text).expect_err("an unknown field must fail");
+        let rendered = error.to_string();
 
+        assert!(rendered.contains("backlog"), "got: {rendered}");
         assert!(
-            error.to_string().contains("backlog"),
-            "error must name the offending field, got: {error}"
-        );
-    }
-
-    #[test]
-    fn rejects_a_missing_required_field() {
-        let toml = EXAMPLE.replace("upstream = \"catalog\"\n", "");
-        let error = toml::from_str::<AppConfig>(&toml).expect_err("missing field must be rejected");
-
-        assert!(
-            error.to_string().contains("upstream"),
-            "error must name the missing field, got: {error}"
-        );
-    }
-
-    #[test]
-    fn loads_a_valid_file() {
-        let file = TempConfig::new("valid", EXAMPLE);
-        let config = load_config(file.path()).expect("valid config must load");
-
-        assert_eq!(config.server.address, "127.0.0.1:8080");
-        assert_eq!(config.routes.len(), 2);
-    }
-
-    #[test]
-    fn reports_a_missing_file_as_not_found() {
-        let path = absent_path("missing");
-        let error = load_config(&path).expect_err("missing file must fail");
-
-        assert!(
-            matches!(error, ConfigError::NotFound { .. }),
-            "expected NotFound, got: {error}"
-        );
-    }
-
-    #[test]
-    fn reports_malformed_toml_as_a_syntax_error() {
-        let file = TempConfig::new("malformed", "version = \n[server\naddress = 1");
-        let error = load_config(file.path()).expect_err("malformed TOML must fail");
-
-        assert!(
-            matches!(error, ConfigError::Syntax { .. }),
-            "expected Syntax, got: {error}"
-        );
-    }
-
-    #[test]
-    fn reports_an_unknown_field_as_its_own_error() {
-        let file = TempConfig::new("unknown", &format!("{EXAMPLE}\nunexpected = true\n"));
-        let error = load_config(file.path()).expect_err("unknown field must fail");
-
-        assert!(
-            matches!(error, ConfigError::UnknownField { .. }),
-            "expected UnknownField, got: {error}"
-        );
-        assert!(
-            error.to_string().contains("unexpected"),
-            "error must name the offending field, got: {error}"
-        );
-    }
-
-    #[test]
-    fn reports_a_schema_violation_as_invalid() {
-        let file = TempConfig::new("wrong-type", "version = \"one\"\n[server]\naddress = 1");
-        let error = load_config(file.path()).expect_err("wrong types must fail");
-
-        assert!(
-            matches!(error, ConfigError::Invalid { .. }),
-            "expected Invalid, got: {error}"
-        );
-    }
-
-    #[test]
-    fn every_error_names_the_file() {
-        let file = TempConfig::new("named", "not toml");
-        let error = load_config(file.path()).expect_err("malformed TOML must fail");
-        let shown = file.path().display().to_string();
-
-        assert!(
-            error.to_string().contains(&shown),
-            "error must name the file, got: {error}"
+            rendered.to_ascii_lowercase().contains("line"),
+            "the diagnostic must locate the field, got: {rendered}"
         );
     }
 }

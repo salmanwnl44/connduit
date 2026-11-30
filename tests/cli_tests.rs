@@ -7,37 +7,79 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const VALID: &str = r#"
-version = 1
+version = 2
 
-[server]
+[[listeners]]
+name = "public"
 address = "127.0.0.1:18080"
+
+[limits]
+max_connections = 1000
+max_in_flight = 800
+max_header_bytes = 16384
+max_header_count = 100
+max_request_body = "10MiB"
+
+[timeouts]
+client_header = "10s"
+upstream_connect = "5s"
+upstream_ttfb = "60s"
+read_idle = "60s"
+write_idle = "30s"
+
+[admin]
+address = "127.0.0.1:19901"
 
 [[upstreams]]
 id = "users"
+[[upstreams.targets]]
 url = "http://127.0.0.1:3001"
 
 [[routes]]
 id = "users-api"
-path = "/api/users"
 methods = ["GET"]
 upstream = "users"
+[routes.match]
+path_type = "prefix"
+path = "/api/users"
 "#;
 
 const INVALID: &str = r#"
-version = 2
+version = 3
 
-[server]
+[[listeners]]
+name = "public"
 address = "not-an-address"
+
+[limits]
+max_connections = 1000
+max_in_flight = 800
+max_header_bytes = 16384
+max_header_count = 100
+max_request_body = "10MiB"
+
+[timeouts]
+client_header = "10s"
+upstream_connect = "5s"
+upstream_ttfb = "60s"
+read_idle = "60s"
+write_idle = "30s"
+
+[admin]
+address = "127.0.0.1:19901"
 
 [[upstreams]]
 id = "users"
+[[upstreams.targets]]
 url = "https://users.internal/base"
 
 [[routes]]
 id = "users-api"
-path = "api/users"
 methods = ["GE T"]
 upstream = "missing"
+[routes.match]
+path_type = "prefix"
+path = "api/users"
 "#;
 
 struct TempConfig(PathBuf);
@@ -139,7 +181,7 @@ fn validate_reports_every_problem_and_exits_three() {
         "an invalid file exits 3, distinct from a startup failure"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for expected in ["version", "server.address", "routes[0].methods"] {
+    for expected in ["version", "listeners[0].address", "routes[0].methods"] {
         assert!(
             stderr.contains(expected),
             "the diagnostic must mention {expected}, got: {stderr}"

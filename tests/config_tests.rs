@@ -17,24 +17,36 @@ const VALID: &[&str] = &["valid-one-route.toml", "valid-two-routes.toml"];
 /// Invalid fixtures paired with the field path the error must name.
 const INVALID: &[(&str, &str)] = &[
     ("invalid-version.toml", "version"),
-    ("invalid-address.toml", "server.address"),
+    ("no-listeners.toml", "listeners"),
+    ("two-listeners.toml", "listeners"),
+    ("invalid-address.toml", "listeners[0].address"),
+    ("invalid-admin-address.toml", "admin.address"),
+    ("zero-connections.toml", "limits.max_connections"),
     ("no-upstreams.toml", "upstreams"),
     ("no-routes.toml", "routes"),
     ("empty-upstream-id.toml", "upstreams[0].id"),
     ("duplicate-upstream-id.toml", "upstreams[1].id"),
+    ("multi-target.toml", "upstreams[1].targets"),
     ("empty-route-id.toml", "routes[0].id"),
     ("duplicate-route-id.toml", "routes[1].id"),
-    ("path-no-slash.toml", "routes[0].path"),
-    ("path-trailing-slash.toml", "routes[0].path"),
-    ("path-query.toml", "routes[0].path"),
-    ("duplicate-prefix.toml", "routes[1].path"),
+    ("path-no-slash.toml", "routes[0].match.path"),
+    ("path-trailing-slash.toml", "routes[0].match.path"),
+    ("path-query.toml", "routes[0].match.path"),
+    ("duplicate-prefix.toml", "routes[1].match.path"),
     ("empty-methods.toml", "routes[0].methods"),
     ("invalid-method.toml", "routes[1].methods"),
     ("unknown-upstream-ref.toml", "routes[0].upstream"),
-    ("upstream-https.toml", "upstreams[0].url"),
-    ("upstream-credentials.toml", "upstreams[0].url"),
-    ("upstream-path.toml", "upstreams[0].url"),
-    ("upstream-query.toml", "upstreams[0].url"),
+    ("upstream-https.toml", "upstreams[0].targets[0].url"),
+    ("upstream-credentials.toml", "upstreams[0].targets[0].url"),
+    ("upstream-path.toml", "upstreams[0].targets[0].url"),
+    ("upstream-query.toml", "upstreams[0].targets[0].url"),
+];
+
+/// Fixtures that must be refused by the loader, before validation runs, paired
+/// with a substring the diagnostic must contain.
+const UNLOADABLE: &[(&str, &str)] = &[
+    ("legacy-version.toml", "migration"),
+    ("unknown-field.toml", "backlog"),
 ];
 
 fn fixtures() -> PathBuf {
@@ -101,6 +113,31 @@ fn invalid_fixtures_name_their_field() {
 }
 
 #[test]
+fn unloadable_fixtures_are_refused_with_a_reason() {
+    let mut problems = Vec::new();
+
+    for (name, expected) in UNLOADABLE {
+        let path = fixtures().join(name);
+
+        match load_config(&path) {
+            Ok(_) => problems.push(format!("{name}: expected the loader to refuse it")),
+            Err(error) => {
+                let message = error.to_string();
+                if !message.contains(expected) {
+                    problems.push(format!("{name}: expected `{expected}` in: {message}"));
+                }
+                // The diagnostic must identify the file an operator has to edit.
+                if !message.contains(name) {
+                    problems.push(format!("{name}: the file name is missing from: {message}"));
+                }
+            }
+        }
+    }
+
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
 fn every_fixture_is_listed() {
     let mut problems = Vec::new();
 
@@ -121,6 +158,7 @@ fn every_fixture_is_listed() {
         .iter()
         .map(|name| (*name).to_owned())
         .chain(INVALID.iter().map(|(name, _)| (*name).to_owned()))
+        .chain(UNLOADABLE.iter().map(|(name, _)| (*name).to_owned()))
         .collect();
     listed.sort();
 

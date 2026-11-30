@@ -559,20 +559,41 @@ mod tests {
     use crate::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 
     const VALID: &str = r#"
-version = 1
+version = 2
 
-[server]
+[[listeners]]
+name = "public"
 address = "127.0.0.1:8080"
+
+[limits]
+max_connections = 1000
+max_in_flight = 800
+max_header_bytes = 16384
+max_header_count = 100
+max_request_body = "10MiB"
+
+[timeouts]
+client_header = "10s"
+upstream_connect = "5s"
+upstream_ttfb = "60s"
+read_idle = "60s"
+write_idle = "30s"
+
+[admin]
+address = "127.0.0.1:9901"
 
 [[upstreams]]
 id = "users"
+[[upstreams.targets]]
 url = "http://127.0.0.1:3001"
 
 [[routes]]
 id = "users-api"
-path = "/api/users"
 methods = ["GET"]
 upstream = "users"
+[routes.match]
+path_type = "prefix"
+path = "/api/users"
 "#;
 
     /// A temporary file that removes itself when the test ends.
@@ -673,9 +694,9 @@ upstream = "users"
 
     #[tokio::test]
     async fn reports_invalid_configuration() {
-        let file = TempConfig::new("invalid", &VALID.replace("version = 1", "version = 2"));
+        let file = TempConfig::new("invalid", &VALID.replace("version = 2", "version = 3"));
 
-        let error = run(&file.0).await.expect_err("version 2 must be rejected");
+        let error = run(&file.0).await.expect_err("version 3 must be rejected");
 
         match error {
             StartupError::Invalid(errors) => {
