@@ -146,6 +146,9 @@ pub enum StartupError {
     /// The server stopped because of an I/O failure.
     #[error("the HTTP server stopped: {0}")]
     Serve(#[from] std::io::Error),
+    /// In-flight requests did not finish within the drain bound.
+    #[error("graceful shutdown exceeded its {0:?} drain bound")]
+    DrainTimeout(std::time::Duration),
 }
 
 /// Renders validation errors one per line, indented for readability.
@@ -216,11 +219,38 @@ pub async fn serve_limited(
     listener: listener::LimitedListener,
     state: AppState,
 ) -> Result<(), StartupError> {
+    serve_limited_with_drain_timeout(listener, state, shutdown_signal(), DRAIN_TIMEOUT).await
+}
+
+/// Serves on a limited listener and bounds the drain after `shutdown`.
+///
+/// # Errors
+///
+/// Returns [`StartupError::DrainTimeout`] when in-flight requests outlive the
+/// bound, and [`StartupError::Serve`] for an I/O failure.
+pub async fn serve_limited_with_drain_timeout<F>(
+    listener: listener::LimitedListener,
+    state: AppState,
+    shutdown: F,
+    drain: std::time::Duration,
+) -> Result<(), StartupError>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let (started, draining) = tokio::sync::oneshot::channel();
+    let mut notify = Some(started);
+
     let app = Router::new().fallback(handle).with_state(state);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await?;
-    Ok(())
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            if let Some(notify) = notify.take() {
+                let _ = notify.send(());
+            }
+        })
+        .into_future();
+
+    supervise(server, draining, drain).await
 }
 /// Serves requests on an already-bound listener until the future is dropped.
 ///
@@ -233,6 +263,9 @@ pub async fn serve_limited(
 pub async fn serve(listener: TcpListener, state: AppState) -> Result<(), StartupError> {
     serve_with_shutdown(listener, state, shutdown_signal()).await
 }
+
+/// How long in-flight requests may take after shutdown begins.
+pub const DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Serves requests until `shutdown` completes, then stops accepting.
 ///
@@ -250,11 +283,68 @@ pub async fn serve_with_shutdown<F>(
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    serve_with_drain_timeout(listener, state, shutdown, DRAIN_TIMEOUT).await
+}
+
+/// Serves until `shutdown` resolves, then drains within `drain`.
+///
+/// # Errors
+///
+/// Returns [`StartupError::DrainTimeout`] when in-flight requests outlive the
+/// bound, and [`StartupError::Serve`] for an I/O failure.
+pub async fn serve_with_drain_timeout<F>(
+    listener: TcpListener,
+    state: AppState,
+    shutdown: F,
+    drain: std::time::Duration,
+) -> Result<(), StartupError>
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    let (started, draining) = tokio::sync::oneshot::channel();
+    let mut notify = Some(started);
+
     let app = Router::new().fallback(handle).with_state(state);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await?;
-    Ok(())
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            // Tell the supervisor that draining has begun; the clock starts here.
+            if let Some(notify) = notify.take() {
+                let _ = notify.send(());
+            }
+        })
+        .into_future();
+
+    supervise(server, draining, drain).await
+}
+
+/// Waits for the server to finish, bounding only the post-shutdown drain.
+async fn supervise<S, N>(
+    server: S,
+    draining: N,
+    drain: std::time::Duration,
+) -> Result<(), StartupError>
+where
+    S: std::future::Future<Output = std::io::Result<()>>,
+    N: std::future::Future<Output = Result<(), tokio::sync::oneshot::error::RecvError>>,
+{
+    tokio::pin!(server);
+
+    tokio::select! {
+        result = &mut server => {
+            result?;
+            Ok(())
+        }
+        _ = draining => {
+            match tokio::time::timeout(drain, &mut server).await {
+                Ok(result) => {
+                    result?;
+                    Ok(())
+                }
+                Err(_) => Err(StartupError::DrainTimeout(drain)),
+            }
+        }
+    }
 }
 
 /// Resolves when the process receives Ctrl+C.
@@ -263,7 +353,31 @@ where
 /// all; shutting down is still the safe response, so the error is ignored rather
 /// than panicking.
 async fn shutdown_signal() {
-    let _ = tokio::signal::ctrl_c().await;
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+
+    #[cfg(unix)]
+    {
+        let terminate = async {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut stream) => {
+                    stream.recv().await;
+                }
+                // If the handler cannot be installed the signal is never
+                // delivered; waiting forever is the correct fallback.
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            () = ctrl_c => {}
+            () = terminate => {}
+        }
+    }
+
+    #[cfg(not(unix))]
+    ctrl_c.await;
 }
 
 /// Handles one request: resolve the route, then answer.

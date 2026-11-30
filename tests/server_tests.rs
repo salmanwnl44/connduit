@@ -5,10 +5,13 @@
 
 use std::path::PathBuf;
 
+mod support;
+
 use connduit::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 use connduit::{AppState, StartupError, run, serve, serve_with_shutdown};
 use http::Method;
 use reqwest::StatusCode;
+use support::MockUpstream;
 use tokio::net::TcpListener;
 
 const VALID: &str = r#"
@@ -694,4 +697,56 @@ async fn a_route_with_a_missing_upstream_is_500() {
     assert_eq!(value["error"]["code"], "internal_error");
 
     server.abort();
+}
+
+#[tokio::test]
+async fn draining_is_bounded() {
+    // A stalled upstream keeps one request in flight forever, so the drain can
+    // only end by hitting its bound.
+    let upstream = MockUpstream::builder().stall().start();
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the proxy address");
+
+    let (shutdown, wait) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(connduit::serve_with_drain_timeout(
+        listener,
+        AppState::new(validated_with(&upstream.url()), client()),
+        async move {
+            let _ = wait.await;
+        },
+        std::time::Duration::from_millis(150),
+    ));
+
+    let inflight = tokio::spawn(reqwest::get(format!("http://{address}/api/users")));
+
+    // Wait until the upstream has accepted a connection: the request is in
+    // flight, with no fixed sleep deciding it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while upstream.connections() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the request never started"
+        );
+        tokio::task::yield_now().await;
+    }
+
+    shutdown.send(()).expect("the server is listening for it");
+
+    let started = std::time::Instant::now();
+    let outcome = server.await.expect("the server task does not panic");
+    let elapsed = started.elapsed();
+
+    assert!(
+        matches!(outcome, Err(connduit::StartupError::DrainTimeout(_))),
+        "a request that cannot finish must end the drain at its bound, got {outcome:?}"
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_millis(140),
+        "the bound must actually elapse, measured {elapsed:?}"
+    );
+
+    inflight.abort();
 }
