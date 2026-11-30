@@ -1,26 +1,45 @@
 //! Connduit binary entry point.
 //!
-//! This is the composition root: parse arguments, build dependencies, run, and
-//! shut down. Gateway behavior lives in the library, not here.
+//! This is the composition root: parse arguments, select the mode, run, and
+//! report an exit code. Gateway behaviour lives in the library.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 /// A small configurable HTTP reverse proxy.
 #[derive(Debug, Parser)]
-#[command(name = "connduit")]
+#[command(name = "connduit", version, about)]
 struct Cli {
     /// Path to the TOML configuration file.
     ///
     /// There is no default path and no environment-variable interpolation.
-    #[arg(long, value_name = "PATH")]
-    config: PathBuf,
+    #[arg(long, global = true, value_name = "PATH")]
+    config: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
 }
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Validate the configuration and exit without binding anything.
+    Validate,
+}
+
+/// The process could not start for a reason other than the configuration.
+const EXIT_STARTUP: u8 = 1;
+/// The invocation was wrong.
+const EXIT_USAGE: u8 = 2;
+/// The configuration file was missing, malformed, or semantically invalid.
+const EXIT_INVALID_CONFIG: u8 = 3;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Parse first: `--help` and `--version` must not initialise telemetry.
+    let cli = Cli::parse();
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -28,14 +47,39 @@ async fn main() -> ExitCode {
         )
         .init();
 
-    let cli = Cli::parse();
+    let Some(path) = cli.config else {
+        eprintln!("connduit: --config <PATH> is required");
+        return ExitCode::from(EXIT_USAGE);
+    };
 
-    match connduit::run(&cli.config).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("connduit: {error}");
-            ExitCode::FAILURE
+    match cli.command {
+        Some(Command::Validate) => match connduit::validate_file(&path) {
+            Ok(()) => {
+                println!("configuration is valid: {}", path.display());
+                ExitCode::SUCCESS
+            }
+            Err(error) => {
+                eprintln!("connduit: {error}");
+                ExitCode::from(EXIT_INVALID_CONFIG)
+            }
+        },
+        None => match connduit::run(&path).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("connduit: {error}");
+                ExitCode::from(exit_code_for(&error))
+            }
+        },
+    }
+}
+
+/// A configuration problem is a distinct exit code from a startup failure.
+fn exit_code_for(error: &connduit::StartupError) -> u8 {
+    match error {
+        connduit::StartupError::Config(_) | connduit::StartupError::Invalid(_) => {
+            EXIT_INVALID_CONFIG
         }
+        _ => EXIT_STARTUP,
     }
 }
 
@@ -44,35 +88,53 @@ mod tests {
     use clap::Parser;
     use clap::error::ErrorKind;
 
-    use super::Cli;
+    use super::{Cli, Command};
 
     #[test]
-    fn parses_the_config_path() {
-        let cli = Cli::try_parse_from(["connduit", "--config", "config/connduit.toml"])
-            .expect("a valid invocation must parse");
+    fn the_run_form_takes_a_config_path() {
+        let cli = Cli::try_parse_from(["connduit", "--config", "app.toml"]).expect("must parse");
 
-        assert_eq!(cli.config.to_string_lossy(), "config/connduit.toml");
+        assert_eq!(cli.config.expect("config").to_string_lossy(), "app.toml");
+        assert!(cli.command.is_none(), "no subcommand means run");
     }
 
     #[test]
-    fn requires_the_config_argument() {
-        let error = Cli::try_parse_from(["connduit"]).expect_err("--config is required");
+    fn the_validate_form_is_a_subcommand() {
+        let cli = Cli::try_parse_from(["connduit", "validate", "--config", "app.toml"])
+            .expect("must parse");
 
-        assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        assert_eq!(cli.config.expect("config").to_string_lossy(), "app.toml");
+        assert!(matches!(cli.command, Some(Command::Validate)));
     }
 
     #[test]
-    fn exposes_help() {
-        let error = Cli::try_parse_from(["connduit", "--help"]).expect_err("--help exits early");
+    fn the_config_flag_is_global() {
+        // Accepted before the subcommand, which is what a global flag means.
+        let cli = Cli::try_parse_from(["connduit", "--config", "app.toml", "validate"])
+            .expect("must parse");
+
+        assert!(matches!(cli.command, Some(Command::Validate)));
+    }
+
+    #[test]
+    fn version_is_available_to_the_launcher() {
+        // Spike S7 proved the npm launcher cannot verify anything without this.
+        let error = Cli::try_parse_from(["connduit", "--version"]).expect_err("--version exits");
+
+        assert_eq!(error.kind(), ErrorKind::DisplayVersion);
+    }
+
+    #[test]
+    fn help_is_available() {
+        let error = Cli::try_parse_from(["connduit", "--help"]).expect_err("--help exits");
 
         assert_eq!(error.kind(), ErrorKind::DisplayHelp);
     }
 
     #[test]
-    fn rejects_unknown_arguments() {
-        let error = Cli::try_parse_from(["connduit", "--config", "a.toml", "--listen", "x"])
-            .expect_err("unknown arguments must be rejected");
+    fn unknown_subcommands_are_rejected() {
+        let error = Cli::try_parse_from(["connduit", "serve"]).expect_err("unknown subcommand");
 
-        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+        assert_eq!(error.kind(), ErrorKind::InvalidSubcommand);
     }
 }

@@ -155,6 +155,20 @@ fn format_validation_errors(errors: &[config::ValidationError]) -> String {
         .join("\n")
 }
 
+/// Loads and validates a configuration file without starting anything.
+///
+/// Used by `connduit validate`. It never binds a listener, never builds a client,
+/// and never resolves a hostname.
+///
+/// # Errors
+///
+/// Returns [`StartupError::Config`] when the file is missing or malformed and
+/// [`StartupError::Invalid`] when it fails a semantic rule.
+pub fn validate_file(path: &Path) -> Result<(), StartupError> {
+    let config = config::load_config(path)?;
+    config::validate_config(config).map_err(StartupError::Invalid)?;
+    Ok(())
+}
 /// Loads and validates the configuration, then serves until the process stops.
 ///
 /// # Errors
