@@ -41,11 +41,13 @@ hot reload. The process reads exactly the file passed to `--config`.
 ## Configuration
 
 The full contract is
-[`docs/CONFIGURATION.md`](versions/connduit-v0.0.1-engineering-pack/docs/CONFIGURATION.md).
+[`CONFIGURATION.md`](versions/connduit-v0.1.0-engineering-pack/CONFIGURATION.md).
 In short:
 
-- `version` must be `1`.
-- `[server].address` is required; there is no implicit default.
+- `version` must be `2`. A `version = 1` file is the v0.0.1 schema and is
+  rejected with a pointer to
+  [`docs/operations/migration-v0.0.1-to-v0.1.0.md`](docs/operations/migration-v0.0.1-to-v0.1.0.md).
+- `[[listeners]]` requires `name` and `address`; there is no implicit default.
 - Upstream URLs are origin-only `http://`: no path, query, credentials, or fragment.
 - Route paths start with `/`, are matched case-sensitively without
   percent-decoding, and only the root path may end in `/`.
@@ -56,8 +58,8 @@ problem at once:
 
 ```text
 connduit: configuration is invalid:
-  version: unsupported version 2; expected 1
-  server.address: invalid socket address "localhost"; expected host:port
+  version: unsupported version 3; expected 2
+  listeners[0].address: invalid socket address "localhost"; expected host:port
   routes[0].methods: invalid HTTP method "GE T"
 ```
 

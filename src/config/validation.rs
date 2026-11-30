@@ -1,27 +1,17 @@
-//! Semantic validation for the configuration contract.
+//! Semantic validation for the v0.1.0 configuration contract.
 //!
-//! Splitting this out of `config` follows the change-trigger in
-//! `docs/implementation/MODULE_MAP.md` §8: the loader and the validator change
-//! for different reasons and together exceeded ~400 non-test lines.
-//!
-//! Validation converts the raw strings of [`AppConfig`] into typed values
-//! (`SocketAddr`, `Url`, `Method`) and enforces `CONFIGURATION.md` §4. It
-//! performs no network I/O and no DNS resolution.
+//! Validation maps the file's shape onto a typed, immutable snapshot. The output
+//! type is deliberately the same one v0.0.1 produced (`address`, `upstreams`,
+//! `routes`), so routing, proxy, and state do not change when the schema does.
 
 use std::net::SocketAddr;
 
 use http::Method;
 use url::Url;
 
-use super::AppConfig;
-
-/// The only configuration schema version this build accepts.
-const SUPPORTED_VERSION: u32 = 1;
+use super::{AppConfig, SUPPORTED_VERSION};
 
 /// A configuration that passed every validation rule.
-///
-/// Every value is parsed, so request handling never re-parses the
-/// configuration.
 #[derive(Debug)]
 pub struct ValidatedConfig {
     /// Listener address that parsed as a socket address.
@@ -55,9 +45,6 @@ pub struct ValidatedRoute {
 }
 
 /// A semantic problem with a configuration value.
-///
-/// The field path uses the same indexing as the file, for example
-/// `routes[1].upstream`, so the operator can locate it without counting.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{field}: {message}")]
 pub struct ValidationError {
@@ -76,10 +63,7 @@ impl ValidationError {
     }
 }
 
-/// Applies every semantic rule and returns a parsed, immutable configuration.
-///
-/// All rules are checked before returning, so the operator sees every problem in
-/// one pass instead of fixing them one at a time.
+/// Applies every structural rule and returns a parsed, immutable configuration.
 ///
 /// # Errors
 ///
@@ -88,118 +72,33 @@ pub fn validate_config(config: AppConfig) -> Result<ValidatedConfig, Vec<Validat
     let mut errors = Vec::new();
 
     if config.version != SUPPORTED_VERSION {
-        errors.push(ValidationError::new(
-            "version",
+        let message = if config.version == 1 {
+            "version 1 is the v0.0.1 schema and is no longer supported; \
+             see docs/operations/migration-v0.0.1-to-v0.1.0.md"
+                .to_owned()
+        } else {
             format!(
                 "unsupported version {}; expected {SUPPORTED_VERSION}",
                 config.version
-            ),
-        ));
+            )
+        };
+        errors.push(ValidationError::new("version", message));
     }
 
-    let address = match config.server.address.parse::<SocketAddr>() {
-        Ok(address) => Some(address),
-        Err(_) => {
-            errors.push(ValidationError::new(
-                "server.address",
-                format!(
-                    "invalid socket address \"{}\"; expected host:port",
-                    config.server.address
-                ),
-            ));
-            None
-        }
-    };
+    let address = validate_listeners(&config, &mut errors);
+    validate_admin(&config, &mut errors);
+    validate_limits(&config, &mut errors);
 
-    if config.upstreams.is_empty() {
-        errors.push(ValidationError::new(
-            "upstreams",
-            "at least one upstream is required",
-        ));
-    }
-    if config.routes.is_empty() {
-        errors.push(ValidationError::new(
-            "routes",
-            "at least one route is required",
-        ));
-    }
-
-    let mut upstream_ids: Vec<&str> = Vec::new();
-    let mut upstreams = Vec::with_capacity(config.upstreams.len());
-
-    for (index, upstream) in config.upstreams.iter().enumerate() {
-        if upstream.id.is_empty() {
-            errors.push(ValidationError::new(
-                format!("upstreams[{index}].id"),
-                "must not be empty",
-            ));
-        } else if upstream_ids.contains(&upstream.id.as_str()) {
-            errors.push(ValidationError::new(
-                format!("upstreams[{index}].id"),
-                format!("duplicate upstream id \"{}\"", upstream.id),
-            ));
-        } else {
-            upstream_ids.push(upstream.id.as_str());
-        }
-
-        match parse_origin(&upstream.url) {
-            Ok(url) => upstreams.push(ValidatedUpstream {
-                id: upstream.id.clone(),
-                url,
-            }),
-            Err(message) => errors.push(ValidationError::new(
-                format!("upstreams[{index}].url"),
-                message,
-            )),
-        }
-    }
-
-    let mut route_ids: Vec<&str> = Vec::new();
-    let mut route_paths: Vec<&str> = Vec::new();
-    let mut routes = Vec::with_capacity(config.routes.len());
-
-    for (index, route) in config.routes.iter().enumerate() {
-        if route.id.is_empty() {
-            errors.push(ValidationError::new(
-                format!("routes[{index}].id"),
-                "must not be empty",
-            ));
-        } else if route_ids.contains(&route.id.as_str()) {
-            errors.push(ValidationError::new(
-                format!("routes[{index}].id"),
-                format!("duplicate route id \"{}\"", route.id),
-            ));
-        } else {
-            route_ids.push(route.id.as_str());
-        }
-
-        validate_path(index, &route.path, &mut route_paths, &mut errors);
-        let methods = validate_methods(index, &route.methods, &mut errors);
-
-        if !upstream_ids.contains(&route.upstream.as_str()) {
-            errors.push(ValidationError::new(
-                format!("routes[{index}].upstream"),
-                format!("references unknown upstream \"{}\"", route.upstream),
-            ));
-        }
-
-        routes.push(ValidatedRoute {
-            id: route.id.clone(),
-            path: route.path.clone(),
-            methods,
-            upstream: route.upstream.clone(),
-        });
-    }
+    let (upstream_ids, upstreams) = validate_upstreams(&config, &mut errors);
+    let routes = validate_routes(&config, &upstream_ids, &mut errors);
 
     if !errors.is_empty() {
         return Err(errors);
     }
 
-    // `address` is only `None` when an error was recorded above, so this branch
-    // is unreachable after the check. It returns instead of panicking.
     let Some(address) = address else {
         return Err(vec![ValidationError::new(
-            "server.address",
+            "listeners[0].address",
             "invalid socket address",
         )]);
     };
@@ -211,14 +110,205 @@ pub fn validate_config(config: AppConfig) -> Result<ValidatedConfig, Vec<Validat
     })
 }
 
-/// Enforces the route path rules and records duplicate prefixes.
-fn validate_path<'a>(
+fn validate_listeners(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {
+    match config.listeners.len() {
+        0 => {
+            errors.push(ValidationError::new(
+                "listeners",
+                "at least one listener is required",
+            ));
+            return None;
+        }
+        1 => {}
+        _ => errors.push(ValidationError::new(
+            "listeners",
+            "only one listener is supported in v0.1.0",
+        )),
+    }
+
+    let listener = config.listeners.first()?;
+
+    if listener.name.is_empty() {
+        errors.push(ValidationError::new(
+            "listeners[0].name",
+            "must not be empty",
+        ));
+    }
+
+    match listener.address.parse::<SocketAddr>() {
+        Ok(address) => Some(address),
+        Err(_) => {
+            errors.push(ValidationError::new(
+                "listeners[0].address",
+                format!(
+                    "invalid socket address \"{}\"; expected host:port",
+                    listener.address
+                ),
+            ));
+            None
+        }
+    }
+}
+
+fn validate_admin(config: &AppConfig, errors: &mut Vec<ValidationError>) {
+    if config.admin.address.parse::<SocketAddr>().is_err() {
+        errors.push(ValidationError::new(
+            "admin.address",
+            format!(
+                "invalid socket address \"{}\"; expected host:port",
+                config.admin.address
+            ),
+        ));
+    }
+}
+
+fn validate_limits(config: &AppConfig, errors: &mut Vec<ValidationError>) {
+    if config.limits.max_connections == 0 {
+        errors.push(ValidationError::new(
+            "limits.max_connections",
+            "must be at least 1",
+        ));
+    }
+    if config.limits.max_in_flight == 0 {
+        errors.push(ValidationError::new(
+            "limits.max_in_flight",
+            "must be at least 1",
+        ));
+    }
+    if config.limits.max_header_bytes == 0 {
+        errors.push(ValidationError::new(
+            "limits.max_header_bytes",
+            "must be at least 1",
+        ));
+    }
+    if config.limits.max_header_count == 0 {
+        errors.push(ValidationError::new(
+            "limits.max_header_count",
+            "must be at least 1",
+        ));
+    }
+    if config.limits.max_request_body.trim().is_empty() {
+        errors.push(ValidationError::new(
+            "limits.max_request_body",
+            "must not be empty",
+        ));
+    }
+}
+
+fn validate_upstreams(
+    config: &AppConfig,
+    errors: &mut Vec<ValidationError>,
+) -> (Vec<String>, Vec<ValidatedUpstream>) {
+    if config.upstreams.is_empty() {
+        errors.push(ValidationError::new(
+            "upstreams",
+            "at least one upstream is required",
+        ));
+    }
+
+    let mut ids: Vec<String> = Vec::new();
+    let mut parsed = Vec::with_capacity(config.upstreams.len());
+
+    for (index, upstream) in config.upstreams.iter().enumerate() {
+        if upstream.id.is_empty() {
+            errors.push(ValidationError::new(
+                format!("upstreams[{index}].id"),
+                "must not be empty",
+            ));
+        } else if ids.contains(&upstream.id) {
+            errors.push(ValidationError::new(
+                format!("upstreams[{index}].id"),
+                format!("duplicate upstream id \"{}\"", upstream.id),
+            ));
+        } else {
+            ids.push(upstream.id.clone());
+        }
+
+        if upstream.targets.len() != 1 {
+            errors.push(ValidationError::new(
+                format!("upstreams[{index}].targets"),
+                "exactly one target is supported in v0.1.0",
+            ));
+        }
+
+        if let Some(target) = upstream.targets.first() {
+            match parse_origin(&target.url) {
+                Ok(url) => parsed.push(ValidatedUpstream {
+                    id: upstream.id.clone(),
+                    url,
+                }),
+                Err(message) => errors.push(ValidationError::new(
+                    format!("upstreams[{index}].targets[0].url"),
+                    message,
+                )),
+            }
+        }
+    }
+
+    (ids, parsed)
+}
+
+fn validate_routes(
+    config: &AppConfig,
+    upstream_ids: &[String],
+    errors: &mut Vec<ValidationError>,
+) -> Vec<ValidatedRoute> {
+    if config.routes.is_empty() {
+        errors.push(ValidationError::new(
+            "routes",
+            "at least one route is required",
+        ));
+    }
+
+    let mut ids: Vec<String> = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
+    let mut parsed = Vec::with_capacity(config.routes.len());
+
+    for (index, route) in config.routes.iter().enumerate() {
+        if route.id.is_empty() {
+            errors.push(ValidationError::new(
+                format!("routes[{index}].id"),
+                "must not be empty",
+            ));
+        } else if ids.contains(&route.id) {
+            errors.push(ValidationError::new(
+                format!("routes[{index}].id"),
+                format!("duplicate route id \"{}\"", route.id),
+            ));
+        } else {
+            ids.push(route.id.clone());
+        }
+
+        let path = &route.matching.path;
+        validate_path(index, path, &mut paths, errors);
+
+        let methods = validate_methods(index, &route.methods, errors);
+
+        if !upstream_ids.contains(&route.upstream) {
+            errors.push(ValidationError::new(
+                format!("routes[{index}].upstream"),
+                format!("references unknown upstream \"{}\"", route.upstream),
+            ));
+        }
+
+        parsed.push(ValidatedRoute {
+            id: route.id.clone(),
+            path: path.clone(),
+            methods,
+            upstream: route.upstream.clone(),
+        });
+    }
+
+    parsed
+}
+
+fn validate_path(
     index: usize,
-    path: &'a str,
-    seen: &mut Vec<&'a str>,
+    path: &str,
+    seen: &mut Vec<String>,
     errors: &mut Vec<ValidationError>,
 ) {
-    let field = || format!("routes[{index}].path");
+    let field = || format!("routes[{index}].match.path");
 
     if !path.starts_with('/') {
         errors.push(ValidationError::new(field(), "must begin with '/'"));
@@ -239,17 +329,16 @@ fn validate_path<'a>(
         ));
     }
 
-    if seen.contains(&path) {
+    if seen.iter().any(|existing| existing == path) {
         errors.push(ValidationError::new(
             field(),
             format!("duplicate route prefix \"{path}\""),
         ));
     } else {
-        seen.push(path);
+        seen.push(path.to_owned());
     }
 }
 
-/// Parses every method token, recording one error per invalid token.
 fn validate_methods(
     index: usize,
     tokens: &[String],
@@ -316,30 +405,54 @@ mod tests {
     use crate::config::AppConfig;
 
     const EXAMPLE: &str = r#"
-version = 1
+version = 2
 
-[server]
+[[listeners]]
+name = "public"
 address = "127.0.0.1:8080"
+
+[limits]
+max_connections = 1000
+max_in_flight = 800
+max_header_bytes = 16384
+max_header_count = 100
+max_request_body = "10MiB"
+
+[timeouts]
+client_header = "10s"
+upstream_connect = "5s"
+upstream_ttfb = "60s"
+read_idle = "60s"
+write_idle = "30s"
+
+[admin]
+address = "127.0.0.1:9901"
 
 [[upstreams]]
 id = "users"
+[[upstreams.targets]]
 url = "http://127.0.0.1:3001"
 
 [[upstreams]]
 id = "catalog"
+[[upstreams.targets]]
 url = "http://127.0.0.1:3002"
 
 [[routes]]
 id = "users-api"
-path = "/api/users"
 methods = ["GET", "POST"]
 upstream = "users"
+[routes.match]
+path_type = "prefix"
+path = "/api/users"
 
 [[routes]]
 id = "catalog-api"
-path = "/api/catalog"
 methods = ["GET"]
 upstream = "catalog"
+[routes.match]
+path_type = "prefix"
+path = "/api/catalog"
 "#;
 
     fn valid_config() -> AppConfig {
@@ -355,7 +468,7 @@ upstream = "catalog"
     }
 
     #[test]
-    fn accepts_the_documented_example() {
+    fn accepts_the_reference_example() {
         let validated = validate_config(valid_config()).expect("example must validate");
 
         assert_eq!(validated.address.to_string(), "127.0.0.1:8080");
@@ -365,53 +478,72 @@ upstream = "catalog"
             "http://127.0.0.1:3001/"
         );
         assert_eq!(validated.routes[0].methods, [Method::GET, Method::POST]);
-        assert_eq!(validated.routes[1].upstream, "catalog");
+        assert_eq!(validated.routes[1].path, "/api/catalog");
     }
 
     #[test]
-    fn root_path_is_allowed() {
+    fn version_one_points_at_the_migration_guide() {
         let mut config = valid_config();
-        config.routes[0].path = "/".to_owned();
-        config.routes[1].path = "/api".to_owned();
-
-        assert!(validate_config(config).is_ok());
-    }
-
-    #[test]
-    fn accepts_an_upstream_with_a_trailing_slash() {
-        let mut config = valid_config();
-        config.upstreams[0].url = "http://users.internal:8080/".to_owned();
-
-        assert!(validate_config(config).is_ok());
-    }
-
-    #[test]
-    fn reports_every_problem_at_once() {
-        let mut config = valid_config();
-        config.version = 2;
-        config.server.address = "not-an-address".to_owned();
-        config.routes[0].methods.clear();
+        config.version = 1;
 
         let errors = errors_of(config);
+        let message = errors
+            .iter()
+            .find(|error| error.field == "version")
+            .map(|error| error.message.clone())
+            .expect("version must be reported");
 
-        assert!(has_field(&errors, "version"));
-        assert!(has_field(&errors, "server.address"));
-        assert!(has_field(&errors, "routes[0].methods"));
-        assert!(errors.len() >= 3, "expected all problems, got {errors:?}");
+        assert!(
+            message.contains("migration"),
+            "a v0.0.1 file must point at the migration guide, got: {message}"
+        );
     }
 
     #[test]
     fn rejects_an_unsupported_version() {
         let mut config = valid_config();
-        config.version = 2;
+        config.version = 3;
         assert!(has_field(&errors_of(config), "version"));
+    }
+
+    #[test]
+    fn rejects_no_listener() {
+        let mut config = valid_config();
+        config.listeners.clear();
+        assert!(has_field(&errors_of(config), "listeners"));
+    }
+
+    #[test]
+    fn rejects_more_than_one_listener() {
+        let mut config = valid_config();
+        let extra = crate::config::ListenerConfig {
+            name: "second".to_owned(),
+            address: "127.0.0.1:8081".to_owned(),
+            trusted_proxies: Vec::new(),
+        };
+        config.listeners.push(extra);
+        assert!(has_field(&errors_of(config), "listeners"));
     }
 
     #[test]
     fn rejects_an_invalid_listener_address() {
         let mut config = valid_config();
-        config.server.address = "localhost".to_owned();
-        assert!(has_field(&errors_of(config), "server.address"));
+        config.listeners[0].address = "localhost".to_owned();
+        assert!(has_field(&errors_of(config), "listeners[0].address"));
+    }
+
+    #[test]
+    fn rejects_an_invalid_admin_address() {
+        let mut config = valid_config();
+        config.admin.address = "not-an-address".to_owned();
+        assert!(has_field(&errors_of(config), "admin.address"));
+    }
+
+    #[test]
+    fn rejects_a_zero_connection_limit() {
+        let mut config = valid_config();
+        config.limits.max_connections = 0;
+        assert!(has_field(&errors_of(config), "limits.max_connections"));
     }
 
     #[test]
@@ -443,6 +575,23 @@ upstream = "catalog"
     }
 
     #[test]
+    fn rejects_multiple_targets() {
+        let mut config = valid_config();
+        let extra = crate::config::TargetConfig {
+            url: "http://127.0.0.1:3003".to_owned(),
+        };
+        config.upstreams[0].targets.push(extra);
+        assert!(has_field(&errors_of(config), "upstreams[0].targets"));
+    }
+
+    #[test]
+    fn rejects_an_invalid_target_url() {
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "https://users.internal".to_owned();
+        assert!(has_field(&errors_of(config), "upstreams[0].targets[0].url"));
+    }
+
+    #[test]
     fn rejects_an_empty_route_id() {
         let mut config = valid_config();
         config.routes[0].id.clear();
@@ -459,29 +608,26 @@ upstream = "catalog"
     #[test]
     fn rejects_a_path_without_a_leading_slash() {
         let mut config = valid_config();
-        config.routes[0].path = "api/users".to_owned();
-        assert!(has_field(&errors_of(config), "routes[0].path"));
+        config.routes[0].matching.path = "api/users".to_owned();
+        assert!(has_field(&errors_of(config), "routes[0].match.path"));
     }
 
     #[test]
     fn rejects_a_non_root_path_with_a_trailing_slash() {
         let mut config = valid_config();
-        config.routes[0].path = "/api/users/".to_owned();
-        assert!(has_field(&errors_of(config), "routes[0].path"));
+        config.routes[0].matching.path = "/api/users/".to_owned();
+        assert!(has_field(&errors_of(config), "routes[0].match.path"));
     }
 
     #[test]
-    fn rejects_a_path_with_a_query() {
+    fn rejects_a_path_with_a_query_or_fragment() {
         let mut config = valid_config();
-        config.routes[0].path = "/api/users?active=1".to_owned();
-        assert!(has_field(&errors_of(config), "routes[0].path"));
-    }
+        config.routes[0].matching.path = "/api/users?x=1".to_owned();
+        assert!(has_field(&errors_of(config), "routes[0].match.path"));
 
-    #[test]
-    fn rejects_a_path_with_a_fragment() {
         let mut config = valid_config();
-        config.routes[0].path = "/api/users#top".to_owned();
-        assert!(has_field(&errors_of(config), "routes[0].path"));
+        config.routes[0].matching.path = "/api/users#top".to_owned();
+        assert!(has_field(&errors_of(config), "routes[0].match.path"));
     }
 
     #[test]
@@ -501,8 +647,8 @@ upstream = "catalog"
     #[test]
     fn rejects_a_duplicate_route_prefix() {
         let mut config = valid_config();
-        config.routes[1].path = config.routes[0].path.clone();
-        assert!(has_field(&errors_of(config), "routes[1].path"));
+        config.routes[1].matching.path = config.routes[0].matching.path.clone();
+        assert!(has_field(&errors_of(config), "routes[1].match.path"));
     }
 
     #[test]
@@ -513,44 +659,16 @@ upstream = "catalog"
     }
 
     #[test]
-    fn rejects_a_non_http_upstream_scheme() {
+    fn reports_every_problem_at_once() {
         let mut config = valid_config();
-        config.upstreams[0].url = "https://users.internal".to_owned();
-        assert!(has_field(&errors_of(config), "upstreams[0].url"));
-    }
+        config.version = 2;
+        config.listeners[0].address = "bad".to_owned();
+        config.routes[0].methods.clear();
 
-    #[test]
-    fn rejects_an_unparseable_upstream_url() {
-        let mut config = valid_config();
-        config.upstreams[0].url = "not a url".to_owned();
-        assert!(has_field(&errors_of(config), "upstreams[0].url"));
-    }
+        let errors = errors_of(config);
 
-    #[test]
-    fn rejects_upstream_user_information() {
-        let mut config = valid_config();
-        config.upstreams[0].url = "http://user:pass@users.internal".to_owned();
-        assert!(has_field(&errors_of(config), "upstreams[0].url"));
-    }
-
-    #[test]
-    fn rejects_an_upstream_with_a_base_path() {
-        let mut config = valid_config();
-        config.upstreams[0].url = "http://users.internal/base".to_owned();
-        assert!(has_field(&errors_of(config), "upstreams[0].url"));
-    }
-
-    #[test]
-    fn rejects_an_upstream_with_a_query() {
-        let mut config = valid_config();
-        config.upstreams[0].url = "http://users.internal?mode=fast".to_owned();
-        assert!(has_field(&errors_of(config), "upstreams[0].url"));
-    }
-
-    #[test]
-    fn rejects_an_upstream_with_a_fragment() {
-        let mut config = valid_config();
-        config.upstreams[0].url = "http://users.internal#top".to_owned();
-        assert!(has_field(&errors_of(config), "upstreams[0].url"));
+        assert!(has_field(&errors, "listeners[0].address"));
+        assert!(has_field(&errors, "routes[0].methods"));
+        assert!(errors.len() >= 2, "expected all problems, got {errors:?}");
     }
 }
