@@ -11,10 +11,14 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub mod budget;
+pub mod locate;
+pub mod units;
 pub mod validation;
 
 pub use validation::{
-    ValidatedConfig, ValidatedRoute, ValidatedUpstream, ValidationError, validate_config,
+    ValidatedConfig, ValidatedRoute, ValidatedUpstream, ValidationError, format_validation_errors,
+    validate_config,
 };
 
 /// The only supported schema version.
@@ -223,6 +227,22 @@ pub enum ConfigError {
     },
 }
 
+/// A configuration problem, whether it was found while loading or validating.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigFailure {
+    /// The file could not be read or did not match the schema.
+    #[error(transparent)]
+    Load(#[from] ConfigError),
+    /// The document was read but failed a semantic rule.
+    #[error("configuration is invalid in `{}`:\n{}", path.display(), format_validation_errors(errors))]
+    Invalid {
+        /// File that was validated.
+        path: PathBuf,
+        /// Every problem found, in document order.
+        errors: Vec<ValidationError>,
+    },
+}
+
 /// Reads and deserializes a configuration file.
 ///
 /// The diagnostic keeps the parser's line and column, which `Display` reports.
@@ -234,24 +254,57 @@ pub enum ConfigError {
 /// Returns [`ConfigError`] for a missing file, unreadable file, malformed TOML,
 /// unknown field, or schema violation.
 pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Err(ConfigError::NotFound {
-                path: path.to_path_buf(),
-            });
-        }
-        Err(source) => {
-            return Err(ConfigError::Read {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
+    let text = read_config_text(path)?;
+    parse_config(&text, path)
+}
 
+/// Reads, deserializes, and validates a configuration file.
+///
+/// Semantic errors are given a source line where the field's key is
+/// unambiguous, so the diagnostic can name the file, the path, and the line.
+///
+/// # Errors
+///
+/// Returns [`ConfigFailure::Load`] for a read or schema problem and
+/// [`ConfigFailure::Invalid`] for a semantic one.
+pub fn load_and_validate(path: &Path) -> Result<ValidatedConfig, ConfigFailure> {
+    let text = read_config_text(path).map_err(ConfigFailure::Load)?;
+    let config = parse_config(&text, path).map_err(ConfigFailure::Load)?;
+
+    validate_config(config).map_err(|mut errors| {
+        validation::attach_locations(&text, &mut errors);
+        ConfigFailure::Invalid {
+            path: path.to_path_buf(),
+            errors,
+        }
+    })
+}
+
+fn read_config_text(path: &Path) -> Result<String, ConfigError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            Err(ConfigError::NotFound {
+                path: path.to_path_buf(),
+            })
+        }
+        Err(source) => Err(ConfigError::Read {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Deserializes configuration text that has already been read from `path`.
+///
+/// # Errors
+///
+/// Returns [`ConfigError`] for malformed TOML, a legacy version, an unknown
+/// field, or a schema violation.
+pub(crate) fn parse_config(text: &str, path: &Path) -> Result<AppConfig, ConfigError> {
     // Syntax first, then shape, so a malformed file and a schema violation stay
     // distinguishable.
-    let document = toml::from_str::<toml::Value>(&text).map_err(|error| ConfigError::Syntax {
+    let document = toml::from_str::<toml::Value>(text).map_err(|error| ConfigError::Syntax {
         path: path.to_path_buf(),
         message: error.to_string(),
     })?;
@@ -264,7 +317,7 @@ pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
         });
     }
 
-    toml::from_str::<AppConfig>(&text).map_err(|error| {
+    toml::from_str::<AppConfig>(text).map_err(|error| {
         let message = error.to_string();
         let path = path.to_path_buf();
 

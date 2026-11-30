@@ -22,7 +22,7 @@ pub mod routing;
 pub mod telemetry;
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
@@ -127,8 +127,17 @@ pub enum StartupError {
     ///
     /// Every problem is listed, so the operator does not fix them one restart at
     /// a time.
-    #[error("configuration is invalid:\n{}", format_validation_errors(.0))]
-    Invalid(Vec<config::ValidationError>),
+    #[error(
+        "configuration is invalid in `{}`:\n{}",
+        path.display(),
+        format_validation_errors(errors)
+    )]
+    Invalid {
+        /// File that was validated.
+        path: PathBuf,
+        /// Every problem found, in document order.
+        errors: Vec<config::ValidationError>,
+    },
     /// The upstream HTTP client could not be built.
     #[error("failed to build the upstream HTTP client: {0}")]
     Client(#[from] reqwest::Error),
@@ -153,11 +162,16 @@ pub enum StartupError {
 
 /// Renders validation errors one per line, indented for readability.
 fn format_validation_errors(errors: &[config::ValidationError]) -> String {
-    errors
-        .iter()
-        .map(|error| format!("  {error}"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    config::format_validation_errors(errors)
+}
+
+impl From<config::ConfigFailure> for StartupError {
+    fn from(failure: config::ConfigFailure) -> Self {
+        match failure {
+            config::ConfigFailure::Load(error) => Self::Config(error),
+            config::ConfigFailure::Invalid { path, errors } => Self::Invalid { path, errors },
+        }
+    }
 }
 
 /// Loads and validates a configuration file without starting anything.
@@ -170,8 +184,7 @@ fn format_validation_errors(errors: &[config::ValidationError]) -> String {
 /// Returns [`StartupError::Config`] when the file is missing or malformed and
 /// [`StartupError::Invalid`] when it fails a semantic rule.
 pub fn validate_file(path: &Path) -> Result<(), StartupError> {
-    let config = config::load_config(path)?;
-    config::validate_config(config).map_err(StartupError::Invalid)?;
+    config::load_and_validate(path)?;
     Ok(())
 }
 /// Loads and validates the configuration, then serves until the process stops.
@@ -184,8 +197,7 @@ pub fn validate_file(path: &Path) -> Result<(), StartupError> {
 /// [`StartupError::Bind`] when the address is unavailable, and
 /// [`StartupError::Serve`] when the server stops with an I/O failure.
 pub async fn run(config_path: &Path) -> Result<(), StartupError> {
-    let config = config::load_config(config_path)?;
-    let validated = config::validate_config(config).map_err(StartupError::Invalid)?;
+    let validated = config::load_and_validate(config_path)?;
 
     // One client for the process lifetime, shared through the application state.
     let client = forwarding::build_client()?;
@@ -699,7 +711,7 @@ path = "/api/users"
         let error = run(&file.0).await.expect_err("version 3 must be rejected");
 
         match error {
-            StartupError::Invalid(errors) => {
+            StartupError::Invalid { errors, .. } => {
                 assert!(!errors.is_empty(), "validation must report a field");
                 assert!(
                     errors.iter().any(|error| error.field == "version"),
