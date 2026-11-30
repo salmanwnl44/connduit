@@ -1,0 +1,24 @@
+{
+  "name": "connduit",
+  "version": "0.1.0",
+  "description": "Spike prototype: npm developer-channel launcher for the Connduit Rust gateway",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "connduit": "bin/connduit.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "bin/connduit.js"
+  ],
+  "optionalDependencies": {
+    "@connduit/linux-x64-gnu": "0.1.0",
+    "@connduit/linux-arm64-gnu": "0.1.0",
+    "@connduit/darwin-arm64": "0.1.0"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

@@ -72,6 +72,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo doc --no-deps --document-private-items --locked
 
+  npm-shim:
+    name: npm shim (linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      # Signal forwarding and exit-code propagation only exist on Unix, so this
+      # job is the place those assertions actually run.
+      - run: node --test
+        working-directory: npm/connduit
   deny:
     name: Dependency policy
     runs-on: ubuntu-latest

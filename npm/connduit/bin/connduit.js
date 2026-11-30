@@ -1,0 +1,138 @@
+#!/usr/bin/env node
+// Spike S7 prototype: the npm developer-channel launcher.
+//
+// This is NOT the production package. M07-03 owns that. The purpose here is to
+// answer three questions with running code: can a shim locate a platform binary,
+// can it forward signals and propagate the exit code, and can it verify that the
+// binary matches the package version.
+
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { constants } from "node:os";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+
+/** Platform package names from DISTRIBUTION.md. Windows is deliberately absent. */
+const PLATFORM_PACKAGES = {
+  "linux-x64": "@connduit/linux-x64-gnu",
+  "linux-arm64": "@connduit/linux-arm64-gnu",
+  "darwin-arm64": "@connduit/darwin-arm64",
+};
+
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+/** Stable key for the current (or supplied) platform and architecture. */
+export function platformKey(platform = process.platform, arch = process.arch) {
+  return `${platform}-${arch}`;
+}
+
+/** The optional dependency that should carry this platform's binary, or null. */
+export function packageFor(platform = process.platform, arch = process.arch) {
+  return PLATFORM_PACKAGES[platformKey(platform, arch)] ?? null;
+}
+
+/** Extracts a semantic version from a binary's version output. */
+export function parseVersion(output) {
+  const match = /(\d+\.\d+\.\d+)/.exec(output ?? "");
+  return match ? match[1] : null;
+}
+
+/**
+ * Resolves the binary to run.
+ *
+ * `CONNDUIT_BINARY` wins, so a user can point at a locally built binary. Otherwise
+ * the platform package is resolved and its bundled binary used.
+ */
+export function locateBinary(env = process.env) {
+  if (env.CONNDUIT_BINARY) {
+    return env.CONNDUIT_BINARY;
+  }
+
+  const pkgName = packageFor();
+  if (!pkgName) {
+    return null;
+  }
+
+  try {
+    const manifest = require.resolve(`${pkgName}/package.json`);
+    const binary = join(dirname(manifest), process.platform === "win32" ? "connduit.exe" : "connduit");
+    return existsSync(binary) ? binary : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the version this package declares. */
+export function packageVersion() {
+  return JSON.parse(readFileSync(join(here, "..", "package.json"), "utf8")).version;
+}
+
+/** Forwards the terminating signals so the child shuts down, not just the shim. */
+export function forwardSignals(child, signals = SIGNALS) {
+  for (const signal of signals) {
+    if (!constants.signals || constants.signals[signal] === undefined) {
+      continue;
+    }
+    process.on(signal, () => child.kill(signal));
+  }
+}
+
+function fail(message) {
+  process.stderr.write(`connduit: ${message}\n`);
+  process.exit(1);
+}
+
+async function main() {
+  const binary = locateBinary();
+  if (!binary) {
+    fail(
+      `no binary for ${platformKey()}. ` +
+        `Supported: ${Object.keys(PLATFORM_PACKAGES).join(", ")}. ` +
+        `Set CONNDUIT_BINARY to use a local build.`,
+    );
+  }
+
+  if (!existsSync(binary)) {
+    fail(`CONNDUIT_BINARY points at ${binary}, which does not exist`);
+  }
+
+  // Version agreement: the launcher and the engine must not drift.
+  const version = parseVersion(
+    await new Promise((resolve) => {
+      const probe = spawn(binary, ["--version"], { stdio: ["ignore", "pipe", "ignore"] });
+      let out = "";
+      probe.stdout.on("data", (chunk) => (out += chunk));
+      probe.on("error", () => resolve(null));
+      probe.on("exit", () => resolve(out));
+    }),
+  );
+
+  if (version === null) {
+    // A finding, not a bug: the binary must expose --version for this check.
+    fail(`${binary} does not report a version; cannot verify it matches package ${packageVersion()}`);
+  }
+  if (version !== packageVersion()) {
+    fail(`binary version ${version} does not match package ${packageVersion()}`);
+  }
+
+  const child = spawn(binary, process.argv.slice(2), { stdio: "inherit" });
+  forwardSignals(child);
+
+  child.on("exit", (code, signal) => {
+    if (signal) {
+      process.exit(128 + (constants.signals[signal] ?? 0));
+    }
+    process.exit(code ?? 1);
+  });
+}
+
+const invokedDirectly =
+  process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (invokedDirectly) {
+  await main();
+}
