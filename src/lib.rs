@@ -307,6 +307,27 @@ async fn decide(
         );
     }
 
+    let headers = request.headers();
+
+    // The HTTP layer accepts these; RFC 9112 requires a server to reject them,
+    // and forwarding an ambiguous framing invites request smuggling.
+    if headers.get_all(axum::http::header::HOST).iter().count() > 1 {
+        return (
+            GatewayError::BadRequest.into_response(),
+            "-".to_owned(),
+            "bad_request",
+        );
+    }
+    if headers.contains_key(axum::http::header::CONTENT_LENGTH)
+        && headers.contains_key(axum::http::header::TRANSFER_ENCODING)
+    {
+        return (
+            GatewayError::BadRequest.into_response(),
+            "-".to_owned(),
+            "bad_request",
+        );
+    }
+
     let path = request.uri().path().to_owned();
 
     if !path.starts_with('/') {

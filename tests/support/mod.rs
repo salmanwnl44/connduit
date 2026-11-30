@@ -7,6 +7,10 @@
 //!
 //! This module is compiled into test binaries only. It is not part of the library.
 
+// This module is compiled into every test binary that needs it, and each binary
+// uses a different subset of the builder. Dead-code warnings would fire for
+// methods another test does use, so the allow is scoped to this test-only module.
+#![allow(dead_code)]
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
