@@ -18,6 +18,7 @@ pub mod config;
 pub mod errors;
 pub mod forwarding;
 pub mod routing;
+pub mod telemetry;
 
 use std::net::SocketAddr;
 use std::path::Path;

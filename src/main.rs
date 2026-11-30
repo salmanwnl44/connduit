@@ -40,12 +40,24 @@ async fn main() -> ExitCode {
     // Parse first: `--help` and `--version` must not initialise telemetry.
     let cli = Cli::parse();
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    // JSON lines through a bounded queue: a saturated logger drops and counts
+    // rather than adding latency to requests.
+    let (subscriber, dropped, drain) = connduit::telemetry::json_subscriber(
+        connduit::telemetry::DEFAULT_QUEUE_CAPACITY,
+        Box::new(std::io::stderr()),
+    );
+
+    if tracing::subscriber::set_global_default(subscriber).is_err() {
+        eprintln!("connduit: telemetry is already initialised");
+        return ExitCode::from(EXIT_STARTUP);
+    }
+
+    tracing::debug!(
+        queue_capacity = connduit::telemetry::DEFAULT_QUEUE_CAPACITY,
+        "telemetry started"
+    );
+    let _ = &dropped;
+    std::mem::forget(drain);
 
     let Some(path) = cli.config else {
         eprintln!("connduit: --config <PATH> is required");
