@@ -1,15 +1,19 @@
 //! Semantic validation for the v0.1.0 configuration contract.
 //!
-//! Validation maps the file's shape onto a typed, immutable snapshot. The output
-//! type is deliberately the same one v0.0.1 produced (`address`, `upstreams`,
-//! `routes`), so routing, proxy, and state do not change when the schema does.
+//! Every problem is collected in one pass, so an operator fixes the file once
+//! instead of one restart at a time. Each error names a dotted field path, and
+//! `attach_locations` adds a source line when the key is unambiguous.
+//!
+//! Validation maps the file onto [`ValidatedConfig`], which keeps the shape the
+//! routing and forwarding layers already consume.
 
+use std::fmt;
 use std::net::SocketAddr;
 
 use http::Method;
 use url::Url;
 
-use super::{AppConfig, SUPPORTED_VERSION};
+use super::{AppConfig, PathType, SUPPORTED_VERSION, budget, locate, units};
 
 /// A configuration that passed every validation rule.
 #[derive(Debug)]
@@ -45,13 +49,14 @@ pub struct ValidatedRoute {
 }
 
 /// A semantic problem with a configuration value.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{field}: {message}")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidationError {
     /// Dotted path to the offending field.
     pub field: String,
     /// What is wrong, and what is accepted where useful.
     pub message: String,
+    /// 1-based source line, when it can be determined without guessing.
+    pub line: Option<usize>,
 }
 
 impl ValidationError {
@@ -59,35 +64,77 @@ impl ValidationError {
         Self {
             field: field.into(),
             message: message.into(),
+            line: None,
         }
     }
 }
 
-/// Applies every structural rule and returns a parsed, immutable configuration.
+impl fmt::Display for ValidationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}: {}", self.field, self.message)?;
+        if let Some(line) = self.line {
+            write!(formatter, " (line {line})")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for ValidationError {}
+
+/// Attaches a source line to each error that does not already have one.
+pub(crate) fn attach_locations(source: &str, errors: &mut [ValidationError]) {
+    for error in errors.iter_mut() {
+        if error.line.is_none() {
+            error.line = locate::line_of(source, &error.field);
+        }
+    }
+}
+
+/// Renders errors one per line, indented, for an operator-facing message.
+#[must_use]
+pub fn format_validation_errors(errors: &[ValidationError]) -> String {
+    errors
+        .iter()
+        .map(|error| format!("  {error}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Applies every rule and returns a parsed, immutable configuration.
 ///
 /// # Errors
 ///
 /// Returns every [`ValidationError`] found. The list is never empty on failure.
 pub fn validate_config(config: AppConfig) -> Result<ValidatedConfig, Vec<ValidationError>> {
+    validate_with_budget(config, budget::fd_budget())
+}
+
+fn validate_with_budget(
+    config: AppConfig,
+    fd_budget: u64,
+) -> Result<ValidatedConfig, Vec<ValidationError>> {
     let mut errors = Vec::new();
 
-    if config.version != SUPPORTED_VERSION {
-        let message = if config.version == 1 {
-            "version 1 is the v0.0.1 schema and is no longer supported; \
-             see docs/operations/migration-v0.0.1-to-v0.1.0.md"
-                .to_owned()
-        } else {
-            format!(
-                "unsupported version {}; expected {SUPPORTED_VERSION}",
-                config.version
-            )
-        };
-        errors.push(ValidationError::new("version", message));
+    validate_version(&config, &mut errors);
+
+    let listener = validate_listeners(&config, &mut errors);
+    let admin = validate_admin(&config, &mut errors);
+
+    // Two listeners cannot share a port. A wildcard address conflicts with any
+    // address on the same port, not only with the identical one.
+    if let (Some(listener), Some(admin)) = (listener, admin) {
+        if addresses_conflict(listener, admin) {
+            errors.push(ValidationError::new(
+                "admin.address",
+                format!(
+                    "conflicts with listeners[0].address ({listener}); the admin listener must bind elsewhere"
+                ),
+            ));
+        }
     }
 
-    let address = validate_listeners(&config, &mut errors);
-    validate_admin(&config, &mut errors);
-    validate_limits(&config, &mut errors);
+    validate_limits(&config, fd_budget, &mut errors);
+    validate_timeouts(&config, &mut errors);
 
     let (upstream_ids, upstreams) = validate_upstreams(&config, &mut errors);
     let routes = validate_routes(&config, &upstream_ids, &mut errors);
@@ -96,7 +143,9 @@ pub fn validate_config(config: AppConfig) -> Result<ValidatedConfig, Vec<Validat
         return Err(errors);
     }
 
-    let Some(address) = address else {
+    let Some(address) = listener else {
+        // Unreachable when no errors were collected, but a fallback keeps this
+        // free of an `expect` on the startup path.
         return Err(vec![ValidationError::new(
             "listeners[0].address",
             "invalid socket address",
@@ -110,39 +159,98 @@ pub fn validate_config(config: AppConfig) -> Result<ValidatedConfig, Vec<Validat
     })
 }
 
-fn validate_listeners(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {
-    match config.listeners.len() {
-        0 => {
-            errors.push(ValidationError::new(
-                "listeners",
-                "at least one listener is required",
-            ));
-            return None;
-        }
-        1 => {}
-        _ => errors.push(ValidationError::new(
-            "listeners",
-            "only one listener is supported in v0.1.0",
-        )),
+fn validate_version(config: &AppConfig, errors: &mut Vec<ValidationError>) {
+    if config.version == SUPPORTED_VERSION {
+        return;
     }
 
-    let listener = config.listeners.first()?;
+    let message = if config.version == 1 {
+        "version 1 is the v0.0.1 schema and is no longer supported; \
+         see docs/operations/migration-v0.0.1-to-v0.1.0.md"
+            .to_owned()
+    } else {
+        format!(
+            "unsupported version {}; expected {SUPPORTED_VERSION}",
+            config.version
+        )
+    };
 
-    if listener.name.is_empty() {
+    errors.push(ValidationError::new("version", message));
+}
+
+fn validate_listeners(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {
+    if config.listeners.is_empty() {
         errors.push(ValidationError::new(
-            "listeners[0].name",
-            "must not be empty",
+            "listeners",
+            "at least one listener is required",
+        ));
+        return None;
+    }
+
+    if config.listeners.len() > 1 {
+        errors.push(ValidationError::new(
+            "listeners",
+            "only one listener is supported in v0.1.0",
         ));
     }
 
-    match listener.address.parse::<SocketAddr>() {
-        Ok(address) => Some(address),
-        Err(_) => {
+    let mut names: Vec<&str> = Vec::new();
+    let mut first_address = None;
+
+    for (index, listener) in config.listeners.iter().enumerate() {
+        let name = listener.name.trim();
+
+        if name.is_empty() {
             errors.push(ValidationError::new(
-                "listeners[0].address",
+                format!("listeners[{index}].name"),
+                "must not be empty",
+            ));
+        } else if names.contains(&name) {
+            errors.push(ValidationError::new(
+                format!("listeners[{index}].name"),
+                format!("duplicate listener name \"{name}\""),
+            ));
+        } else {
+            names.push(name);
+        }
+
+        for (proxy_index, proxy) in listener.trusted_proxies.iter().enumerate() {
+            if let Err(message) = units::parse_cidr(proxy) {
+                errors.push(ValidationError::new(
+                    format!("listeners[{index}].trusted_proxies[{proxy_index}]"),
+                    message,
+                ));
+            }
+        }
+
+        match listener.address.parse::<SocketAddr>() {
+            Ok(address) => {
+                if index == 0 {
+                    first_address = Some(address);
+                }
+            }
+            Err(_) => errors.push(ValidationError::new(
+                format!("listeners[{index}].address"),
                 format!(
                     "invalid socket address \"{}\"; expected host:port",
                     listener.address
+                ),
+            )),
+        }
+    }
+
+    first_address
+}
+
+fn validate_admin(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {
+    match config.admin.address.parse::<SocketAddr>() {
+        Ok(address) => Some(address),
+        Err(_) => {
+            errors.push(ValidationError::new(
+                "admin.address",
+                format!(
+                    "invalid socket address \"{}\"; expected host:port",
+                    config.admin.address
                 ),
             ));
             None
@@ -150,48 +258,54 @@ fn validate_listeners(config: &AppConfig, errors: &mut Vec<ValidationError>) -> 
     }
 }
 
-fn validate_admin(config: &AppConfig, errors: &mut Vec<ValidationError>) {
-    if config.admin.address.parse::<SocketAddr>().is_err() {
-        errors.push(ValidationError::new(
-            "admin.address",
-            format!(
-                "invalid socket address \"{}\"; expected host:port",
-                config.admin.address
-            ),
-        ));
+fn addresses_conflict(listener: SocketAddr, admin: SocketAddr) -> bool {
+    listener.port() == admin.port()
+        && (listener.ip() == admin.ip()
+            || listener.ip().is_unspecified()
+            || admin.ip().is_unspecified())
+}
+
+fn validate_limits(config: &AppConfig, fd_budget: u64, errors: &mut Vec<ValidationError>) {
+    let limits = &config.limits;
+
+    for (field, value) in [
+        ("max_connections", limits.max_connections),
+        ("max_in_flight", limits.max_in_flight),
+        ("max_header_bytes", limits.max_header_bytes),
+        ("max_header_count", limits.max_header_count),
+    ] {
+        if value == 0 {
+            errors.push(ValidationError::new(
+                format!("limits.{field}"),
+                "must be at least 1",
+            ));
+        }
+    }
+
+    if let Err(message) = units::parse_size(&limits.max_request_body) {
+        errors.push(ValidationError::new("limits.max_request_body", message));
+    }
+
+    if limits.max_connections != 0 {
+        if let Err(message) = budget::check(limits.max_connections, fd_budget) {
+            errors.push(ValidationError::new("limits.max_connections", message));
+        }
     }
 }
 
-fn validate_limits(config: &AppConfig, errors: &mut Vec<ValidationError>) {
-    if config.limits.max_connections == 0 {
-        errors.push(ValidationError::new(
-            "limits.max_connections",
-            "must be at least 1",
-        ));
-    }
-    if config.limits.max_in_flight == 0 {
-        errors.push(ValidationError::new(
-            "limits.max_in_flight",
-            "must be at least 1",
-        ));
-    }
-    if config.limits.max_header_bytes == 0 {
-        errors.push(ValidationError::new(
-            "limits.max_header_bytes",
-            "must be at least 1",
-        ));
-    }
-    if config.limits.max_header_count == 0 {
-        errors.push(ValidationError::new(
-            "limits.max_header_count",
-            "must be at least 1",
-        ));
-    }
-    if config.limits.max_request_body.trim().is_empty() {
-        errors.push(ValidationError::new(
-            "limits.max_request_body",
-            "must not be empty",
-        ));
+fn validate_timeouts(config: &AppConfig, errors: &mut Vec<ValidationError>) {
+    let timeouts = &config.timeouts;
+
+    for (field, value) in [
+        ("client_header", &timeouts.client_header),
+        ("upstream_connect", &timeouts.upstream_connect),
+        ("upstream_ttfb", &timeouts.upstream_ttfb),
+        ("read_idle", &timeouts.read_idle),
+        ("write_idle", &timeouts.write_idle),
+    ] {
+        if let Err(message) = units::parse_duration(value) {
+            errors.push(ValidationError::new(format!("timeouts.{field}"), message));
+        }
     }
 }
 
@@ -210,7 +324,7 @@ fn validate_upstreams(
     let mut parsed = Vec::with_capacity(config.upstreams.len());
 
     for (index, upstream) in config.upstreams.iter().enumerate() {
-        if upstream.id.is_empty() {
+        if upstream.id.trim().is_empty() {
             errors.push(ValidationError::new(
                 format!("upstreams[{index}].id"),
                 "must not be empty",
@@ -260,40 +374,56 @@ fn validate_routes(
         ));
     }
 
-    let mut ids: Vec<String> = Vec::new();
-    let mut paths: Vec<String> = Vec::new();
+    let mut ids: Vec<&str> = Vec::new();
+    let mut matches: Vec<(PathType, &str)> = Vec::new();
     let mut parsed = Vec::with_capacity(config.routes.len());
 
     for (index, route) in config.routes.iter().enumerate() {
-        if route.id.is_empty() {
+        let id = route.id.as_str();
+
+        if id.trim().is_empty() {
             errors.push(ValidationError::new(
                 format!("routes[{index}].id"),
                 "must not be empty",
             ));
-        } else if ids.contains(&route.id) {
+        } else if ids.contains(&id) {
             errors.push(ValidationError::new(
                 format!("routes[{index}].id"),
-                format!("duplicate route id \"{}\"", route.id),
+                format!("duplicate route id \"{id}\""),
             ));
         } else {
-            ids.push(route.id.clone());
+            ids.push(id);
         }
 
-        let path = &route.matching.path;
-        validate_path(index, path, &mut paths, errors);
+        validate_path(
+            index,
+            route.matching.path_type,
+            &route.matching.path,
+            &mut matches,
+            errors,
+        );
 
         let methods = validate_methods(index, &route.methods, errors);
 
-        if !upstream_ids.contains(&route.upstream) {
+        if !upstream_ids.iter().any(|known| known == &route.upstream) {
             errors.push(ValidationError::new(
                 format!("routes[{index}].upstream"),
                 format!("references unknown upstream \"{}\"", route.upstream),
             ));
         }
 
+        if let Some(rewrite) = &route.rewrite {
+            if rewrite.strip_prefix && route.matching.path == "/" {
+                errors.push(ValidationError::new(
+                    format!("routes[{index}].rewrite.strip_prefix"),
+                    "has no effect on the root path",
+                ));
+            }
+        }
+
         parsed.push(ValidatedRoute {
             id: route.id.clone(),
-            path: path.clone(),
+            path: route.matching.path.clone(),
             methods,
             upstream: route.upstream.clone(),
         });
@@ -302,10 +432,11 @@ fn validate_routes(
     parsed
 }
 
-fn validate_path(
+fn validate_path<'a>(
     index: usize,
-    path: &str,
-    seen: &mut Vec<String>,
+    path_type: PathType,
+    path: &'a str,
+    seen: &mut Vec<(PathType, &'a str)>,
     errors: &mut Vec<ValidationError>,
 ) {
     let field = || format!("routes[{index}].match.path");
@@ -329,13 +460,55 @@ fn validate_path(
         ));
     }
 
-    if seen.iter().any(|existing| existing == path) {
+    if path.contains("//") {
         errors.push(ValidationError::new(
             field(),
-            format!("duplicate route prefix \"{path}\""),
+            "must not contain an empty segment",
+        ));
+    }
+
+    if path.contains('\\') {
+        errors.push(ValidationError::new(
+            field(),
+            "must not contain a backslash",
+        ));
+    }
+
+    if path.chars().any(char::is_control) {
+        errors.push(ValidationError::new(
+            field(),
+            "must not contain control characters",
+        ));
+    }
+
+    let lowered = path.to_ascii_lowercase();
+    if lowered.contains("%2f") || lowered.contains("%5c") || lowered.contains("%00") {
+        errors.push(ValidationError::new(
+            field(),
+            "must not contain a percent-encoded separator or NUL",
+        ));
+    }
+
+    if path
+        .split('/')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        errors.push(ValidationError::new(
+            field(),
+            "must not contain '.' or '..' segments",
+        ));
+    }
+
+    if seen
+        .iter()
+        .any(|(seen_type, seen_path)| *seen_type == path_type && *seen_path == path)
+    {
+        errors.push(ValidationError::new(
+            field(),
+            format!("duplicate route path \"{path}\""),
         ));
     } else {
-        seen.push(path.to_owned());
+        seen.push((path_type, path));
     }
 }
 
@@ -353,6 +526,7 @@ fn validate_methods(
     }
 
     let mut methods = Vec::with_capacity(tokens.len());
+
     for token in tokens {
         match Method::from_bytes(token.as_bytes()) {
             Ok(method) => methods.push(method),
@@ -362,6 +536,7 @@ fn validate_methods(
             )),
         }
     }
+
     methods
 }
 
@@ -401,8 +576,8 @@ fn parse_origin(value: &str) -> Result<Url, String> {
 mod tests {
     use http::Method;
 
-    use super::{ValidationError, validate_config};
-    use crate::config::AppConfig;
+    use super::{ValidationError, validate_config, validate_with_budget};
+    use crate::config::{AppConfig, RewriteConfig};
 
     const EXAMPLE: &str = r#"
 version = 2
@@ -526,6 +701,18 @@ path = "/api/catalog"
     }
 
     #[test]
+    fn rejects_a_duplicate_listener_name() {
+        let mut config = valid_config();
+        let extra = crate::config::ListenerConfig {
+            name: "public".to_owned(),
+            address: "127.0.0.1:8081".to_owned(),
+            trusted_proxies: Vec::new(),
+        };
+        config.listeners.push(extra);
+        assert!(has_field(&errors_of(config), "listeners[1].name"));
+    }
+
+    #[test]
     fn rejects_an_invalid_listener_address() {
         let mut config = valid_config();
         config.listeners[0].address = "localhost".to_owned();
@@ -540,10 +727,85 @@ path = "/api/catalog"
     }
 
     #[test]
+    fn rejects_a_listener_admin_conflict() {
+        let mut config = valid_config();
+        config.admin.address = config.listeners[0].address.clone();
+        assert!(has_field(&errors_of(config), "admin.address"));
+    }
+
+    #[test]
+    fn a_wildcard_listener_conflicts_with_a_specific_admin_address() {
+        let mut config = valid_config();
+        config.listeners[0].address = "0.0.0.0:9901".to_owned();
+        assert!(has_field(&errors_of(config), "admin.address"));
+    }
+
+    #[test]
+    fn a_different_port_does_not_conflict() {
+        let mut config = valid_config();
+        config.admin.address = "127.0.0.1:9902".to_owned();
+        assert!(validate_config(config).is_ok());
+    }
+
+    #[test]
+    fn rejects_an_invalid_trusted_proxy() {
+        let mut config = valid_config();
+        config.listeners[0].trusted_proxies = vec!["10.0.0.1/8".to_owned()];
+        assert!(has_field(
+            &errors_of(config),
+            "listeners[0].trusted_proxies[0]"
+        ));
+    }
+
+    #[test]
+    fn accepts_a_valid_trusted_proxy() {
+        let mut config = valid_config();
+        config.listeners[0].trusted_proxies = vec!["10.0.0.0/8".to_owned()];
+        assert!(validate_config(config).is_ok());
+    }
+
+    #[test]
     fn rejects_a_zero_connection_limit() {
         let mut config = valid_config();
         config.limits.max_connections = 0;
         assert!(has_field(&errors_of(config), "limits.max_connections"));
+    }
+
+    #[test]
+    fn rejects_an_unparseable_body_size() {
+        let mut config = valid_config();
+        config.limits.max_request_body = "10 megabytes".to_owned();
+        assert!(has_field(&errors_of(config), "limits.max_request_body"));
+    }
+
+    #[test]
+    fn rejects_an_unparseable_timeout() {
+        let mut config = valid_config();
+        config.timeouts.client_header = "soon".to_owned();
+        assert!(has_field(&errors_of(config), "timeouts.client_header"));
+    }
+
+    #[test]
+    fn rejects_a_zero_timeout() {
+        let mut config = valid_config();
+        config.timeouts.read_idle = "0s".to_owned();
+        assert!(has_field(&errors_of(config), "timeouts.read_idle"));
+    }
+
+    #[test]
+    fn rejects_a_connection_limit_above_the_budget() {
+        let mut config = valid_config();
+        config.limits.max_connections = 65;
+
+        let errors = validate_with_budget(config, 64).expect_err("65 exceeds 64");
+        assert!(has_field(&errors, "limits.max_connections"));
+    }
+
+    #[test]
+    fn accepts_a_connection_limit_at_the_budget() {
+        let mut config = valid_config();
+        config.limits.max_connections = 64;
+        assert!(validate_with_budget(config, 64).is_ok());
     }
 
     #[test]
@@ -631,6 +893,53 @@ path = "/api/catalog"
     }
 
     #[test]
+    fn rejects_a_dot_segment_in_a_route_path() {
+        let mut config = valid_config();
+        config.routes[0].matching.path = "/api/../users".to_owned();
+        assert!(has_field(&errors_of(config), "routes[0].match.path"));
+    }
+
+    #[test]
+    fn rejects_a_percent_encoded_separator() {
+        let mut config = valid_config();
+        config.routes[0].matching.path = "/api/users%2Fv2".to_owned();
+        assert!(has_field(&errors_of(config), "routes[0].match.path"));
+    }
+
+    #[test]
+    fn rejects_an_empty_segment() {
+        let mut config = valid_config();
+        config.routes[0].matching.path = "/api//users".to_owned();
+        assert!(has_field(&errors_of(config), "routes[0].match.path"));
+    }
+
+    #[test]
+    fn rejects_a_backslash_in_a_route_path() {
+        let mut config = valid_config();
+        config.routes[0].matching.path = "/api\\users".to_owned();
+        assert!(has_field(&errors_of(config), "routes[0].match.path"));
+    }
+
+    #[test]
+    fn rejects_strip_prefix_on_the_root_path() {
+        let mut config = valid_config();
+        config.routes[0].matching.path = "/".to_owned();
+        config.routes[0].rewrite = Some(RewriteConfig { strip_prefix: true });
+        assert!(has_field(
+            &errors_of(config),
+            "routes[0].rewrite.strip_prefix"
+        ));
+    }
+
+    #[test]
+    fn allows_exact_and_prefix_for_the_same_path() {
+        let mut config = valid_config();
+        config.routes[1].matching.path = config.routes[0].matching.path.clone();
+        config.routes[1].matching.path_type = crate::config::PathType::Exact;
+        assert!(validate_config(config).is_ok());
+    }
+
+    #[test]
     fn rejects_empty_methods() {
         let mut config = valid_config();
         config.routes[0].methods.clear();
@@ -661,7 +970,6 @@ path = "/api/catalog"
     #[test]
     fn reports_every_problem_at_once() {
         let mut config = valid_config();
-        config.version = 2;
         config.listeners[0].address = "bad".to_owned();
         config.routes[0].methods.clear();
 

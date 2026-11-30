@@ -88,7 +88,7 @@ async fn main() -> ExitCode {
 /// A configuration problem is a distinct exit code from a startup failure.
 fn exit_code_for(error: &connduit::StartupError) -> u8 {
     match error {
-        connduit::StartupError::Config(_) | connduit::StartupError::Invalid(_) => {
+        connduit::StartupError::Config(_) | connduit::StartupError::Invalid { .. } => {
             EXIT_INVALID_CONFIG
         }
         _ => EXIT_STARTUP,

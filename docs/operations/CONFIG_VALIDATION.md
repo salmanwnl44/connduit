@@ -1,0 +1,93 @@
+# Configuration validation
+
+**Status:** implemented in `src/config/`
+**Contract:** [`CONFIGURATION.md`](../../versions/connduit-v0.1.0-engineering-pack/CONFIGURATION.md) §"Validation must reject"
+**Tests:** `src/config/validation.rs`, `src/config/units.rs`, `tests/config_tests.rs`, `tests/fixtures/`
+
+## When it runs
+
+`connduit validate --config <path>` and every start both call
+`connduit::config::load_and_validate`. Nothing is accepted incrementally: the file
+is read, deserialized, and checked against every rule before a socket is bound.
+
+## Diagnostics
+
+Every problem in one pass, one per line:
+
+```text
+connduit: configuration is invalid in `connduit.toml`:
+  timeouts.client_header: must begin with a number, got "soon" (line 15)
+  routes[0].methods: invalid HTTP method "GE T"
+```
+
+- **File** — always, from the path passed to `--config`.
+- **Path** — always, as a dotted field path with array indices
+  (`routes[0].match.path`).
+- **Line** — when it can be stated without guessing.
+
+Parse failures (malformed TOML, unknown field, wrong type) carry the parser's
+line and column directly.
+
+Semantic failures happen after deserialization, where the document's positions
+are gone. A line is attached only when the field's final key is assigned exactly
+once in the file. `address` appears under both `[[listeners]]` and `[admin]`, so
+it reports no line rather than a wrong one; `client_header` appears once, so it
+reports its line.
+
+## Rules
+
+| Rule | Rejected when | Field path |
+|---|---|---|
+| Version | `version != 2`; `1` gets the migration pointer | `version` |
+| Listener count | none, or more than one in v0.1.0 | `listeners` |
+| Listener name | empty or duplicated | `listeners[i].name` |
+| Listener address | not `host:port` | `listeners[i].address` |
+| Admin address | not `host:port` | `admin.address` |
+| Address conflict | same port and equal or wildcard address | `admin.address` |
+| Limits | any cap is `0` | `limits.*` |
+| Body size | not `<n>B`/`KiB`/`MiB`/`GiB`, or zero | `limits.max_request_body` |
+| Descriptor budget | connections above the budget (below) | `limits.max_connections` |
+| Timeouts | not `<n>ms`/`s`/`m`/`h`, or zero | `timeouts.*` |
+| Upstream count | none | `upstreams` |
+| Upstream id | empty or duplicated | `upstreams[i].id` |
+| Targets | not exactly one | `upstreams[i].targets` |
+| Target URL | scheme not `http`, missing host, credentials, path, query, or fragment | `upstreams[i].targets[0].url` |
+| Route count | none | `routes` |
+| Route id | empty or duplicated | `routes[i].id` |
+| Route path | no leading `/`; query or fragment; trailing `/` (except root); empty segment; backslash; control character; `%2F`, `%5C`, or `%00`; `.` or `..` segment; duplicate `(path_type, path)` | `routes[i].match.path` |
+| Methods | empty or not an HTTP token | `routes[i].methods` |
+| Upstream reference | id not declared | `routes[i].upstream` |
+| Rewrite | `strip_prefix` on the root path | `routes[i].rewrite.strip_prefix` |
+| Trusted proxy | not an IP or CIDR, host bits set, or prefix too long | `listeners[i].trusted_proxies[j]` |
+
+An exact route and a prefix route may share a path: precedence is deterministic
+(exact first), so they are different matches rather than duplicates.
+
+## File-descriptor budget
+
+The connection limit is checked against the descriptors the process can expect:
+
+```
+budget = max(detected soft RLIMIT_NOFILE, 4096) - 32
+```
+
+- On Linux the soft limit is read from `/proc/self/limits`.
+- Elsewhere, or when the limit is `unlimited`, only the floor applies.
+- The 4096 floor exists so that validating from a shell with a low `ulimit -n`
+  does not reject a configuration that the service unit can serve. Operators
+  whose soft limit is lower than their connection limit must raise it; the
+  startup log reports the limit that is actually in force.
+- The 32 reserved descriptors cover stdio, the public listener, and transient
+  files.
+
+This is an engineering assumption, not a line from the contract, and is
+recorded here so it can be challenged.
+
+## Adding a rule
+
+1. Add the check in `src/config/validation.rs` with a dotted field path.
+2. Add a fixture under `tests/fixtures/` that fails only that rule.
+3. Add the fixture and its expected field path to `INVALID` in
+   `tests/config_tests.rs`.
+4. Keep the message operator-facing: say what is wrong and, when useful, what
+   is accepted.

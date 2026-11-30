@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use connduit::config::{load_config, validate_config};
+use connduit::config::{ConfigFailure, load_and_validate, load_config, validate_config};
 
 /// Valid fixtures that must load and validate.
 const VALID: &[&str] = &["valid-one-route.toml", "valid-two-routes.toml"];
@@ -40,6 +40,17 @@ const INVALID: &[(&str, &str)] = &[
     ("upstream-credentials.toml", "upstreams[0].targets[0].url"),
     ("upstream-path.toml", "upstreams[0].targets[0].url"),
     ("upstream-query.toml", "upstreams[0].targets[0].url"),
+    ("listener-admin-conflict.toml", "admin.address"),
+    ("empty-listener-name.toml", "listeners[0].name"),
+    ("bad-trusted-proxy.toml", "listeners[0].trusted_proxies[0]"),
+    ("bad-timeout.toml", "timeouts.client_header"),
+    ("bad-size.toml", "limits.max_request_body"),
+    ("fd-budget.toml", "limits.max_connections"),
+    ("rewrite-root.toml", "routes[0].rewrite.strip_prefix"),
+    ("path-dot-segment.toml", "routes[0].match.path"),
+    ("path-encoded-separator.toml", "routes[0].match.path"),
+    ("path-empty-segment.toml", "routes[0].match.path"),
+    ("path-backslash.toml", "routes[0].match.path"),
 ];
 
 /// Fixtures that must be refused by the loader, before validation runs, paired
@@ -135,6 +146,42 @@ fn unloadable_fixtures_are_refused_with_a_reason() {
     }
 
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn a_semantic_error_names_the_file_the_path_and_a_line() {
+    let path = fixtures().join("bad-timeout.toml");
+
+    let failure = load_and_validate(&path).expect_err("the fixture must be rejected");
+
+    let errors = match &failure {
+        ConfigFailure::Invalid { errors, .. } => errors,
+        other => panic!("expected a semantic failure, got: {other}"),
+    };
+
+    let error = errors
+        .iter()
+        .find(|error| error.field == "timeouts.client_header")
+        .expect("client_header must be reported");
+
+    assert!(
+        error.line.is_some(),
+        "`client_header` appears once, so its line is known: {error}"
+    );
+
+    let rendered = failure.to_string();
+    assert!(
+        rendered.contains("bad-timeout.toml"),
+        "the diagnostic must name the file: {rendered}"
+    );
+    assert!(
+        rendered.contains("timeouts.client_header"),
+        "the diagnostic must name the path: {rendered}"
+    );
+    assert!(
+        rendered.contains("(line "),
+        "the diagnostic must name the line: {rendered}"
+    );
 }
 
 #[test]

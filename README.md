@@ -54,14 +54,18 @@ In short:
 - Unknown fields are rejected.
 
 Invalid configuration prevents the listener from starting and reports every
-problem at once:
+problem at once. Each line names the field path, and a line number when the key
+appears once in the file:
 
 ```text
-connduit: configuration is invalid:
-  version: unsupported version 3; expected 2
-  listeners[0].address: invalid socket address "localhost"; expected host:port
-  routes[0].methods: invalid HTTP method "GE T"
+connduit: configuration is invalid in `connduit.toml`:
+  version: unsupported version 3; expected 2 (line 1)
+  listeners[0].address: invalid socket address "localhost"; expected host:port (line 5)
+  routes[0].methods: invalid HTTP method "GE T" (line 22)
 ```
+
+The full rule set is in
+[`docs/operations/CONFIG_VALIDATION.md`](docs/operations/CONFIG_VALIDATION.md).
 
 ## Errors
 
