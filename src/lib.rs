@@ -15,6 +15,8 @@
 //! | `error` | M05 |
 
 pub mod config;
+mod idle;
+
 pub mod errors;
 pub mod forwarding;
 pub mod listener;
@@ -332,6 +334,8 @@ where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     let header_timeout = state.config().timeouts.client_header;
+    let read_idle = state.config().timeouts.read_idle;
+    let write_idle = state.config().timeouts.write_idle;
     let router = Router::new().fallback(handle).with_state(state);
 
     let (close, _) = tokio::sync::watch::channel(false);
@@ -364,6 +368,7 @@ where
                         .timer(hyper_util::rt::TokioTimer::new())
                         .header_read_timeout(header_timeout);
 
+                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle);
                     let connection = builder.serve_connection(
                         hyper_util::rt::TokioIo::new(io),
                         hyper_util::service::TowerToHyperService::new(service),
