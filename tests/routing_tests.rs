@@ -7,7 +7,7 @@
 //! case sensitivity, percent-encoded paths, trailing slash, overlapping
 //! prefixes, longest-prefix selection, 404, 405, and the `Allow` list.
 
-use connduit::routing::{Route, RouteMatch, RouteTable};
+use connduit::routing::{NormalizedPath, Route, RouteMatch, RouteTable};
 use http::Method;
 
 /// Which route set a case runs against.
@@ -245,7 +245,8 @@ fn routing_table_matches_the_contract() {
 
     for case in CASES {
         let table = table(case.routes);
-        let actual = table.resolve(case.path, &case.method);
+        let path = NormalizedPath::parse(case.path).expect("the case path is valid");
+        let actual = table.resolve(&path, &case.method);
         let matches = match (&case.expect, &actual) {
             (Expect::Matched(expected), RouteMatch::Matched(route)) => route.id == *expected,
             (Expect::NotFound, RouteMatch::NotFound) => true,

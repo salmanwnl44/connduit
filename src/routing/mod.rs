@@ -1,13 +1,22 @@
 //! Path-prefix matching and the route table.
 //!
-//! The contract is `HTTP_BEHAVIOR.md` §3: a prefix matches itself and its
+//! The contract is `HTTP_CONTRACT.md` §Routing: a prefix matches itself and its
 //! descendants **at a segment boundary**, the longest matching prefix wins, and
 //! matching is case-sensitive on the raw encoded path.
+//!
+//! The path arrives as a [`NormalizedPath`], never as
+//! a bare string: normalizing
+//! once, before routing, is what keeps the route decision and the forwarded
+//! target identical. See `docs/operations/PATH_NORMALIZATION.md`.
 //!
 //! This module is pure: no I/O, no allocation per lookup, and no method
 //! awareness. Method policy is applied by the caller.
 
 use http::Method;
+
+pub mod normalize;
+
+pub use normalize::{NormalizedPath, PathError};
 
 /// Returns `true` when `path` is `prefix` itself or a descendant of it.
 ///
@@ -122,11 +131,14 @@ impl RouteTable {
 
     /// Resolves a request to a routing outcome.
     ///
+    /// Takes the normalized path, so the value used for the route decision is
+    /// the same one forwarding will use.
+    ///
     /// A path match with a disallowed method is [`RouteMatch::MethodNotAllowed`],
     /// never `NotFound`: the path exists, the method does not.
     #[must_use]
-    pub fn resolve(&self, path: &str, method: &Method) -> RouteMatch<'_> {
-        match self.route_for(path) {
+    pub fn resolve(&self, path: &NormalizedPath, method: &Method) -> RouteMatch<'_> {
+        match self.route_for(path.as_str()) {
             None => RouteMatch::NotFound,
             Some(route) if route.allows(method) => RouteMatch::Matched(route),
             Some(route) => RouteMatch::MethodNotAllowed {
@@ -153,7 +165,7 @@ impl RouteTable {
 mod tests {
     use http::Method;
 
-    use super::{Route, RouteMatch, RouteTable, matches_prefix};
+    use super::{NormalizedPath, Route, RouteMatch, RouteTable, matches_prefix};
 
     /// The table from `HTTP_BEHAVIOR.md` §3, verbatim.
     const CONTRACT: &[(&str, &str, bool)] = &[
@@ -163,6 +175,10 @@ mod tests {
         ("/api", "/api/users", true),
         ("/api", "/apix", false),
     ];
+
+    fn path(raw: &str) -> NormalizedPath {
+        NormalizedPath::parse(raw).expect("the test path is valid")
+    }
 
     fn route(id: &str, path: &str) -> Route {
         Route {
@@ -354,7 +370,7 @@ mod tests {
     fn a_matching_path_with_an_allowed_method_is_matched() {
         let table = table_with(vec![Method::GET, Method::POST]);
 
-        match table.resolve("/api/users", &Method::GET) {
+        match table.resolve(&path("/api/users"), &Method::GET) {
             RouteMatch::Matched(route) => assert_eq!(route.id, "api"),
             other => panic!("expected Matched, got {other:?}"),
         }
@@ -365,7 +381,7 @@ mod tests {
         let table = table_with(vec![Method::GET]);
 
         assert!(matches!(
-            table.resolve("/other", &Method::GET),
+            table.resolve(&path("/other"), &Method::GET),
             RouteMatch::NotFound
         ));
     }
@@ -374,7 +390,7 @@ mod tests {
     fn a_matching_path_with_a_denied_method_is_method_not_allowed() {
         let table = table_with(vec![Method::GET, Method::POST]);
 
-        match table.resolve("/api/users", &Method::DELETE) {
+        match table.resolve(&path("/api/users"), &Method::DELETE) {
             RouteMatch::MethodNotAllowed { route, allow } => {
                 assert_eq!(route.id, "api");
                 assert_eq!(allow, [Method::GET, Method::POST]);
@@ -389,7 +405,7 @@ mod tests {
 
         // The path exists, so this must not be reported as a missing route.
         assert!(!matches!(
-            table.resolve("/api/users", &Method::PUT),
+            table.resolve(&path("/api/users"), &Method::PUT),
             RouteMatch::NotFound
         ));
     }
@@ -398,7 +414,7 @@ mod tests {
     fn the_allow_list_holds_exactly_the_configured_methods() {
         let table = table_with(vec![Method::GET]);
 
-        match table.resolve("/api", &Method::POST) {
+        match table.resolve(&path("/api"), &Method::POST) {
             RouteMatch::MethodNotAllowed { allow, .. } => {
                 assert_eq!(allow, [Method::GET], "HEAD and OPTIONS must not be implied");
             }
@@ -411,7 +427,7 @@ mod tests {
         let table = table_with(vec![Method::GET]);
 
         assert!(matches!(
-            table.resolve("/api", &Method::HEAD),
+            table.resolve(&path("/api"), &Method::HEAD),
             RouteMatch::MethodNotAllowed { .. }
         ));
     }
@@ -421,7 +437,7 @@ mod tests {
         let table = table_with(vec![Method::GET, Method::POST]);
 
         assert!(matches!(
-            table.resolve("/api", &Method::OPTIONS),
+            table.resolve(&path("/api"), &Method::OPTIONS),
             RouteMatch::MethodNotAllowed { .. }
         ));
     }
@@ -434,7 +450,7 @@ mod tests {
         // is not `GET`.
         let lowercase = Method::from_bytes(b"get").expect("extension method parses");
         assert!(matches!(
-            table.resolve("/api", &lowercase),
+            table.resolve(&path("/api"), &lowercase),
             RouteMatch::MethodNotAllowed { .. }
         ));
     }
@@ -457,7 +473,7 @@ mod tests {
         ]);
 
         // `/api` would allow GET, but the longer `/api/users` wins and denies it.
-        match table.resolve("/api/users", &Method::GET) {
+        match table.resolve(&path("/api/users"), &Method::GET) {
             RouteMatch::MethodNotAllowed { route, .. } => assert_eq!(route.id, "users"),
             other => panic!("expected MethodNotAllowed for the longer route, got {other:?}"),
         }

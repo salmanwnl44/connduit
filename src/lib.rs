@@ -454,21 +454,20 @@ async fn decide(
         );
     }
 
-    let path = request.uri().path().to_owned();
+    let raw_path = request.uri().path();
 
-    if !path.starts_with('/') {
+    // Normalize exactly once, then use this value for both the route decision
+    // and the upstream target. Encoded separators and invalid percent encoding
+    // are refused here, before routing.
+    let Ok(path) = crate::routing::NormalizedPath::parse(raw_path) else {
         return (
             GatewayError::BadRequest.into_response(),
             "-".to_owned(),
             "bad_request",
         );
-    }
+    };
 
-    let path_and_query = request
-        .uri()
-        .path_and_query()
-        .map(|value| value.as_str().to_owned())
-        .unwrap_or_else(|| "/".to_owned());
+    let query = request.uri().query().map(str::to_owned);
 
     match state.routes().resolve(&path, method) {
         RouteMatch::NotFound => (
@@ -495,7 +494,8 @@ async fn decide(
         RouteMatch::Matched(route) => {
             let route_id = route.id.clone();
             let upstream_id = route.upstream.clone();
-            let (response, outcome) = forward(state, request, &path_and_query, &upstream_id).await;
+            let (response, outcome) =
+                forward(state, request, &path, query.as_deref(), &upstream_id).await;
             (response, route_id, outcome)
         }
     }
@@ -509,7 +509,8 @@ async fn decide(
 async fn forward(
     state: &AppState,
     request: Request<Body>,
-    path_and_query: &str,
+    path: &routing::NormalizedPath,
+    query: Option<&str>,
     upstream_id: &str,
 ) -> (Response, &'static str) {
     // Validation guarantees the reference resolves; treat a miss as internal.
@@ -522,7 +523,7 @@ async fn forward(
         return (GatewayError::Internal.into_response(), "internal_error");
     };
 
-    let target = match forwarding::build_upstream_uri(&upstream.url, path_and_query) {
+    let target = match forwarding::build_upstream_uri(&upstream.url, path, query) {
         Ok(target) => target,
         Err(_) => return (GatewayError::BadRequest.into_response(), "bad_request"),
     };
@@ -664,15 +665,24 @@ path = "/api/users"
         let state = AppState::new(validated(), client());
 
         assert!(matches!(
-            state.routes().resolve("/api/users", &Method::GET),
+            state.routes().resolve(
+                &crate::routing::NormalizedPath::parse("/api/users").expect("valid"),
+                &Method::GET
+            ),
             crate::routing::RouteMatch::Matched(_)
         ));
         assert!(matches!(
-            state.routes().resolve("/api/users", &Method::POST),
+            state.routes().resolve(
+                &crate::routing::NormalizedPath::parse("/api/users").expect("valid"),
+                &Method::POST
+            ),
             crate::routing::RouteMatch::MethodNotAllowed { .. }
         ));
         assert!(matches!(
-            state.routes().resolve("/elsewhere", &Method::GET),
+            state.routes().resolve(
+                &crate::routing::NormalizedPath::parse("/elsewhere").expect("valid"),
+                &Method::GET
+            ),
             crate::routing::RouteMatch::NotFound
         ));
     }

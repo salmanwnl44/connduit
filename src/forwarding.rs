@@ -125,33 +125,45 @@ pub fn build_client() -> Result<Client, reqwest::Error> {
         .build()
 }
 
-/// Combines a configured origin with an incoming origin-form target.
+/// Combines a configured origin with a normalized request path and query.
 ///
 /// # Why this does not use `Url::join`
 ///
-/// `Url::join` resolves the target as a relative reference, which rewrites dot
-/// segments: `/a/../b` becomes `/b`. A proxy must forward exactly the path it was
-/// given, so the scheme and authority are prepended as text and the result is
-/// parsed as an [`Uri`], which preserves the path and query byte for byte.
+/// `Url::join` resolves the target as a relative reference and applies its own
+/// rewriting. The path has already been normalized exactly once, so the scheme
+/// and authority are prepended as text and the result is parsed as an [`Uri`],
+/// which preserves the path and query byte for byte.
 ///
 /// # Errors
 ///
-/// Returns [`ForwardError::NotOriginForm`] when the target does not start with
-/// `/`, and [`ForwardError::InvalidUri`] when the combined value cannot be
-/// parsed.
-pub fn build_upstream_uri(origin: &Url, path_and_query: &str) -> Result<Uri, ForwardError> {
-    // `//host/path` is authority-form and would move the host if concatenated.
-    if !path_and_query.starts_with('/') || path_and_query.starts_with("//") {
-        return Err(ForwardError::NotOriginForm(path_and_query.to_owned()));
+/// Returns [`ForwardError::NotOriginForm`] when the path does not start with
+/// `/` (impossible for a [`NormalizedPath`](crate::routing::NormalizedPath), kept as a guard), and
+/// [`ForwardError::InvalidUri`] when the combined value cannot be parsed.
+pub fn build_upstream_uri(
+    origin: &Url,
+    path: &crate::routing::NormalizedPath,
+    query: Option<&str>,
+) -> Result<Uri, ForwardError> {
+    let path = path.as_str();
+
+    if !path.starts_with('/') {
+        return Err(ForwardError::NotOriginForm(path.to_owned()));
     }
 
     let authority = origin.authority();
-    let mut target =
-        String::with_capacity(origin.scheme().len() + 3 + authority.len() + path_and_query.len());
+    let query_length = query.map_or(0, |query| query.len() + 1);
+    let mut target = String::with_capacity(
+        origin.scheme().len() + 3 + authority.len() + path.len() + query_length,
+    );
     target.push_str(origin.scheme());
     target.push_str("://");
     target.push_str(authority);
-    target.push_str(path_and_query);
+    target.push_str(path);
+
+    if let Some(query) = query {
+        target.push('?');
+        target.push_str(query);
+    }
 
     Ok(target.parse::<Uri>()?)
 }
@@ -283,13 +295,19 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::{
-        ForwardError, build_client, build_upstream_uri, filter_request_headers,
-        filter_response_headers, stream_body,
+        build_client, build_upstream_uri, filter_request_headers, filter_response_headers,
+        stream_body,
     };
     use http::{
         HeaderMap, HeaderValue,
         header::{CONTENT_TYPE, HOST, VIA},
     };
+
+    use crate::routing::NormalizedPath;
+
+    fn path(raw: &str) -> NormalizedPath {
+        NormalizedPath::parse(raw).expect("the test path is valid")
+    }
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut map = HeaderMap::new();
@@ -374,14 +392,15 @@ mod tests {
 
     #[test]
     fn maps_the_root_path() {
-        let uri = build_upstream_uri(&origin(), "/").expect("the root target builds");
+        let uri = build_upstream_uri(&origin(), &path("/"), None).expect("the root target builds");
 
         assert_eq!(uri.to_string(), "http://127.0.0.1:3001/");
     }
 
     #[test]
     fn maps_a_non_root_path() {
-        let uri = build_upstream_uri(&origin(), "/api/users/7").expect("the target builds");
+        let uri =
+            build_upstream_uri(&origin(), &path("/api/users/7"), None).expect("the target builds");
 
         assert_eq!(uri.path(), "/api/users/7");
         assert_eq!(uri.host(), Some("127.0.0.1"));
@@ -390,7 +409,8 @@ mod tests {
 
     #[test]
     fn preserves_the_query_string() {
-        let uri = build_upstream_uri(&origin(), "/api/users?x=1&y=two").expect("the target builds");
+        let uri = build_upstream_uri(&origin(), &path("/api/users"), Some("x=1&y=two"))
+            .expect("the target builds");
 
         assert_eq!(uri.path(), "/api/users");
         assert_eq!(uri.query(), Some("x=1&y=two"));
@@ -398,67 +418,40 @@ mod tests {
 
     #[test]
     fn preserves_encoded_characters_without_decoding() {
-        let uri = build_upstream_uri(&origin(), "/api/us%65rs?q=%2F").expect("the target builds");
+        let uri = build_upstream_uri(&origin(), &path("/api/us%65rs"), Some("q=%2F"))
+            .expect("the target builds");
 
         assert_eq!(uri.path(), "/api/us%65rs");
         assert_eq!(uri.query(), Some("q=%2F"));
     }
 
     #[test]
-    fn preserves_dot_segments_instead_of_resolving_them() {
-        // `Url::join` would collapse this to `/admin`; a proxy must not.
-        let uri = build_upstream_uri(&origin(), "/api/../admin").expect("the target builds");
+    fn resolves_dot_segments_before_building() {
+        // Normalization runs once, before this function: matching and forwarding
+        // therefore agree on the target.
+        let uri =
+            build_upstream_uri(&origin(), &path("/api/../admin"), None).expect("the target builds");
 
-        assert_eq!(uri.path(), "/api/../admin");
+        assert_eq!(uri.path(), "/admin");
     }
 
     #[test]
     fn preserves_empty_segments() {
-        let uri = build_upstream_uri(&origin(), "/api//users").expect("the target builds");
+        let uri =
+            build_upstream_uri(&origin(), &path("/api//users"), None).expect("the target builds");
 
         assert_eq!(uri.path(), "/api//users");
     }
 
     #[test]
-    fn rejects_an_absolute_form_target() {
-        let error = build_upstream_uri(&origin(), "http://evil.example/steal")
-            .expect_err("absolute-form must be rejected");
-
-        assert!(
-            matches!(error, ForwardError::NotOriginForm(_)),
-            "got {error}"
-        );
-    }
-
-    #[test]
-    fn rejects_an_authority_form_target() {
-        let error = build_upstream_uri(&origin(), "//evil.example/steal")
-            .expect_err("authority-form must be rejected");
-
-        assert!(
-            matches!(error, ForwardError::NotOriginForm(_)),
-            "got {error}"
-        );
-    }
-
-    #[test]
-    fn rejects_a_relative_target() {
-        let error = build_upstream_uri(&origin(), "api/users")
-            .expect_err("a relative target must be rejected");
-
-        assert!(
-            matches!(error, ForwardError::NotOriginForm(_)),
-            "got {error}"
-        );
-    }
-
-    #[test]
     fn the_client_cannot_choose_the_host() {
         // Even a path that looks like an authority keeps the configured host.
-        let uri = build_upstream_uri(&origin(), "/@evil.example/steal").expect("the target builds");
+        let uri = build_upstream_uri(&origin(), &path("//evil.example/steal"), None)
+            .expect("the target builds");
 
         assert_eq!(uri.host(), Some("127.0.0.1"));
         assert_eq!(uri.authority().map(|a| a.as_str()), Some("127.0.0.1:3001"));
+        assert_eq!(uri.path(), "//evil.example/steal");
     }
 
     // ---------- header filtering ----------
