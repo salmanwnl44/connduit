@@ -7,7 +7,7 @@
 //! case sensitivity, percent-encoded paths, trailing slash, overlapping
 //! prefixes, longest-prefix selection, 404, 405, and the `Allow` list.
 
-use connduit::routing::{NormalizedPath, Route, RouteMatch, RouteTable};
+use connduit::routing::{MatchType, NormalizedPath, Route, RouteMatch, RouteTable};
 use http::Method;
 
 /// Which route set a case runs against.
@@ -17,6 +17,10 @@ enum Routes {
     Api,
     /// `/` as a catch-all, plus `/api`.
     WithRoot,
+    /// `/api` prefix plus an exact `/api/users`.
+    Mixed,
+    /// A single exact route at `/a`.
+    ExactOnly,
 }
 
 /// The expected outcome for a case.
@@ -45,6 +49,17 @@ fn route(id: &str, path: &str, methods: Vec<Method>) -> Route {
     Route {
         id: id.to_owned(),
         path: path.to_owned(),
+        match_type: MatchType::Prefix,
+        upstream: "upstream".to_owned(),
+        methods,
+    }
+}
+
+fn exact(id: &str, path: &str, methods: Vec<Method>) -> Route {
+    Route {
+        id: id.to_owned(),
+        path: path.to_owned(),
+        match_type: MatchType::Exact,
         upstream: "upstream".to_owned(),
         methods,
     }
@@ -61,6 +76,11 @@ fn table(kind: Routes) -> RouteTable {
             route("root", "/", vec![Method::GET]),
             route("api", "/api", vec![Method::GET]),
         ]),
+        Routes::Mixed => RouteTable::new(vec![
+            route("api", "/api", vec![Method::GET, Method::POST]),
+            exact("users", "/api/users", vec![Method::GET]),
+        ]),
+        Routes::ExactOnly => RouteTable::new(vec![exact("a", "/a", vec![Method::GET])]),
     }
 }
 
@@ -234,6 +254,56 @@ const CASES: &[Case] = &[
         method: Method::DELETE,
         expect: Expect::Denied {
             route: "root",
+            allow: &["GET"],
+        },
+    },
+    // ----- exact matching distinguishes a trailing slash -----
+    Case {
+        routes: Routes::ExactOnly,
+        path: "/a",
+        method: Method::GET,
+        expect: Expect::Matched("a"),
+    },
+    Case {
+        routes: Routes::ExactOnly,
+        path: "/a/",
+        method: Method::GET,
+        expect: Expect::NotFound,
+    },
+    Case {
+        routes: Routes::ExactOnly,
+        path: "/a/b",
+        method: Method::GET,
+        expect: Expect::NotFound,
+    },
+    // ----- exact beats prefix -----
+    Case {
+        routes: Routes::Mixed,
+        path: "/api/users",
+        method: Method::GET,
+        expect: Expect::Matched("users"),
+    },
+    Case {
+        routes: Routes::Mixed,
+        path: "/api/users/",
+        method: Method::GET,
+        // The exact route does not match a trailing slash; `/api` does.
+        expect: Expect::Matched("api"),
+    },
+    Case {
+        routes: Routes::Mixed,
+        path: "/api/users/7",
+        method: Method::GET,
+        expect: Expect::Matched("api"),
+    },
+    Case {
+        routes: Routes::Mixed,
+        path: "/api/users",
+        method: Method::POST,
+        // The exact route is the path decision, so POST is 405 even though the
+        // `/api` prefix would allow it.
+        expect: Expect::Denied {
+            route: "users",
             allow: &["GET"],
         },
     },

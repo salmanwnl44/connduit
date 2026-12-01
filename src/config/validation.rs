@@ -40,8 +40,10 @@ pub struct ValidatedUpstream {
 pub struct ValidatedRoute {
     /// Stable identifier.
     pub id: String,
-    /// Absolute route prefix, matched case-sensitively.
+    /// Absolute route path, matched case-sensitively.
     pub path: String,
+    /// Whether the path is matched exactly or as a prefix.
+    pub path_type: PathType,
     /// Parsed methods.
     pub methods: Vec<Method>,
     /// Identifier of the upstream that serves this route.
@@ -424,6 +426,7 @@ fn validate_routes(
         parsed.push(ValidatedRoute {
             id: route.id.clone(),
             path: route.matching.path.clone(),
+            path_type: route.matching.path_type,
             methods,
             upstream: route.upstream.clone(),
         });
@@ -653,6 +656,10 @@ path = "/api/catalog"
             "http://127.0.0.1:3001/"
         );
         assert_eq!(validated.routes[0].methods, [Method::GET, Method::POST]);
+        assert_eq!(
+            validated.routes[0].path_type,
+            crate::config::PathType::Prefix
+        );
         assert_eq!(validated.routes[1].path, "/api/catalog");
     }
 

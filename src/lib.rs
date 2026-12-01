@@ -61,6 +61,10 @@ impl AppState {
             .map(|route| routing::Route {
                 id: route.id.clone(),
                 path: route.path.clone(),
+                match_type: match route.path_type {
+                    config::PathType::Exact => routing::MatchType::Exact,
+                    config::PathType::Prefix => routing::MatchType::Prefix,
+                },
                 upstream: route.upstream.clone(),
                 methods: route.methods.clone(),
             })
@@ -569,7 +573,7 @@ mod tests {
     use http::Method;
 
     use super::{AppState, StartupError, run};
-    use crate::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+    use crate::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 
     const VALID: &str = r#"
 version = 2
@@ -637,6 +641,7 @@ path = "/api/users"
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),
                 path: "/api/users".to_owned(),
+                path_type: PathType::Prefix,
                 methods: vec![Method::GET],
                 upstream: "users".to_owned(),
             }],
@@ -681,6 +686,29 @@ path = "/api/users"
         assert!(matches!(
             state.routes().resolve(
                 &crate::routing::NormalizedPath::parse("/elsewhere").expect("valid"),
+                &Method::GET
+            ),
+            crate::routing::RouteMatch::NotFound
+        ));
+    }
+
+    #[test]
+    fn the_state_maps_an_exact_route_to_exact_matching() {
+        let mut config = validated();
+        config.routes[0].path_type = PathType::Exact;
+        let state = AppState::new(config, client());
+
+        assert!(matches!(
+            state.routes().resolve(
+                &crate::routing::NormalizedPath::parse("/api/users").expect("valid"),
+                &Method::GET
+            ),
+            crate::routing::RouteMatch::Matched(_)
+        ));
+        // Exact matching has no descendants and distinguishes `/a` from `/a/`.
+        assert!(matches!(
+            state.routes().resolve(
+                &crate::routing::NormalizedPath::parse("/api/users/7").expect("valid"),
                 &Method::GET
             ),
             crate::routing::RouteMatch::NotFound

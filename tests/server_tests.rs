@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 mod support;
 
-use connduit::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 use connduit::{AppState, StartupError, run, serve, serve_with_shutdown};
 use http::Method;
 use reqwest::StatusCode;
@@ -86,6 +86,7 @@ fn validated_with(upstream: &str) -> ValidatedConfig {
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
             path: "/api/users".to_owned(),
+            path_type: PathType::Prefix,
             methods: vec![Method::GET],
             upstream: "users".to_owned(),
         }],

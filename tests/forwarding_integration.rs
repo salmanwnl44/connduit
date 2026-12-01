@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use connduit::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 use connduit::{AppState, serve};
 use http::Method;
 use reqwest::StatusCode;
@@ -120,12 +120,14 @@ fn config_with(users: &SocketAddr, catalog: &SocketAddr) -> ValidatedConfig {
             ValidatedRoute {
                 id: "users-api".to_owned(),
                 path: "/api/users".to_owned(),
+                path_type: PathType::Prefix,
                 methods: vec![Method::GET, Method::POST],
                 upstream: "users".to_owned(),
             },
             ValidatedRoute {
                 id: "catalog-api".to_owned(),
                 path: "/api/catalog".to_owned(),
+                path_type: PathType::Prefix,
                 methods: vec![Method::GET],
                 upstream: "catalog".to_owned(),
             },
