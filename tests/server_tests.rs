@@ -592,7 +592,7 @@ async fn the_first_chunk_reaches_the_client_before_the_body_finishes() {
     let _ = backend_thread.join();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_upstream_body_failure_truncates_instead_of_rewriting() {
     use std::io::{Read, Write};
 
@@ -616,20 +616,52 @@ async fn an_upstream_body_failure_truncates_instead_of_rewriting() {
     let state = AppState::new(validated_with(&format!("http://{backend}")), client());
     let server = tokio::spawn(serve(listener, state));
 
-    let response = reqwest::get(format!("http://{address}/api/users"))
-        .await
-        .expect("headers arrive before the failure");
+    // Raw HTTP so the exact bytes on the wire are visible: a library client
+    // could hide the difference between a truncated stream and a clean end.
+    let raw = tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("read timeout");
+        socket
+            .write_all(b"GET /api/users HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+            .expect("write the request");
+        socket.flush().expect("flush");
 
-    // Headers were already relayed, so the status stays 200.
-    assert_eq!(response.status(), StatusCode::OK);
+        let mut response = String::new();
+        let _ = socket.read_to_string(&mut response);
+        response
+    })
+    .await
+    .expect("the blocking client completes");
 
-    // Reading fails or truncates; either way it must not become a JSON error.
-    if let Ok(text) = response.text().await {
-        assert!(
-            !text.contains("upstream_error"),
-            "a started response must not be replaced by an error body, got {text:?}"
-        );
-    }
+    let (head, body) = raw.split_once("\r\n\r\n").expect("the response has a head");
+    let head = head.to_ascii_lowercase();
+
+    assert!(raw.starts_with("HTTP/1.1 200"), "got: {raw}");
+    assert!(
+        !head.contains("content-length:"),
+        "a streamed response must not claim a length, got: {head}"
+    );
+    assert!(
+        head.contains("transfer-encoding: chunked"),
+        "the body is framed chunked, got: {head}"
+    );
+
+    // Truncation, not completion: the first chunk arrived, the terminating
+    // chunk did not, and no JSON error was appended after the headers.
+    assert!(
+        body.contains("first"),
+        "the first chunk must arrive: {body:?}"
+    );
+    assert!(
+        !body.contains("0\r\n\r\n"),
+        "the stream must end without a terminating chunk: {body:?}"
+    );
+    assert!(
+        !body.contains('{'),
+        "a started response must never become a JSON body: {body:?}"
+    );
 
     server.abort();
     let _ = backend_thread.join();
