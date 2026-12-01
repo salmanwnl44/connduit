@@ -87,6 +87,11 @@ An inbound ID is honoured only when the peer is listed in the listener's
 `trusted_proxies` and the value is a short identifier; otherwise the gateway
 generates one. The list is empty by default, so inbound IDs are always replaced.
 
+`Host` is rewritten to the configured upstream authority unless the upstream
+sets `preserve_host = true`. `X-Forwarded-For`, `X-Forwarded-Proto`, and
+`X-Forwarded-Host` are generated for every request; inbound `Forwarded` and
+`X-Forwarded-*` values are replaced unless the peer is a trusted proxy.
+
 Paths are normalized once, before routing, and the same value is forwarded: dot
 segments are resolved, repeated slashes are preserved, and `%2F`, `%5C`, NUL, or
 invalid percent encoding is refused with `400`. See

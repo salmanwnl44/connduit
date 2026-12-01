@@ -420,7 +420,7 @@ async fn handle(
     let method = request.method().clone();
     let request_id = request_id_for(&state, peer.ip(), request.headers());
 
-    let (mut response, route_id, outcome) = decide(&state, request, &method).await;
+    let (mut response, route_id, outcome) = decide(&state, request, &method, peer.ip()).await;
 
     // Every response carries the ID, so a client can quote it in a report.
     if let Ok(value) = HeaderValue::from_str(&request_id) {
@@ -497,6 +497,7 @@ async fn decide(
     state: &AppState,
     request: Request<Body>,
     method: &Method,
+    peer: IpAddr,
 ) -> (Response, String, &'static str) {
     // An absolute-form target carries a scheme; only origin-form is accepted.
     // Hyper parses it before this point, so the check lives here.
@@ -578,8 +579,15 @@ async fn decide(
                 path.clone()
             };
 
-            let (response, outcome) =
-                forward(state, request, &forwarded, query.as_deref(), &upstream_id).await;
+            let (response, outcome) = forward(
+                state,
+                request,
+                &forwarded,
+                query.as_deref(),
+                &upstream_id,
+                peer,
+            )
+            .await;
             (response, route_id, outcome)
         }
     }
@@ -596,6 +604,7 @@ async fn forward(
     path: &routing::NormalizedPath,
     query: Option<&str>,
     upstream_id: &str,
+    peer: IpAddr,
 ) -> (Response, &'static str) {
     // Validation guarantees the reference resolves; treat a miss as internal.
     let Some(upstream) = state
@@ -613,7 +622,13 @@ async fn forward(
     };
 
     let (parts, body) = request.into_parts();
-    let filtered = forwarding::filter_request_headers(&parts.headers);
+    let context = forwarding::ForwardContext {
+        target: &upstream.url,
+        peer,
+        trusted: state.config().trusts(peer),
+        preserve_host: upstream.preserve_host,
+    };
+    let filtered = forwarding::filter_request_headers(&parts.headers, &context);
 
     let mut builder = Request::builder().method(parts.method).uri(target);
     if let Some(slot) = builder.headers_mut() {
@@ -718,6 +733,7 @@ path = "/api/users"
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
                 url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                preserve_host: false,
             }],
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),

@@ -83,6 +83,7 @@ fn validated_with(upstream: &str) -> ValidatedConfig {
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse(upstream).expect("the test URL parses"),
+            preserve_host: false,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

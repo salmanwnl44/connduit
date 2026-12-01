@@ -40,6 +40,9 @@ address = "127.0.0.1:9901"
 
 [[upstreams]]
 id = "users"
+# Keep the inbound Host instead of rewriting it to the target authority.
+# Defaults to false: the configured target wins.
+# preserve_host = true
 # Exactly one target in v0.1.0. Origin only: scheme and authority, no path,
 # query, credentials, or fragment.
 [[upstreams.targets]]
