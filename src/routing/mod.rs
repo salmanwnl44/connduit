@@ -51,13 +51,25 @@ pub fn matches_prefix(prefix: &str, path: &str) -> bool {
     path.len() == prefix.len() || path.as_bytes().get(prefix.len()) == Some(&b'/')
 }
 
+/// How a route compares the request path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchType {
+    /// The path must equal the route path exactly, so `/a` and `/a/` differ.
+    Exact,
+    /// The path must equal the route path or descend from it at a segment
+    /// boundary. A trailing slash does not change a prefix match.
+    Prefix,
+}
+
 /// One configured route, without any request-specific state.
 #[derive(Debug, Clone)]
 pub struct Route {
     /// Stable identifier from the configuration.
     pub id: String,
-    /// Absolute prefix, matched at a segment boundary.
+    /// Absolute path, matched at a segment boundary or exactly.
     pub path: String,
+    /// Whether matching is exact or prefix.
+    pub match_type: MatchType,
     /// Identifier of the upstream that serves this route.
     pub upstream: String,
     /// Methods this route accepts. Never empty for a validated route.
@@ -119,14 +131,28 @@ impl RouteTable {
         Self { routes }
     }
 
-    /// Returns the route with the longest prefix matching `path`.
+    /// Returns the route that matches `path`.
     ///
+    /// Precedence is exact first, then longest prefix. An exact route beats
+    /// every prefix route, even a longer one; among prefixes the longest wins.
     /// Returns `None` when no route matches, which the caller maps to `404`.
     #[must_use]
     pub fn route_for(&self, path: &str) -> Option<&Route> {
-        self.routes
+        // Exact first: `/a` and `/a/` are different paths, and an exact route
+        // is a stronger statement than any prefix.
+        if let Some(route) = self
+            .routes
             .iter()
-            .find(|route| matches_prefix(&route.path, path))
+            .find(|route| route.match_type == MatchType::Exact && route.path == path)
+        {
+            return Some(route);
+        }
+
+        // The table is sorted by descending length, so the first prefix match is
+        // the longest one. A trailing slash in the request is still a boundary.
+        self.routes.iter().find(|route| {
+            route.match_type == MatchType::Prefix && matches_prefix(&route.path, path)
+        })
     }
 
     /// Resolves a request to a routing outcome.
@@ -165,7 +191,7 @@ impl RouteTable {
 mod tests {
     use http::Method;
 
-    use super::{NormalizedPath, Route, RouteMatch, RouteTable, matches_prefix};
+    use super::{MatchType, NormalizedPath, Route, RouteMatch, RouteTable, matches_prefix};
 
     /// The table from `HTTP_BEHAVIOR.md` §3, verbatim.
     const CONTRACT: &[(&str, &str, bool)] = &[
@@ -184,8 +210,19 @@ mod tests {
         Route {
             id: id.to_owned(),
             path: path.to_owned(),
+            match_type: MatchType::Prefix,
             upstream: "upstream".to_owned(),
             methods: vec![Method::GET],
+        }
+    }
+
+    fn exact(id: &str, path: &str, methods: Vec<Method>) -> Route {
+        Route {
+            id: id.to_owned(),
+            path: path.to_owned(),
+            match_type: MatchType::Exact,
+            upstream: "upstream".to_owned(),
+            methods,
         }
     }
 
@@ -355,12 +392,82 @@ mod tests {
         assert!(!table.is_empty());
     }
 
+    // ---------- exact matching ----------
+
+    #[test]
+    fn an_exact_route_matches_only_its_own_path() {
+        let table = RouteTable::new(vec![exact("a", "/a", vec![Method::GET])]);
+
+        assert_eq!(
+            table.route_for("/a").map(|route| route.id.as_str()),
+            Some("a")
+        );
+        // A trailing slash is a different path for exact matching.
+        assert!(table.route_for("/a/").is_none());
+        assert!(table.route_for("/a/b").is_none());
+    }
+
+    #[test]
+    fn an_exact_route_beats_a_longer_prefix() {
+        let table = RouteTable::new(vec![
+            route("prefix", "/a/b/c"),
+            exact("exact", "/a", vec![Method::GET]),
+        ]);
+
+        assert_eq!(
+            table.route_for("/a").map(|route| route.id.as_str()),
+            Some("exact")
+        );
+        assert_eq!(
+            table.route_for("/a/b/c").map(|route| route.id.as_str()),
+            Some("prefix")
+        );
+    }
+
+    #[test]
+    fn a_prefix_ignores_a_request_trailing_slash() {
+        let table = RouteTable::new(vec![route("a", "/a")]);
+
+        assert_eq!(
+            table.route_for("/a").map(|route| route.id.as_str()),
+            Some("a")
+        );
+        assert_eq!(
+            table.route_for("/a/").map(|route| route.id.as_str()),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn an_exact_route_denies_a_method_without_falling_through() {
+        // The prefix allows POST; the exact route does not. The exact match is
+        // the path decision, so POST is 405 rather than falling through.
+        let table = RouteTable::new(vec![
+            route("prefix", "/a"),
+            exact("exact", "/a", vec![Method::GET]),
+        ]);
+
+        match table.resolve(&path("/a"), &Method::POST) {
+            RouteMatch::MethodNotAllowed { route, allow } => {
+                assert_eq!(route.id, "exact");
+                assert_eq!(allow, [Method::GET]);
+            }
+            other => panic!("expected 405 from the exact route, got {other:?}"),
+        }
+
+        match table.resolve(&path("/a"), &Method::GET) {
+            RouteMatch::Matched(route) => assert_eq!(route.id, "exact"),
+            other => panic!("expected the exact route, got {other:?}"),
+        }
+    }
+
     // ---------- method decision ----------
 
     fn table_with(methods: Vec<Method>) -> RouteTable {
         RouteTable::new(vec![Route {
             id: "api".to_owned(),
             path: "/api".to_owned(),
+            match_type: MatchType::Prefix,
             upstream: "upstream".to_owned(),
             methods,
         }])
@@ -461,12 +568,14 @@ mod tests {
             Route {
                 id: "api".to_owned(),
                 path: "/api".to_owned(),
+                match_type: MatchType::Prefix,
                 upstream: "upstream".to_owned(),
                 methods: vec![Method::GET],
             },
             Route {
                 id: "users".to_owned(),
                 path: "/api/users".to_owned(),
+                match_type: MatchType::Prefix,
                 upstream: "upstream".to_owned(),
                 methods: vec![Method::POST],
             },

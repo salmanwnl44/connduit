@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use connduit::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 use connduit::{AppState, serve};
 use http::Method;
 use support::MockUpstream;
@@ -25,6 +25,7 @@ fn config(upstream: &str, route_path: &str) -> ValidatedConfig {
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
             path: route_path.to_owned(),
+            path_type: PathType::Prefix,
             methods: vec![Method::GET],
             upstream: "users".to_owned(),
         }],

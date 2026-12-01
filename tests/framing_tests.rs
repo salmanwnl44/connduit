@@ -11,7 +11,7 @@ use std::time::Duration;
 
 mod support;
 
-use connduit::config::{ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 use connduit::{AppState, serve};
 use http::Method;
 use support::MockUpstream;
@@ -27,6 +27,7 @@ fn config() -> ValidatedConfig {
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
             path: "/api/users".to_owned(),
+            path_type: PathType::Prefix,
             methods: vec![Method::GET],
             upstream: "users".to_owned(),
         }],
@@ -133,6 +134,7 @@ async fn content_length_with_transfer_encoding_never_reaches_the_upstream_ambigu
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
             path: "/api/users".to_owned(),
+            path_type: PathType::Prefix,
             methods: vec![Method::GET],
             upstream: "users".to_owned(),
         }],
