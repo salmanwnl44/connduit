@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use connduit::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::config::{PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 use connduit::{AppState, serve};
 use http::Method;
 use support::MockUpstream;
@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 fn config(upstream: &str) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
+        timeouts: Timeouts::default(),
         trusted_proxies: Vec::new(),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),

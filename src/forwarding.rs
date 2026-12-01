@@ -19,6 +19,9 @@ use std::time::Duration;
 /// The production deadline: from dispatch until upstream response headers.
 pub const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The connect deadline used when no configuration is supplied.
+pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A failure while executing a request against an upstream.
 #[derive(Debug, thiserror::Error)]
 pub enum UpstreamError {
@@ -128,8 +131,20 @@ pub enum ForwardError {
 /// Returns the builder error when the client cannot be constructed, for example
 /// when the platform TLS backend fails to initialise.
 pub fn build_client() -> Result<Client, reqwest::Error> {
+    build_client_with_connect_timeout(DEFAULT_CONNECT_TIMEOUT)
+}
+
+/// Builds the client with an explicit connect deadline from configuration.
+///
+/// # Errors
+///
+/// Returns the builder error when the client cannot be constructed.
+pub fn build_client_with_connect_timeout(
+    connect_timeout: Duration,
+) -> Result<Client, reqwest::Error> {
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(connect_timeout)
         .build()
 }
 

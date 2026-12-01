@@ -9,6 +9,7 @@
 
 use std::fmt;
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use http::Method;
 use url::Url;
@@ -24,6 +25,8 @@ pub struct ValidatedConfig {
     ///
     /// Empty means none: inbound identifiers are always replaced.
     pub trusted_proxies: Vec<units::Cidr>,
+    /// Parsed deadlines from `[timeouts]`.
+    pub timeouts: Timeouts,
     /// Upstreams with parsed origin URLs, in file order.
     pub upstreams: Vec<ValidatedUpstream>,
     /// Routes with parsed methods, in file order.
@@ -37,6 +40,33 @@ impl ValidatedConfig {
         self.trusted_proxies
             .iter()
             .any(|proxy| proxy.contains(peer))
+    }
+}
+
+/// Parsed deadlines from the `[timeouts]` table.
+#[derive(Debug, Clone, Copy)]
+pub struct Timeouts {
+    /// Time allowed to receive a complete request head.
+    pub client_header: Duration,
+    /// Time allowed to establish the upstream connection.
+    pub upstream_connect: Duration,
+    /// Time allowed until upstream response headers arrive.
+    pub upstream_ttfb: Duration,
+    /// Maximum idle time waiting for bytes from either side.
+    pub read_idle: Duration,
+    /// Maximum idle time writing bytes to either side.
+    pub write_idle: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            client_header: Duration::from_secs(10),
+            upstream_connect: Duration::from_secs(5),
+            upstream_ttfb: Duration::from_secs(60),
+            read_idle: Duration::from_secs(60),
+            write_idle: Duration::from_secs(30),
+        }
     }
 }
 
@@ -154,7 +184,7 @@ fn validate_with_budget(
     }
 
     validate_limits(&config, fd_budget, &mut errors);
-    validate_timeouts(&config, &mut errors);
+    let timeouts = validate_timeouts(&config, &mut errors);
 
     let (upstream_ids, upstreams) = validate_upstreams(&config, &mut errors);
     let routes = validate_routes(&config, &upstream_ids, &mut errors);
@@ -172,9 +202,14 @@ fn validate_with_budget(
         )]);
     };
 
+    let Some(timeouts) = timeouts else {
+        return Err(vec![ValidationError::new("timeouts", "invalid duration")]);
+    };
+
     Ok(ValidatedConfig {
         address,
         trusted_proxies,
+        timeouts,
         upstreams,
         routes,
     })
@@ -319,18 +354,41 @@ fn validate_limits(config: &AppConfig, fd_budget: u64, errors: &mut Vec<Validati
     }
 }
 
-fn validate_timeouts(config: &AppConfig, errors: &mut Vec<ValidationError>) {
+fn validate_timeouts(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<Timeouts> {
     let timeouts = &config.timeouts;
 
-    for (field, value) in [
-        ("client_header", &timeouts.client_header),
-        ("upstream_connect", &timeouts.upstream_connect),
-        ("upstream_ttfb", &timeouts.upstream_ttfb),
-        ("read_idle", &timeouts.read_idle),
-        ("write_idle", &timeouts.write_idle),
-    ] {
-        if let Err(message) = units::parse_duration(value) {
-            errors.push(ValidationError::new(format!("timeouts.{field}"), message));
+    Some(Timeouts {
+        client_header: parse_duration_field(
+            "timeouts.client_header",
+            &timeouts.client_header,
+            errors,
+        )?,
+        upstream_connect: parse_duration_field(
+            "timeouts.upstream_connect",
+            &timeouts.upstream_connect,
+            errors,
+        )?,
+        upstream_ttfb: parse_duration_field(
+            "timeouts.upstream_ttfb",
+            &timeouts.upstream_ttfb,
+            errors,
+        )?,
+        read_idle: parse_duration_field("timeouts.read_idle", &timeouts.read_idle, errors)?,
+        write_idle: parse_duration_field("timeouts.write_idle", &timeouts.write_idle, errors)?,
+    })
+}
+
+/// Parses one duration, reporting the field and returning `None` on failure.
+fn parse_duration_field(
+    field: &str,
+    value: &str,
+    errors: &mut Vec<ValidationError>,
+) -> Option<Duration> {
+    match units::parse_duration(value) {
+        Ok(duration) => Some(duration),
+        Err(message) => {
+            errors.push(ValidationError::new(field, message));
+            None
         }
     }
 }

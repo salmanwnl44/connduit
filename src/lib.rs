@@ -33,7 +33,9 @@ use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderName, HeaderValue, Request, header::ALLOW};
 use axum::response::{IntoResponse, Response};
 use http::Method;
+use hyper::body::Incoming;
 use tokio::net::TcpListener;
+use tower::Service;
 
 use errors::GatewayError;
 use routing::RouteMatch;
@@ -57,6 +59,7 @@ impl AppState {
     /// the configuration.
     #[must_use]
     pub fn new(config: config::ValidatedConfig, client: reqwest::Client) -> Self {
+        let header_timeout = config.timeouts.upstream_ttfb;
         let routes = config
             .routes
             .iter()
@@ -76,7 +79,7 @@ impl AppState {
         Self {
             config: Arc::new(config),
             routes: routing::RouteTable::new(routes),
-            upstream: forwarding::Upstream::new(client),
+            upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
         }
     }
 
@@ -207,7 +210,8 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     let validated = config::load_and_validate(config_path)?;
 
     // One client for the process lifetime, shared through the application state.
-    let client = forwarding::build_client()?;
+    let client =
+        forwarding::build_client_with_connect_timeout(validated.timeouts.upstream_connect)?;
     let state = AppState::new(validated, client);
 
     let address = state.config().address;
@@ -256,23 +260,7 @@ pub async fn serve_limited_with_drain_timeout<F>(
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    let (started, draining) = tokio::sync::oneshot::channel();
-    let mut notify = Some(started);
-
-    let app = Router::new().fallback(handle).with_state(state);
-    let server = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<listener::PeerAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        shutdown.await;
-        if let Some(notify) = notify.take() {
-            let _ = notify.send(());
-        }
-    })
-    .into_future();
-
-    supervise(server, draining, drain).await
+    serve_connections(listener, state, shutdown, drain).await
 }
 /// Serves requests on an already-bound listener until the future is dropped.
 ///
@@ -323,53 +311,93 @@ pub async fn serve_with_drain_timeout<F>(
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
-    let (started, draining) = tokio::sync::oneshot::channel();
-    let mut notify = Some(started);
-
-    let app = Router::new().fallback(handle).with_state(state);
-    let server = axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<listener::PeerAddr>(),
-    )
-    .with_graceful_shutdown(async move {
-        shutdown.await;
-        // Tell the supervisor that draining has begun; the clock starts here.
-        if let Some(notify) = notify.take() {
-            let _ = notify.send(());
-        }
-    })
-    .into_future();
-
-    supervise(server, draining, drain).await
+    serve_connections(listener, state, shutdown, drain).await
 }
 
-/// Waits for the server to finish, bounding only the post-shutdown drain.
-async fn supervise<S, N>(
-    server: S,
-    draining: N,
+/// Owns the accept loop and each HTTP/1 connection.
+///
+/// The loop exists instead of `axum::serve` so `header_read_timeout` can be set
+/// from configuration; `axum::serve` does not expose Hyper's builder. ADR-0010
+/// records the decision and its consequences.
+async fn serve_connections<L, F>(
+    mut listener: L,
+    state: AppState,
+    shutdown: F,
     drain: std::time::Duration,
 ) -> Result<(), StartupError>
 where
-    S: std::future::Future<Output = std::io::Result<()>>,
-    N: std::future::Future<Output = Result<(), tokio::sync::oneshot::error::RecvError>>,
+    L: axum::serve::Listener + Send + 'static,
+    L::Io: Send + 'static,
+    L::Addr: Into<SocketAddr> + Send + 'static,
+    F: std::future::Future<Output = ()> + Send + 'static,
 {
-    tokio::pin!(server);
+    let header_timeout = state.config().timeouts.client_header;
+    let router = Router::new().fallback(handle).with_state(state);
 
-    tokio::select! {
-        result = &mut server => {
-            result?;
-            Ok(())
-        }
-        _ = draining => {
-            match tokio::time::timeout(drain, &mut server).await {
-                Ok(result) => {
-                    result?;
-                    Ok(())
-                }
-                Err(_) => Err(StartupError::DrainTimeout(drain)),
+    let (close, _) = tokio::sync::watch::channel(false);
+    let mut connections = tokio::task::JoinSet::new();
+    let mut shutdown = std::pin::pin!(shutdown);
+
+    loop {
+        tokio::select! {
+            _ = &mut shutdown => break,
+            accepted = listener.accept() => {
+                let (io, remote) = accepted;
+                let remote: SocketAddr = remote.into();
+                let router = router.clone();
+                let mut close = close.subscribe();
+
+                connections.spawn(async move {
+                    let service = tower::service_fn(move |mut request: Request<Incoming>| {
+                        let mut router = router.clone();
+                        // Trusted-proxy decisions need the peer, and Hyper does
+                        // not insert ConnectInfo for a hand-built loop.
+                        request
+                            .extensions_mut()
+                            .insert(ConnectInfo(listener::PeerAddr(remote)));
+
+                        async move { router.call(request.map(Body::new)).await }
+                    });
+
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    builder
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(header_timeout);
+
+                    let connection = builder.serve_connection(
+                        hyper_util::rt::TokioIo::new(io),
+                        hyper_util::service::TowerToHyperService::new(service),
+                    );
+                    let mut connection = std::pin::pin!(connection);
+
+                    tokio::select! {
+                        _ = connection.as_mut() => {}
+                        _ = close.changed() => {
+                            connection.as_mut().graceful_shutdown();
+                            let _ = connection.await;
+                        }
+                    }
+                });
             }
         }
     }
+
+    drop(listener);
+
+    // Tell every live connection to finish its in-flight request, then bound
+    // how long the whole set may take.
+    let _ = close.send(true);
+    let drained = tokio::time::timeout(drain, async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
+
+    if drained.is_err() {
+        connections.abort_all();
+        return Err(StartupError::DrainTimeout(drain));
+    }
+
+    Ok(())
 }
 
 /// Resolves when the process receives Ctrl+C.
@@ -681,7 +709,7 @@ mod tests {
     use http::Method;
 
     use super::{AppState, StartupError, generate_request_id, is_identifier, run};
-    use crate::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+    use crate::config::{PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 
     const VALID: &str = r#"
 version = 2
@@ -742,6 +770,7 @@ path = "/api/users"
     fn validated() -> ValidatedConfig {
         ValidatedConfig {
             address: "127.0.0.1:8080".parse().expect("the test address parses"),
+            timeouts: Timeouts::default(),
             trusted_proxies: Vec::new(),
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
