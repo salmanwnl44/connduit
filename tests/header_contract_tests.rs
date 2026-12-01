@@ -8,7 +8,7 @@ mod support;
 use std::net::SocketAddr;
 
 use connduit::config::{
-    PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream, units::parse_cidr,
+    PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream, units::parse_cidr,
 };
 use connduit::{AppState, serve};
 use http::Method;
@@ -18,6 +18,7 @@ use tokio::net::TcpListener;
 fn config(upstream: &str, trusted: &[&str], preserve_host: bool) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
+        timeouts: Timeouts::default(),
         trusted_proxies: trusted
             .iter()
             .map(|cidr| parse_cidr(cidr).expect("the test CIDR parses"))

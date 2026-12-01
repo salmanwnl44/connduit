@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 mod support;
 
-use connduit::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::config::{PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 use connduit::{AppState, StartupError, run, serve, serve_with_shutdown};
 use http::Method;
 use reqwest::StatusCode;
@@ -79,6 +79,7 @@ fn validated() -> ValidatedConfig {
 fn validated_with(upstream: &str) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
+        timeouts: Timeouts::default(),
         trusted_proxies: Vec::new(),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
@@ -166,6 +167,51 @@ async fn a_hostname_is_resolved_when_connecting() {
         upstream.requests().len(),
         1,
         "the configured hostname must reach the upstream"
+    );
+
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_incomplete_request_head_is_closed_at_the_deadline() {
+    use std::io::{Read, Write};
+
+    let mut config = validated();
+    config.timeouts.client_header = std::time::Duration::from_millis(150);
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = listener.local_addr().expect("read the local address");
+    let server = tokio::spawn(serve(listener, AppState::new(config, client())));
+
+    let (completed, elapsed) = tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .expect("read timeout");
+
+        // A head with no terminating empty line, and then silence.
+        socket
+            .write_all(b"GET /api/users HTTP/1.1\r\nHost: test\r\n")
+            .expect("write the partial head");
+        socket.flush().expect("flush");
+
+        let started = std::time::Instant::now();
+        let mut response = String::new();
+        let outcome = socket.read_to_string(&mut response);
+        (outcome.is_ok(), started.elapsed())
+    })
+    .await
+    .expect("the blocking client completes");
+
+    assert!(
+        completed,
+        "an unfinished head must not stay open past the deadline"
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_millis(140),
+        "the deadline must actually elapse, measured {elapsed:?}"
     );
 
     server.abort();

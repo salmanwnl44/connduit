@@ -181,6 +181,8 @@ dependencies = [
  "axum",
  "clap",
  "http",
+ "hyper",
+ "hyper-util",
  "proptest",
  "reqwest",
  "serde",
