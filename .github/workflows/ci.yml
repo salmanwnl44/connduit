@@ -64,6 +64,11 @@ jobs:
   fuzz:
     name: Fuzz
     runs-on: ubuntu-latest
+    env:
+      # `rust-toolchain.toml` pins stable and takes precedence over the action's
+      # default toolchain. The environment variable has higher priority still,
+      # so cargo-fuzz's inner `cargo build` also runs on nightly.
+      RUSTUP_TOOLCHAIN: nightly
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
@@ -76,17 +81,17 @@ jobs:
         with:
           tool: cargo-fuzz
       - name: Format
-        run: cargo fmt --check
+        run: cargo +stable fmt --check
         working-directory: fuzz
       # `cargo fuzz run` exits non-zero on a crash or an ASan finding, so the
       # job is the failure signal. Nothing here tolerates a crash.
       - name: Build targets
-        run: cargo fuzz build
+        run: cargo fuzz build --target x86_64-unknown-linux-gnu
         working-directory: fuzz
       - name: Bounded corpus runs
         run: |
           for target in config path router headers; do
-            cargo fuzz run "$target" -- -runs=2000 -max_total_time=60
+            cargo fuzz run --target x86_64-unknown-linux-gnu "$target" -- -runs=2000 -max_total_time=60
           done
         working-directory: fuzz
 
