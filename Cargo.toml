@@ -13,6 +13,12 @@ keywords = ["api-gateway", "reverse-proxy", "http", "proxy", "rust"]
 categories = ["network-programming", "web-programming::http-server"]
 publish = false
 
+[features]
+# Extra property suites for the configuration, path, and routing layers.
+# CI runs `--all-features`, so they always execute there; enabling the feature
+# locally keeps the default `cargo test` quick.
+property = []
+
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
 tokio = { version = "1", default-features = false, features = [

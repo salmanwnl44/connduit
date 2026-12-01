@@ -20,7 +20,6 @@ pub use validation::{
     ValidatedConfig, ValidatedRoute, ValidatedUpstream, ValidationError, format_validation_errors,
     validate_config,
 };
-
 /// The only supported schema version.
 pub const SUPPORTED_VERSION: u32 = 2;
 
@@ -269,10 +268,24 @@ pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
 /// [`ConfigFailure::Invalid`] for a semantic one.
 pub fn load_and_validate(path: &Path) -> Result<ValidatedConfig, ConfigFailure> {
     let text = read_config_text(path).map_err(ConfigFailure::Load)?;
-    let config = parse_config(&text, path).map_err(ConfigFailure::Load)?;
+    parse_and_validate(&text, path)
+}
+
+/// Deserializes and validates configuration text.
+///
+/// The path is used only for diagnostics; nothing is read from disk. This is
+/// the entry point the fuzz and property targets drive, so the same loader and
+/// validator run under them as under `connduit validate`.
+///
+/// # Errors
+///
+/// Returns [`ConfigFailure::Load`] for a syntax or schema problem and
+/// [`ConfigFailure::Invalid`] for a semantic one.
+pub fn parse_and_validate(text: &str, path: &Path) -> Result<ValidatedConfig, ConfigFailure> {
+    let config = parse_config(text, path).map_err(ConfigFailure::Load)?;
 
     validate_config(config).map_err(|mut errors| {
-        validation::attach_locations(&text, &mut errors);
+        validation::attach_locations(text, &mut errors);
         ConfigFailure::Invalid {
             path: path.to_path_buf(),
             errors,
