@@ -217,6 +217,48 @@ async fn an_incomplete_request_head_is_closed_at_the_deadline() {
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stalled_connection_is_closed_at_the_read_idle_deadline() {
+    use std::io::Read;
+
+    let mut config = validated();
+    // Read-idle must be the trigger, not the header deadline.
+    config.timeouts.client_header = std::time::Duration::from_secs(5);
+    config.timeouts.read_idle = std::time::Duration::from_millis(150);
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = listener.local_addr().expect("read the local address");
+    let server = tokio::spawn(serve(listener, AppState::new(config, client())));
+
+    let (completed, elapsed) = tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .expect("read timeout");
+
+        // Say nothing at all: the gateway is waiting for bytes.
+        let started = std::time::Instant::now();
+        let mut response = String::new();
+        let outcome = socket.read_to_string(&mut response);
+        (outcome.is_ok(), started.elapsed())
+    })
+    .await
+    .expect("the blocking client completes");
+
+    assert!(
+        completed,
+        "a silent connection must be closed, not left waiting"
+    );
+    assert!(
+        elapsed >= std::time::Duration::from_millis(140),
+        "the read-idle deadline must actually elapse, measured {elapsed:?}"
+    );
+
+    server.abort();
+}
+
 #[tokio::test]
 async fn a_matched_route_is_forwarded_to_the_upstream() {
     let backend = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
