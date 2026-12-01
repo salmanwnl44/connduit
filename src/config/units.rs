@@ -19,6 +19,29 @@ pub struct Cidr {
     pub prefix: u8,
 }
 
+impl Cidr {
+    /// Returns `true` when `address` falls inside this block.
+    ///
+    /// A v4 block never contains a v6 address, and vice versa.
+    #[must_use]
+    pub fn contains(&self, address: IpAddr) -> bool {
+        if self.address.is_ipv4() != address.is_ipv4() {
+            return false;
+        }
+
+        let (network, bits) = as_bits(self.address);
+        let (candidate, _) = as_bits(address);
+        let host_bits = bits - self.prefix;
+        let mask = if host_bits >= 128 {
+            0
+        } else {
+            !((1u128 << host_bits) - 1)
+        };
+
+        network & mask == candidate & mask
+    }
+}
+
 /// Parses a duration such as `10s` or `250ms`.
 ///
 /// # Errors
@@ -240,5 +263,18 @@ mod tests {
         for value in ["10.0.0.1/8", "10.0.0.0/33", "not-an-ip", "10.0.0.0/x", ""] {
             assert!(parse_cidr(value).is_err(), "\"{value}\" must be rejected");
         }
+    }
+
+    #[test]
+    fn a_cidr_contains_only_its_own_family_and_range() {
+        let block = parse_cidr("10.0.0.0/8").expect("a valid block");
+
+        assert!(block.contains("10.1.2.3".parse().expect("v4")));
+        assert!(!block.contains("11.0.0.1".parse().expect("v4")));
+        assert!(!block.contains("::1".parse().expect("v6")));
+
+        let host = parse_cidr("127.0.0.1").expect("a bare address");
+        assert!(host.contains("127.0.0.1".parse().expect("v4")));
+        assert!(!host.contains("127.0.0.2".parse().expect("v4")));
     }
 }

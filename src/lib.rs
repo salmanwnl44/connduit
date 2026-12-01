@@ -21,14 +21,16 @@ pub mod listener;
 pub mod routing;
 pub mod telemetry;
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
-use axum::http::{HeaderValue, Request, header::ALLOW};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderName, HeaderValue, Request, header::ALLOW};
 use axum::response::{IntoResponse, Response};
 use http::Method;
 use tokio::net::TcpListener;
@@ -258,14 +260,17 @@ where
     let mut notify = Some(started);
 
     let app = Router::new().fallback(handle).with_state(state);
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            if let Some(notify) = notify.take() {
-                let _ = notify.send(());
-            }
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<listener::PeerAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        if let Some(notify) = notify.take() {
+            let _ = notify.send(());
+        }
+    })
+    .into_future();
 
     supervise(server, draining, drain).await
 }
@@ -322,15 +327,18 @@ where
     let mut notify = Some(started);
 
     let app = Router::new().fallback(handle).with_state(state);
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            // Tell the supervisor that draining has begun; the clock starts here.
-            if let Some(notify) = notify.take() {
-                let _ = notify.send(());
-            }
-        })
-        .into_future();
+    let server = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<listener::PeerAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        // Tell the supervisor that draining has begun; the clock starts here.
+        if let Some(notify) = notify.take() {
+            let _ = notify.send(());
+        }
+    })
+    .into_future();
 
     supervise(server, draining, drain).await
 }
@@ -399,18 +407,30 @@ async fn shutdown_signal() {
 
 /// Handles one request: resolve the route, then answer.
 ///
-/// Every request reaches this function, so it must never panic. It borrows the
-/// path from the URI without allocating and clones the method only because the
-/// resolver needs an owned comparison value.
-async fn handle(State(state): State<AppState>, request: Request<Body>) -> Response {
+/// Every request reaches this function, so it must never panic. It normalizes
+/// the path once (allocation included), clones the method because the resolver
+/// needs an owned comparison value, and attaches the request ID to every
+/// response, including errors.
+async fn handle(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<listener::PeerAddr>,
+    request: Request<Body>,
+) -> Response {
     let started = std::time::Instant::now();
     let method = request.method().clone();
+    let request_id = request_id_for(&state, peer.ip(), request.headers());
 
-    let (response, route_id, outcome) = decide(&state, request, &method).await;
+    let (mut response, route_id, outcome) = decide(&state, request, &method).await;
+
+    // Every response carries the ID, so a client can quote it in a report.
+    if let Ok(value) = HeaderValue::from_str(&request_id) {
+        response.headers_mut().insert(request_id_header(), value);
+    }
 
     // One structured event per request. The path is deliberately absent: it can
     // carry tokens, and the route identifier is the stable, bounded label.
     tracing::info!(
+        request_id = %request_id,
         route_id = %route_id,
         method = %method,
         status = response.status().as_u16(),
@@ -420,6 +440,56 @@ async fn handle(State(state): State<AppState>, request: Request<Body>) -> Respon
     );
 
     response
+}
+
+/// Returns the correlation ID for this request.
+///
+/// An inbound ID is honoured only when the peer is a configured trusted proxy
+/// and the value is a short identifier. Everything else gets a fresh ID, so an
+/// untrusted client cannot choose how its request is labelled.
+fn request_id_for(state: &AppState, peer: IpAddr, headers: &axum::http::HeaderMap) -> String {
+    if state.config().trusts(peer) {
+        if let Some(value) = headers
+            .get(request_id_header())
+            .and_then(|value| value.to_str().ok())
+        {
+            if is_identifier(value) {
+                return value.to_owned();
+            }
+        }
+    }
+
+    generate_request_id()
+}
+
+/// Accepts only characters that are safe in a header and a log field.
+fn is_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
+/// `X-Request-Id`, the conventional correlation header.
+fn request_id_header() -> HeaderName {
+    HeaderName::from_static("x-request-id")
+}
+
+static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Generates an ID that is unique within the process and ordered by time.
+///
+/// The timestamp makes IDs from different restarts distinguishable; the counter
+/// makes two requests in the same nanosecond distinct.
+fn generate_request_id() -> String {
+    let counter = NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+
+    format!("{nanos:x}-{counter:x}")
 }
 
 /// Resolves the request and produces the response plus its log metadata.
@@ -582,7 +652,7 @@ mod tests {
 
     use http::Method;
 
-    use super::{AppState, StartupError, run};
+    use super::{AppState, StartupError, generate_request_id, is_identifier, run};
     use crate::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
 
     const VALID: &str = r#"
@@ -644,6 +714,7 @@ path = "/api/users"
     fn validated() -> ValidatedConfig {
         ValidatedConfig {
             address: "127.0.0.1:8080".parse().expect("the test address parses"),
+            trusted_proxies: Vec::new(),
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
                 url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
@@ -701,6 +772,24 @@ path = "/api/users"
             ),
             crate::routing::RouteMatch::NotFound
         ));
+    }
+
+    #[test]
+    fn generated_request_ids_are_unique_and_identifier_shaped() {
+        let first = generate_request_id();
+        let second = generate_request_id();
+
+        assert_ne!(first, second);
+        assert!(is_identifier(&first));
+    }
+
+    #[test]
+    fn only_identifier_shaped_values_are_reused() {
+        assert!(is_identifier("abc-123_X.Y"));
+        assert!(!is_identifier(""));
+        assert!(!is_identifier("has space"));
+        assert!(!is_identifier("has\nnewline"));
+        assert!(!is_identifier(&"a".repeat(129)));
     }
 
     #[test]

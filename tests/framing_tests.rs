@@ -20,6 +20,7 @@ use tokio::net::TcpListener;
 fn config() -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
+        trusted_proxies: Vec::new(),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
@@ -128,6 +129,7 @@ async fn content_length_with_transfer_encoding_never_reaches_the_upstream_ambigu
 
     let config = ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("address"),
+        trusted_proxies: Vec::new(),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse(&upstream.url()).expect("upstream URL"),
