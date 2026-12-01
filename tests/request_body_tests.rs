@@ -1,0 +1,156 @@
+//! Request-body streaming: the upstream receives every byte, chunked.
+//!
+//! The gateway re-frames the inbound body as a stream, so the upstream sees
+//! `Transfer-Encoding: chunked` even when the client sent a declared length.
+//! These tests decode what actually arrived instead of trusting a status code.
+
+mod support;
+
+use std::io::{Read, Write};
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use connduit::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::{AppState, serve};
+use http::Method;
+use support::MockUpstream;
+use tokio::net::TcpListener;
+
+fn config(upstream: &str) -> ValidatedConfig {
+    ValidatedConfig {
+        address: "127.0.0.1:0".parse().expect("the test address parses"),
+        trusted_proxies: Vec::new(),
+        upstreams: vec![ValidatedUpstream {
+            id: "users".to_owned(),
+            url: url::Url::parse(upstream).expect("the test URL parses"),
+            preserve_host: false,
+        }],
+        routes: vec![ValidatedRoute {
+            id: "users-api".to_owned(),
+            path: "/api".to_owned(),
+            path_type: PathType::Prefix,
+            strip_prefix: false,
+            methods: vec![Method::POST],
+            upstream: "users".to_owned(),
+        }],
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .build()
+        .expect("the test client builds")
+}
+
+async fn start(config: ValidatedConfig) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the address");
+    tokio::spawn(serve(listener, AppState::new(config, client())));
+    address
+}
+
+/// Sends bytes verbatim so the framing is under the test's control.
+async fn exchange(address: SocketAddr, request: Vec<u8>) -> String {
+    tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        socket.write_all(&request).expect("write the request");
+        socket.flush().expect("flush");
+
+        let mut response = String::new();
+        let _ = socket.read_to_string(&mut response);
+        response
+    })
+    .await
+    .expect("the blocking client completes")
+}
+
+/// Decodes a chunked body from the upstream's recorded request.
+fn decode_chunked(raw: &str) -> String {
+    let body_start = raw
+        .find("\r\n\r\n")
+        .expect("the recorded request has a head")
+        + 4;
+    let mut rest = &raw.as_bytes()[body_start..];
+    let mut decoded = Vec::new();
+
+    loop {
+        let line_end = rest
+            .windows(2)
+            .position(|window| window == b"\r\n")
+            .expect("each chunk has a size line");
+        let size_text = std::str::from_utf8(&rest[..line_end]).expect("the size is ASCII");
+        let size = usize::from_str_radix(size_text.split(';').next().expect("a size"), 16)
+            .expect("the size is hexadecimal");
+
+        rest = &rest[line_end + 2..];
+
+        if size == 0 {
+            return String::from_utf8(decoded).expect("the body is UTF-8");
+        }
+
+        decoded.extend_from_slice(&rest[..size]);
+        rest = &rest[size + 2..];
+    }
+}
+
+fn upstream_request(upstream: &MockUpstream) -> String {
+    upstream
+        .requests()
+        .first()
+        .cloned()
+        .expect("the upstream received a request")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_chunked_body_arrives_intact_and_still_chunked() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url())).await;
+
+    let request = b"POST /api/users HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nalpha\r\n6\r\n-beta-\r\n5\r\ngamma\r\n0\r\n\r\n".to_vec();
+    let response = exchange(address, request).await;
+
+    assert!(response.starts_with("HTTP/1.1 200"), "got: {response}");
+
+    let forwarded = upstream_request(&upstream);
+    let head = forwarded.to_ascii_lowercase();
+
+    assert!(
+        head.contains("transfer-encoding: chunked"),
+        "the upstream must see chunked framing: {head}"
+    );
+    assert!(
+        !head.contains("content-length:"),
+        "a copied length would describe the wrong bytes: {head}"
+    );
+    assert_eq!(decode_chunked(&forwarded), "alpha-beta-gamma");
+}
+
+#[tokio::test]
+async fn a_declared_length_body_is_reassembled_and_reframed() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url())).await;
+
+    // Large enough that an accidental truncation or doubling is visible.
+    let payload = "connduit-".repeat(16_384);
+
+    let response = client()
+        .post(format!("http://{address}/api/users"))
+        .body(payload.clone())
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 200);
+
+    let forwarded = upstream_request(&upstream);
+    let head = forwarded.to_ascii_lowercase();
+
+    assert!(head.contains("transfer-encoding: chunked"));
+    assert!(!head.contains("content-length:"));
+    assert_eq!(decode_chunked(&forwarded), payload);
+}
