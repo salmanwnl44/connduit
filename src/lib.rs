@@ -530,6 +530,16 @@ async fn decide(
         );
     }
 
+    // v0.1.0 has no upgrade path. Answer before routing, so a WebSocket attempt
+    // on an otherwise valid route is a clear 501 rather than a broken 101.
+    if headers.contains_key(axum::http::header::UPGRADE) {
+        return (
+            GatewayError::NotImplemented.into_response(),
+            "-".to_owned(),
+            "not_implemented",
+        );
+    }
+
     let raw_path = request.uri().path();
 
     // Normalize exactly once, then use this value for both the route decision
