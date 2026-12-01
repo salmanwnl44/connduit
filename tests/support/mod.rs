@@ -235,7 +235,7 @@ impl MockUpstream {
     }
 }
 
-/// Reads one HTTP request: head plus a declared body when present.
+/// Reads one HTTP request: head plus a declared or chunked body when present.
 fn read_request(socket: &mut TcpStream) -> String {
     let mut raw = Vec::new();
     let mut buffer = [0u8; 4096];
@@ -246,19 +246,65 @@ fn read_request(socket: &mut TcpStream) -> String {
         }
         raw.extend_from_slice(&buffer[..read]);
 
-        if let Some(head_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-            let head = String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
-            let length = head
-                .lines()
-                .find_map(|line| line.strip_prefix("content-length:"))
-                .and_then(|value| value.trim().parse::<usize>().ok())
-                .unwrap_or(0);
+        let Some(head_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
 
-            if raw.len() >= head_end + 4 + length {
+        let head = String::from_utf8_lossy(&raw[..head_end]).to_ascii_lowercase();
+        let body = &raw[head_end + 4..];
+
+        if head
+            .lines()
+            .any(|line| line.trim() == "transfer-encoding: chunked")
+        {
+            if chunked_body_is_complete(body) {
                 break;
             }
+            continue;
+        }
+
+        let length = head
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(0);
+
+        if body.len() >= length {
+            break;
         }
     }
 
     String::from_utf8_lossy(&raw).to_string()
+}
+
+/// Returns `true` once a chunked body has delivered its terminating chunk.
+fn chunked_body_is_complete(body: &[u8]) -> bool {
+    let mut rest = body;
+
+    loop {
+        let Some(line_end) = rest.windows(2).position(|window| window == b"\r\n") else {
+            return false;
+        };
+
+        let Ok(size_text) = std::str::from_utf8(&rest[..line_end]) else {
+            return false;
+        };
+        let Ok(size) = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
+        else {
+            return false;
+        };
+
+        rest = &rest[line_end + 2..];
+
+        if size == 0 {
+            // No trailers are expected from the gateway; one empty line ends it.
+            return rest.starts_with(b"\r\n") || rest.is_empty();
+        }
+
+        if rest.len() < size + 2 {
+            return false;
+        }
+
+        rest = &rest[size + 2..];
+    }
 }
