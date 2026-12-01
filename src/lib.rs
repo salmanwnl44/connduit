@@ -652,6 +652,9 @@ async fn forward(
             *relayed.headers_mut() = headers;
             (relayed, "forwarded")
         }
+        Err(forwarding::UpstreamError::Connect(_)) => {
+            (GatewayError::Upstream.into_response(), "upstream_connect")
+        }
         Err(forwarding::UpstreamError::Timeout(_)) => {
             (GatewayError::Timeout.into_response(), "upstream_timeout")
         }

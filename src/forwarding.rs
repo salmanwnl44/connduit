@@ -25,7 +25,11 @@ pub enum UpstreamError {
     /// The upstream did not produce response headers before the deadline.
     #[error("upstream did not return response headers within {0:?}")]
     Timeout(Duration),
-    /// The request failed before response headers were received.
+    /// The connection could not be established: refused, unresolved, or reset
+    /// before any request could be sent.
+    #[error("could not connect to the upstream: {0}")]
+    Connect(#[source] reqwest::Error),
+    /// The request failed after connect but before response headers arrived.
     #[error("upstream request failed: {0}")]
     Transport(#[from] reqwest::Error),
 }
@@ -81,6 +85,9 @@ impl Upstream {
     ) -> Result<reqwest::Response, UpstreamError> {
         match tokio::time::timeout(self.header_timeout, self.client.execute(request)).await {
             Ok(Ok(response)) => Ok(response),
+            // `is_connect` covers refused, unresolved, and reset-before-send,
+            // which are a different operational problem from a slow upstream.
+            Ok(Err(error)) if error.is_connect() => Err(UpstreamError::Connect(error)),
             Ok(Err(error)) => Err(UpstreamError::Transport(error)),
             Err(_) => Err(UpstreamError::Timeout(self.header_timeout)),
         }
@@ -404,7 +411,8 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::{
-        ForwardContext, build_client, build_upstream_uri, filter_response_headers, stream_body,
+        ForwardContext, Upstream, UpstreamError, build_client, build_upstream_uri,
+        filter_response_headers, stream_body,
     };
     use http::{
         HeaderMap, HeaderValue,
@@ -514,6 +522,20 @@ mod tests {
         }
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_classified_as_connect() {
+        let upstream = Upstream::new(build_client().expect("the client builds"));
+        let request = reqwest::Request::new(
+            http::Method::GET,
+            "http://127.0.0.1:1/".parse().expect("the test URI parses"),
+        );
+
+        match upstream.execute(request).await {
+            Err(UpstreamError::Connect(_)) => {}
+            other => panic!("expected a connect error, got {other:?}"),
+        }
     }
 
     // ---------- target construction ----------

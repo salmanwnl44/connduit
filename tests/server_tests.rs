@@ -144,6 +144,34 @@ async fn an_unreachable_upstream_is_502() {
 }
 
 #[tokio::test]
+async fn a_hostname_is_resolved_when_connecting() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let upstream_url = format!("http://localhost:{}/", upstream.address().port());
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = listener.local_addr().expect("read the local address");
+    let server = tokio::spawn(serve(
+        listener,
+        AppState::new(validated_with(&upstream_url), client()),
+    ));
+
+    let response = reqwest::get(format!("http://{address}/api/users"))
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        upstream.requests().len(),
+        1,
+        "the configured hostname must reach the upstream"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_matched_route_is_forwarded_to_the_upstream() {
     let backend = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
     let backend_address = backend.local_addr().expect("read the backend address");
