@@ -53,3 +53,24 @@ written.
 Normalization runs after the framing checks and before the route lookup, so a
 refused path never reaches the upstream. The test asserts the mock upstream
 received zero requests while every refused form returned `400 bad_request`.
+
+## Rewriting
+
+When a route sets `strip_prefix = true`, the matched prefix is removed from the
+normalized path **after** the route decision:
+
+| Route | Request | Forwarded |
+|---|---|---|
+| prefix `/api` | `/api/users/7` | `/users/7` |
+| prefix `/api` | `/api` | `/` |
+| prefix `/api` | `/api/` | `/` |
+| prefix `/api` | `/api//users` | `//users` |
+| exact `/api/users` | `/api/users` | `/` |
+| any, `strip_prefix = false` | unchanged | unchanged |
+
+The query string is carried separately and is never part of the strip or the
+normalization. Stripping the root prefix would remove the separator rather than
+a segment, so it is a no-op; configuration validation rejects it as a
+meaningless combination anyway.
+
+`tests/rewrite_tests.rs` covers each row against a real upstream.

@@ -63,6 +63,34 @@ impl NormalizedPath {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Removes `prefix` from the front, returning a normalized path.
+    ///
+    /// The caller must pass a prefix that matched this path at a segment
+    /// boundary. The result is always absolute: removing the whole path yields
+    /// `/`, and stripping `/` is a no-op because the separator is not a segment.
+    #[must_use]
+    pub fn strip_prefix(&self, prefix: &str) -> Self {
+        if prefix == "/" {
+            return self.clone();
+        }
+
+        let Some(remainder) = self.0.strip_prefix(prefix) else {
+            return self.clone();
+        };
+
+        if remainder.is_empty() {
+            return Self("/".to_owned());
+        }
+
+        if remainder.starts_with('/') {
+            Self(remainder.to_owned())
+        } else {
+            // Unreachable after a boundary match, but an absolute path is
+            // cheaper to guarantee than to prove at every call site.
+            Self(format!("/{remainder}"))
+        }
+    }
 }
 
 impl fmt::Display for NormalizedPath {
@@ -252,6 +280,34 @@ mod tests {
         // `Uri::path` excludes the query; this checks the contract both ways.
         let path = NormalizedPath::parse("/api/users").expect("valid");
         assert_eq!(path.as_str(), "/api/users");
+    }
+
+    #[test]
+    fn stripping_a_prefix_keeps_the_remainder_absolute() {
+        let cases = [
+            ("/api", "/api", "/"),
+            ("/api", "/api/", "/"),
+            ("/api", "/api/users", "/users"),
+            ("/api/users", "/api/users/7", "/7"),
+            ("/api", "/api//users", "//users"),
+            ("/", "/anything", "/anything"),
+        ];
+
+        for (prefix, raw, expected) in cases {
+            let path = NormalizedPath::parse(raw).expect("valid");
+            assert_eq!(
+                path.strip_prefix(prefix).as_str(),
+                expected,
+                "stripping {prefix} from {raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn stripping_an_exact_path_yields_the_root() {
+        let path = NormalizedPath::parse("/api/users").expect("valid");
+
+        assert_eq!(path.strip_prefix("/api/users").as_str(), "/");
     }
 
     proptest! {

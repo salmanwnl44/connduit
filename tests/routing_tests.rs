@@ -50,6 +50,7 @@ fn route(id: &str, path: &str, methods: Vec<Method>) -> Route {
         id: id.to_owned(),
         path: path.to_owned(),
         match_type: MatchType::Prefix,
+        strip_prefix: false,
         upstream: "upstream".to_owned(),
         methods,
     }
@@ -60,6 +61,7 @@ fn exact(id: &str, path: &str, methods: Vec<Method>) -> Route {
         id: id.to_owned(),
         path: path.to_owned(),
         match_type: MatchType::Exact,
+        strip_prefix: false,
         upstream: "upstream".to_owned(),
         methods,
     }

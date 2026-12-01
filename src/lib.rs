@@ -65,6 +65,7 @@ impl AppState {
                     config::PathType::Exact => routing::MatchType::Exact,
                     config::PathType::Prefix => routing::MatchType::Prefix,
                 },
+                strip_prefix: route.strip_prefix,
                 upstream: route.upstream.clone(),
                 methods: route.methods.clone(),
             })
@@ -498,8 +499,17 @@ async fn decide(
         RouteMatch::Matched(route) => {
             let route_id = route.id.clone();
             let upstream_id = route.upstream.clone();
+
+            // Rewriting happens after the one normalization, on the same value
+            // the route was selected with.
+            let forwarded = if route.strip_prefix {
+                path.strip_prefix(&route.path)
+            } else {
+                path.clone()
+            };
+
             let (response, outcome) =
-                forward(state, request, &path, query.as_deref(), &upstream_id).await;
+                forward(state, request, &forwarded, query.as_deref(), &upstream_id).await;
             (response, route_id, outcome)
         }
     }
@@ -642,6 +652,7 @@ path = "/api/users"
                 id: "users-api".to_owned(),
                 path: "/api/users".to_owned(),
                 path_type: PathType::Prefix,
+                strip_prefix: false,
                 methods: vec![Method::GET],
                 upstream: "users".to_owned(),
             }],

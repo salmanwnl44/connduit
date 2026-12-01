@@ -87,6 +87,7 @@ fn validated_with(upstream: &str) -> ValidatedConfig {
             id: "users-api".to_owned(),
             path: "/api/users".to_owned(),
             path_type: PathType::Prefix,
+            strip_prefix: false,
             methods: vec![Method::GET],
             upstream: "users".to_owned(),
         }],
