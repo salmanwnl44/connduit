@@ -20,10 +20,24 @@ use super::{AppConfig, PathType, SUPPORTED_VERSION, budget, locate, units};
 pub struct ValidatedConfig {
     /// Listener address that parsed as a socket address.
     pub address: SocketAddr,
+    /// Proxies whose forwarding metadata and request IDs are trusted.
+    ///
+    /// Empty means none: inbound identifiers are always replaced.
+    pub trusted_proxies: Vec<units::Cidr>,
     /// Upstreams with parsed origin URLs, in file order.
     pub upstreams: Vec<ValidatedUpstream>,
     /// Routes with parsed methods, in file order.
     pub routes: Vec<ValidatedRoute>,
+}
+
+impl ValidatedConfig {
+    /// Returns `true` when `peer` is a configured trusted proxy.
+    #[must_use]
+    pub fn trusts(&self, peer: std::net::IpAddr) -> bool {
+        self.trusted_proxies
+            .iter()
+            .any(|proxy| proxy.contains(peer))
+    }
 }
 
 /// An upstream whose origin URL is parsed and origin-only.
@@ -121,7 +135,7 @@ fn validate_with_budget(
 
     validate_version(&config, &mut errors);
 
-    let listener = validate_listeners(&config, &mut errors);
+    let (listener, trusted_proxies) = validate_listeners(&config, &mut errors);
     let admin = validate_admin(&config, &mut errors);
 
     // Two listeners cannot share a port. A wildcard address conflicts with any
@@ -158,6 +172,7 @@ fn validate_with_budget(
 
     Ok(ValidatedConfig {
         address,
+        trusted_proxies,
         upstreams,
         routes,
     })
@@ -182,13 +197,16 @@ fn validate_version(config: &AppConfig, errors: &mut Vec<ValidationError>) {
     errors.push(ValidationError::new("version", message));
 }
 
-fn validate_listeners(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {
+fn validate_listeners(
+    config: &AppConfig,
+    errors: &mut Vec<ValidationError>,
+) -> (Option<SocketAddr>, Vec<units::Cidr>) {
     if config.listeners.is_empty() {
         errors.push(ValidationError::new(
             "listeners",
             "at least one listener is required",
         ));
-        return None;
+        return (None, Vec::new());
     }
 
     if config.listeners.len() > 1 {
@@ -200,6 +218,7 @@ fn validate_listeners(config: &AppConfig, errors: &mut Vec<ValidationError>) -> 
 
     let mut names: Vec<&str> = Vec::new();
     let mut first_address = None;
+    let mut trusted_proxies = Vec::new();
 
     for (index, listener) in config.listeners.iter().enumerate() {
         let name = listener.name.trim();
@@ -219,11 +238,12 @@ fn validate_listeners(config: &AppConfig, errors: &mut Vec<ValidationError>) -> 
         }
 
         for (proxy_index, proxy) in listener.trusted_proxies.iter().enumerate() {
-            if let Err(message) = units::parse_cidr(proxy) {
-                errors.push(ValidationError::new(
+            match units::parse_cidr(proxy) {
+                Ok(cidr) => trusted_proxies.push(cidr),
+                Err(message) => errors.push(ValidationError::new(
                     format!("listeners[{index}].trusted_proxies[{proxy_index}]"),
                     message,
-                ));
+                )),
             }
         }
 
@@ -243,7 +263,7 @@ fn validate_listeners(config: &AppConfig, errors: &mut Vec<ValidationError>) -> 
         }
     }
 
-    first_address
+    (first_address, trusted_proxies)
 }
 
 fn validate_admin(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {

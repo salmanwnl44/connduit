@@ -111,6 +111,39 @@ pub struct PermitStream {
     _permit: OwnedSemaphorePermit,
 }
 
+/// The peer address of an accepted connection.
+///
+/// A local wrapper is required: `axum` implements `Connected` only for its own
+/// listener types, and the orphan rule forbids implementing it for
+/// `SocketAddr` here. The handler extracts this through `ConnectInfo`.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerAddr(pub std::net::SocketAddr);
+
+impl PeerAddr {
+    /// The peer's IP address, for trust decisions.
+    #[must_use]
+    pub fn ip(&self) -> std::net::IpAddr {
+        self.0.ip()
+    }
+}
+
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, LimitedListener>>
+    for PeerAddr
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, LimitedListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
+/// The same mapping for the unlimited listener the tests and `serve` use.
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TcpListener>>
+    for PeerAddr
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, TcpListener>) -> Self {
+        Self(*stream.remote_addr())
+    }
+}
+
 impl AsyncRead for PermitStream {
     fn poll_read(
         mut self: Pin<&mut Self>,

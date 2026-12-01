@@ -106,6 +106,7 @@ impl Drop for Backend {
 fn config_with(users: &SocketAddr, catalog: &SocketAddr) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
+        trusted_proxies: Vec::new(),
         upstreams: vec![
             ValidatedUpstream {
                 id: "users".to_owned(),

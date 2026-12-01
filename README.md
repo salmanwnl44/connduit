@@ -82,6 +82,11 @@ Bodies are `{"error":{"code":"...","message":"..."}}`. A malformed HTTP message
 rejected by the HTTP library before it reaches the gateway is not guaranteed a
 JSON body.
 
+Every response carries `X-Request-Id`, and the matching log event repeats it.
+An inbound ID is honoured only when the peer is listed in the listener's
+`trusted_proxies` and the value is a short identifier; otherwise the gateway
+generates one. The list is empty by default, so inbound IDs are always replaced.
+
 Paths are normalized once, before routing, and the same value is forwarded: dot
 segments are resolved, repeated slashes are preserved, and `%2F`, `%5C`, NUL, or
 invalid percent encoding is refused with `400`. See

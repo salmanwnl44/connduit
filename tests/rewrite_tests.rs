@@ -16,6 +16,7 @@ use tokio::net::TcpListener;
 fn config(upstream: &str, path: &str, path_type: PathType, strip_prefix: bool) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
+        trusted_proxies: Vec::new(),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse(upstream).expect("the test URL parses"),
