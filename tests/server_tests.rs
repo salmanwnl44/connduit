@@ -668,6 +668,33 @@ async fn an_upstream_body_failure_truncates_instead_of_rewriting() {
 }
 
 #[tokio::test]
+async fn an_upgrade_request_is_501_before_routing() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind an ephemeral port");
+    let address = listener.local_addr().expect("read the local address");
+    let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
+
+    // The path is a valid route; the upgrade is what makes this a 501.
+    let response = client()
+        .get(format!("http://{address}/api/users"))
+        .header("connection", "upgrade")
+        .header("upgrade", "websocket")
+        .send()
+        .await
+        .expect("the server must answer");
+
+    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+    let text = response.text().await.expect("the error body");
+    assert!(
+        text.contains("not_implemented"),
+        "the documented code must be present, got: {text}"
+    );
+
+    server.abort();
+}
+
+#[tokio::test]
 async fn an_unknown_path_returns_the_documented_json_body() {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await

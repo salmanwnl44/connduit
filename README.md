@@ -74,8 +74,11 @@ The full rule set is in
 | 400 | `bad_request` | The request target was not origin-form |
 | 404 | `route_not_found` | No configured route matches the path |
 | 405 | `method_not_allowed` | The path matched, the method did not |
+| 413 | `payload_too_large` | The request body exceeds the configured limit |
 | 500 | `internal_error` | Unexpected failure inside the gateway |
+| 501 | `not_implemented` | The request asks for a protocol upgrade |
 | 502 | `upstream_error` | The upstream failed before sending headers |
+| 503 | `capacity_exceeded` | The gateway is at capacity; `Retry-After` says when to retry |
 | 504 | `upstream_timeout` | The upstream missed the response-header deadline |
 
 A `502` covers both a refused connection and a transport failure after connect;
