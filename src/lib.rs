@@ -14,6 +14,7 @@
 //! | `forwarding` | M04 |
 //! | `error` | M05 |
 
+mod capacity;
 pub mod config;
 mod idle;
 
@@ -52,6 +53,7 @@ pub struct AppState {
     config: Arc<config::ValidatedConfig>,
     routes: routing::RouteTable,
     upstream: forwarding::Upstream,
+    capacity: capacity::Capacity,
 }
 
 impl AppState {
@@ -62,6 +64,7 @@ impl AppState {
     #[must_use]
     pub fn new(config: config::ValidatedConfig, client: reqwest::Client) -> Self {
         let header_timeout = config.timeouts.upstream_ttfb;
+        let capacity = capacity::Capacity::new(&config.limits, &config.upstreams);
         let routes = config
             .routes
             .iter()
@@ -82,6 +85,7 @@ impl AppState {
             config: Arc::new(config),
             routes: routing::RouteTable::new(routes),
             upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
+            capacity,
         }
     }
 
@@ -223,7 +227,7 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
 
     // The connection limit is enforced before accept, so the gateway never takes
     // ownership of a connection it cannot serve. M03 wires the value from config.
-    let listener = listener::LimitedListener::new(bound, listener::DEFAULT_MAX_CONNECTIONS);
+    let listener = listener::LimitedListener::new(bound, state.config().limits.max_connections);
 
     tracing::info!(
         address = %address,
@@ -686,11 +690,21 @@ async fn forward(
         return (GatewayError::Internal.into_response(), "internal_error");
     };
 
+    // The permits live until the response body finishes, not just until the
+    // headers arrive; GuardedStream drops them with the body.
+    let Some(guard) = state.capacity.acquire(upstream_id).await else {
+        return (
+            GatewayError::CapacityExceeded.into_response(),
+            "capacity_exceeded",
+        );
+    };
+
     match state.upstream().execute(request).await {
         Ok(response) => {
             let status = response.status();
             let headers = forwarding::filter_response_headers(response.headers());
-            let mut relayed = Response::new(Body::from_stream(response.bytes_stream()));
+            let body = capacity::GuardedStream::new(response.bytes_stream(), guard);
+            let mut relayed = Response::new(Body::from_stream(body));
             *relayed.status_mut() = status;
             *relayed.headers_mut() = headers;
             (relayed, "forwarded")
@@ -714,7 +728,9 @@ mod tests {
     use http::Method;
 
     use super::{AppState, StartupError, generate_request_id, is_identifier, run};
-    use crate::config::{PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+    use crate::config::{
+        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    };
 
     const VALID: &str = r#"
 version = 2
@@ -776,11 +792,14 @@ path = "/api/users"
         ValidatedConfig {
             address: "127.0.0.1:8080".parse().expect("the test address parses"),
             timeouts: Timeouts::default(),
+            limits: Limits::default(),
             trusted_proxies: Vec::new(),
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
                 url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
                 preserve_host: false,
+                max_in_flight: None,
+                queue_wait: std::time::Duration::ZERO,
             }],
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),

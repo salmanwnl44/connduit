@@ -7,7 +7,9 @@ use std::path::PathBuf;
 
 mod support;
 
-use connduit::config::{PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::config::{
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+};
 use connduit::{AppState, StartupError, run, serve, serve_with_shutdown};
 use http::Method;
 use reqwest::StatusCode;
@@ -80,11 +82,14 @@ fn validated_with(upstream: &str) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         timeouts: Timeouts::default(),
+        limits: Limits::default(),
         trusted_proxies: Vec::new(),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse(upstream).expect("the test URL parses"),
             preserve_host: false,
+            max_in_flight: None,
+            queue_wait: std::time::Duration::ZERO,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

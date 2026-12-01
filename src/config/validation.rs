@@ -27,6 +27,8 @@ pub struct ValidatedConfig {
     pub trusted_proxies: Vec<units::Cidr>,
     /// Parsed deadlines from `[timeouts]`.
     pub timeouts: Timeouts,
+    /// Parsed capacity limits from `[limits]`.
+    pub limits: Limits,
     /// Upstreams with parsed origin URLs, in file order.
     pub upstreams: Vec<ValidatedUpstream>,
     /// Routes with parsed methods, in file order.
@@ -70,6 +72,33 @@ impl Default for Timeouts {
     }
 }
 
+/// Parsed capacity limits from the `[limits]` table.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Maximum concurrently accepted connections.
+    pub max_connections: usize,
+    /// Maximum in-flight requests across all upstreams.
+    pub max_in_flight: usize,
+    /// Maximum bytes in a request head.
+    pub max_header_bytes: usize,
+    /// Maximum number of request headers.
+    pub max_header_count: usize,
+    /// Maximum request body size in bytes.
+    pub max_request_body: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_connections: 1000,
+            max_in_flight: 800,
+            max_header_bytes: 16_384,
+            max_header_count: 100,
+            max_request_body: 10 * 1024 * 1024,
+        }
+    }
+}
+
 /// An upstream whose origin URL is parsed and origin-only.
 #[derive(Debug)]
 pub struct ValidatedUpstream {
@@ -79,6 +108,10 @@ pub struct ValidatedUpstream {
     pub url: Url,
     /// Whether the inbound `Host` is preserved instead of rewritten.
     pub preserve_host: bool,
+    /// Per-upstream in-flight limit, when configured.
+    pub max_in_flight: Option<usize>,
+    /// Maximum time a request may wait for a per-upstream permit.
+    pub queue_wait: Duration,
 }
 
 /// A route whose path, methods, and upstream reference are valid.
@@ -183,7 +216,7 @@ fn validate_with_budget(
         }
     }
 
-    validate_limits(&config, fd_budget, &mut errors);
+    let limits = validate_limits(&config, fd_budget, &mut errors);
     let timeouts = validate_timeouts(&config, &mut errors);
 
     let (upstream_ids, upstreams) = validate_upstreams(&config, &mut errors);
@@ -206,10 +239,15 @@ fn validate_with_budget(
         return Err(vec![ValidationError::new("timeouts", "invalid duration")]);
     };
 
+    let Some(limits) = limits else {
+        return Err(vec![ValidationError::new("limits", "invalid limit")]);
+    };
+
     Ok(ValidatedConfig {
         address,
         trusted_proxies,
         timeouts,
+        limits,
         upstreams,
         routes,
     })
@@ -326,7 +364,11 @@ fn addresses_conflict(listener: SocketAddr, admin: SocketAddr) -> bool {
             || admin.ip().is_unspecified())
 }
 
-fn validate_limits(config: &AppConfig, fd_budget: u64, errors: &mut Vec<ValidationError>) {
+fn validate_limits(
+    config: &AppConfig,
+    fd_budget: u64,
+    errors: &mut Vec<ValidationError>,
+) -> Option<Limits> {
     let limits = &config.limits;
 
     for (field, value) in [
@@ -343,15 +385,27 @@ fn validate_limits(config: &AppConfig, fd_budget: u64, errors: &mut Vec<Validati
         }
     }
 
-    if let Err(message) = units::parse_size(&limits.max_request_body) {
-        errors.push(ValidationError::new("limits.max_request_body", message));
-    }
+    let max_request_body = match units::parse_size(&limits.max_request_body) {
+        Ok(bytes) => Some(bytes),
+        Err(message) => {
+            errors.push(ValidationError::new("limits.max_request_body", message));
+            None
+        }
+    };
 
     if limits.max_connections != 0 {
         if let Err(message) = budget::check(limits.max_connections, fd_budget) {
             errors.push(ValidationError::new("limits.max_connections", message));
         }
     }
+
+    Some(Limits {
+        max_connections: limits.max_connections,
+        max_in_flight: limits.max_in_flight,
+        max_header_bytes: limits.max_header_bytes,
+        max_header_count: limits.max_header_count,
+        max_request_body: max_request_body?,
+    })
 }
 
 fn validate_timeouts(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<Timeouts> {
@@ -429,12 +483,35 @@ fn validate_upstreams(
             ));
         }
 
+        if upstream.max_in_flight == Some(0) {
+            errors.push(ValidationError::new(
+                format!("upstreams[{index}].max_in_flight"),
+                "must be at least 1",
+            ));
+        }
+
+        let queue_wait = match &upstream.queue_wait {
+            Some(value) => match units::parse_duration_allow_zero(value) {
+                Ok(duration) => duration,
+                Err(message) => {
+                    errors.push(ValidationError::new(
+                        format!("upstreams[{index}].queue_wait"),
+                        message,
+                    ));
+                    Duration::ZERO
+                }
+            },
+            None => Duration::ZERO,
+        };
+
         if let Some(target) = upstream.targets.first() {
             match parse_origin(&target.url) {
                 Ok(url) => parsed.push(ValidatedUpstream {
                     id: upstream.id.clone(),
                     url,
                     preserve_host: upstream.preserve_host,
+                    max_in_flight: upstream.max_in_flight,
+                    queue_wait,
                 }),
                 Err(message) => errors.push(ValidationError::new(
                     format!("upstreams[{index}].targets[0].url"),

@@ -8,7 +8,7 @@ use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use connduit::config::{Timeouts, ValidatedConfig, units::parse_cidr};
+use connduit::config::{Limits, Timeouts, ValidatedConfig, units::parse_cidr};
 use connduit::{AppState, serve};
 use tokio::net::TcpListener;
 
@@ -70,6 +70,7 @@ fn config(trusted: &[&str]) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         timeouts: Timeouts::default(),
+        limits: Limits::default(),
         trusted_proxies: trusted
             .iter()
             .map(|cidr| parse_cidr(cidr).expect("the test CIDR parses"))
