@@ -44,6 +44,8 @@ pub struct ValidatedRoute {
     pub path: String,
     /// Whether the path is matched exactly or as a prefix.
     pub path_type: PathType,
+    /// Whether the matched prefix is removed before forwarding.
+    pub strip_prefix: bool,
     /// Parsed methods.
     pub methods: Vec<Method>,
     /// Identifier of the upstream that serves this route.
@@ -427,6 +429,10 @@ fn validate_routes(
             id: route.id.clone(),
             path: route.matching.path.clone(),
             path_type: route.matching.path_type,
+            strip_prefix: route
+                .rewrite
+                .as_ref()
+                .is_some_and(|rewrite| rewrite.strip_prefix),
             methods,
             upstream: route.upstream.clone(),
         });
@@ -944,6 +950,17 @@ path = "/api/catalog"
         config.routes[1].matching.path = config.routes[0].matching.path.clone();
         config.routes[1].matching.path_type = crate::config::PathType::Exact;
         assert!(validate_config(config).is_ok());
+    }
+
+    #[test]
+    fn carries_the_strip_prefix_policy() {
+        let mut config = valid_config();
+        config.routes[0].rewrite = Some(RewriteConfig { strip_prefix: true });
+
+        let validated = validate_config(config).expect("the configuration is valid");
+
+        assert!(validated.routes[0].strip_prefix);
+        assert!(!validated.routes[1].strip_prefix, "the default is false");
     }
 
     #[test]

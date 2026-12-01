@@ -70,6 +70,8 @@ pub struct Route {
     pub path: String,
     /// Whether matching is exact or prefix.
     pub match_type: MatchType,
+    /// Whether the matched prefix is removed before forwarding.
+    pub strip_prefix: bool,
     /// Identifier of the upstream that serves this route.
     pub upstream: String,
     /// Methods this route accepts. Never empty for a validated route.
@@ -211,6 +213,7 @@ mod tests {
             id: id.to_owned(),
             path: path.to_owned(),
             match_type: MatchType::Prefix,
+            strip_prefix: false,
             upstream: "upstream".to_owned(),
             methods: vec![Method::GET],
         }
@@ -221,6 +224,7 @@ mod tests {
             id: id.to_owned(),
             path: path.to_owned(),
             match_type: MatchType::Exact,
+            strip_prefix: false,
             upstream: "upstream".to_owned(),
             methods,
         }
@@ -468,6 +472,7 @@ mod tests {
             id: "api".to_owned(),
             path: "/api".to_owned(),
             match_type: MatchType::Prefix,
+            strip_prefix: false,
             upstream: "upstream".to_owned(),
             methods,
         }])
@@ -569,6 +574,7 @@ mod tests {
                 id: "api".to_owned(),
                 path: "/api".to_owned(),
                 match_type: MatchType::Prefix,
+                strip_prefix: false,
                 upstream: "upstream".to_owned(),
                 methods: vec![Method::GET],
             },
@@ -576,6 +582,7 @@ mod tests {
                 id: "users".to_owned(),
                 path: "/api/users".to_owned(),
                 match_type: MatchType::Prefix,
+                strip_prefix: false,
                 upstream: "upstream".to_owned(),
                 methods: vec![Method::POST],
             },

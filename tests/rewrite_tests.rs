@@ -1,0 +1,143 @@
+//! `strip_prefix` rewriting, per match type.
+//!
+//! Rewriting runs on the normalized path, after the route decision, so the
+//! remaining path cannot come from a different value than the one matched.
+
+mod support;
+
+use std::net::SocketAddr;
+
+use connduit::config::{PathType, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::{AppState, serve};
+use http::Method;
+use support::MockUpstream;
+use tokio::net::TcpListener;
+
+fn config(upstream: &str, path: &str, path_type: PathType, strip_prefix: bool) -> ValidatedConfig {
+    ValidatedConfig {
+        address: "127.0.0.1:0".parse().expect("the test address parses"),
+        upstreams: vec![ValidatedUpstream {
+            id: "users".to_owned(),
+            url: url::Url::parse(upstream).expect("the test URL parses"),
+        }],
+        routes: vec![ValidatedRoute {
+            id: "users-api".to_owned(),
+            path: path.to_owned(),
+            path_type,
+            strip_prefix,
+            methods: vec![Method::GET],
+            upstream: "users".to_owned(),
+        }],
+    }
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .build()
+        .expect("the test client builds")
+}
+
+async fn start(config: ValidatedConfig) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the address");
+    tokio::spawn(serve(listener, AppState::new(config, client())));
+    address
+}
+
+async fn get(address: SocketAddr, path: &str) -> reqwest::Response {
+    reqwest::get(format!("http://{address}{path}"))
+        .await
+        .expect("the gateway answers")
+}
+
+/// The request line the upstream received.
+fn forwarded(upstream: &MockUpstream) -> String {
+    upstream
+        .requests()
+        .first()
+        .cloned()
+        .expect("the upstream received a request")
+}
+
+#[tokio::test]
+async fn a_nested_prefix_is_removed_and_the_query_is_kept() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), "/api", PathType::Prefix, true)).await;
+
+    let response = get(address, "/api/users/7?x=1&y=two").await;
+    assert_eq!(response.status(), 200);
+
+    let request = forwarded(&upstream);
+    assert!(
+        request.starts_with("GET /users/7?x=1&y=two HTTP/1.1"),
+        "got: {request}"
+    );
+}
+
+#[tokio::test]
+async fn the_bare_prefix_becomes_the_root() {
+    let upstream = MockUpstream::builder().body("ok").connections(2).start();
+    let address = start(config(&upstream.url(), "/api", PathType::Prefix, true)).await;
+
+    assert_eq!(get(address, "/api").await.status(), 200);
+    assert_eq!(get(address, "/api/").await.status(), 200);
+
+    let requests = upstream.requests();
+    assert!(
+        requests[0].starts_with("GET / HTTP/1.1"),
+        "got: {}",
+        requests[0]
+    );
+    assert!(
+        requests[1].starts_with("GET / HTTP/1.1"),
+        "got: {}",
+        requests[1]
+    );
+}
+
+#[tokio::test]
+async fn an_exact_match_becomes_the_root() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), "/api/users", PathType::Exact, true)).await;
+
+    assert_eq!(get(address, "/api/users").await.status(), 200);
+
+    let request = forwarded(&upstream);
+    assert!(request.starts_with("GET / HTTP/1.1"), "got: {request}");
+}
+
+#[tokio::test]
+async fn the_default_forwards_the_path_unchanged() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), "/api", PathType::Prefix, false)).await;
+
+    assert_eq!(get(address, "/api/users/7").await.status(), 200);
+
+    let request = forwarded(&upstream);
+    assert!(
+        request.starts_with("GET /api/users/7 HTTP/1.1"),
+        "got: {request}"
+    );
+}
+
+#[tokio::test]
+async fn an_exact_route_without_stripping_forwards_its_own_path() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(
+        &upstream.url(),
+        "/api/users",
+        PathType::Exact,
+        false,
+    ))
+    .await;
+
+    assert_eq!(get(address, "/api/users").await.status(), 200);
+
+    let request = forwarded(&upstream);
+    assert!(
+        request.starts_with("GET /api/users HTTP/1.1"),
+        "got: {request}"
+    );
+}
