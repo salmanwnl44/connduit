@@ -47,6 +47,8 @@ pub struct ValidatedUpstream {
     pub id: String,
     /// Parsed origin URL. The path is always `/`.
     pub url: Url,
+    /// Whether the inbound `Host` is preserved instead of rewritten.
+    pub preserve_host: bool,
 }
 
 /// A route whose path, methods, and upstream reference are valid.
@@ -374,6 +376,7 @@ fn validate_upstreams(
                 Ok(url) => parsed.push(ValidatedUpstream {
                     id: upstream.id.clone(),
                     url,
+                    preserve_host: upstream.preserve_host,
                 }),
                 Err(message) => errors.push(ValidationError::new(
                     format!("upstreams[{index}].targets[0].url"),

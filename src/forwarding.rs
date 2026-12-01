@@ -1,11 +1,12 @@
-//! Upstream HTTP client and request construction.
+//! Upstream HTTP client, target construction, header policy, and body streaming.
 //!
-//! The client and the target-URI builder exist so far. Header filtering, body
-//! streaming, and the response-header deadline arrive in the following M04
-//! issues.
+//! The client is built once and shared. Target construction takes the normalized
+//! path, header filtering enforces the hop-by-hop and forwarding contract, and
+//! bodies are wrapped as streams in both directions.
 
 use http::Uri;
 use reqwest::Client;
+use std::net::IpAddr;
 use url::Url;
 
 use http::header::{
@@ -235,16 +236,124 @@ fn with_via(headers: &mut HeaderMap, incoming: &HeaderMap) {
     }
 }
 
+/// What the request-header filter needs to know about its origin and target.
+#[derive(Debug, Clone, Copy)]
+pub struct ForwardContext<'a> {
+    /// Configured upstream origin. Its authority becomes the `Host` unless the
+    /// inbound value is preserved.
+    pub target: &'a Url,
+    /// Address of the client that connected.
+    pub peer: IpAddr,
+    /// Whether `peer` is a configured trusted proxy.
+    pub trusted: bool,
+    /// Whether the inbound `Host` is kept instead of rewritten.
+    pub preserve_host: bool,
+}
+
+/// `X-Forwarded-For`, which has no constant in `http`.
+fn x_forwarded_for() -> HeaderName {
+    HeaderName::from_static("x-forwarded-for")
+}
+
+fn x_forwarded_proto() -> HeaderName {
+    HeaderName::from_static("x-forwarded-proto")
+}
+
+fn x_forwarded_host() -> HeaderName {
+    HeaderName::from_static("x-forwarded-host")
+}
+
+fn forwarded() -> HeaderName {
+    HeaderName::from_static("forwarded")
+}
+
 /// Filters inbound request headers before forwarding.
 ///
 /// Drops hop-by-hop headers, every header nominated by `Connection`, and the
-/// inbound `Host`, then appends `Via`. The upstream authority comes from
-/// configuration, never from the client.
+/// inbound `Host`; then sets the upstream `Host`, generates forwarding
+/// metadata, and appends `Via`.
+///
+/// Inbound `Forwarded` and `X-Forwarded-*` values are overwritten unless the
+/// peer is a trusted proxy, because an untrusted client must not be able to
+/// claim an identity or a protocol it did not use.
 #[must_use]
-pub fn filter_request_headers(headers: &HeaderMap) -> HeaderMap {
+pub fn filter_request_headers(headers: &HeaderMap, context: &ForwardContext<'_>) -> HeaderMap {
     let mut filtered = filter(headers, true);
+
+    // Host policy: the configured target wins unless preservation is explicit.
+    let host = if context.preserve_host {
+        headers.get(HOST).cloned()
+    } else {
+        None
+    };
+    let host = host.or_else(|| authority_value(context.target));
+
+    if let Some(host) = host {
+        filtered.insert(HOST, host);
+    }
+
+    with_forwarded(&mut filtered, headers, context);
     with_via(&mut filtered, headers);
     filtered
+}
+
+/// Rewrites the forwarding metadata from what this hop actually observed.
+fn with_forwarded(filtered: &mut HeaderMap, incoming: &HeaderMap, context: &ForwardContext<'_>) {
+    // A trusted proxy's existing list is extended; anything else starts fresh.
+    let inherited = if context.trusted {
+        incoming
+            .get_all(x_forwarded_for())
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(", ")
+    } else {
+        String::new()
+    };
+    let forwarded_for = if inherited.is_empty() {
+        context.peer.to_string()
+    } else {
+        format!("{inherited}, {}", context.peer)
+    };
+    if let Ok(value) = HeaderValue::from_str(&forwarded_for) {
+        filtered.insert(x_forwarded_for(), value);
+    }
+
+    // The client connection is plaintext HTTP in v0.1.0, so this is the truth
+    // regardless of what an untrusted client claimed.
+    let proto = if context.trusted {
+        incoming
+            .get(x_forwarded_proto())
+            .cloned()
+            .unwrap_or_else(|| HeaderValue::from_static("http"))
+    } else {
+        HeaderValue::from_static("http")
+    };
+    filtered.insert(x_forwarded_proto(), proto);
+
+    // The host the client addressed, which is what a backend needs to build
+    // absolute links. Trusted proxies may already have set it.
+    let forwarded_host = if context.trusted {
+        incoming
+            .get(x_forwarded_host())
+            .cloned()
+            .or_else(|| incoming.get(HOST).cloned())
+    } else {
+        incoming.get(HOST).cloned()
+    };
+    if let Some(value) = forwarded_host {
+        filtered.insert(x_forwarded_host(), value);
+    }
+
+    // RFC 7239 `Forwarded` is only meaningful from a proxy we trust.
+    if !context.trusted {
+        filtered.remove(forwarded());
+    }
+}
+
+/// The configured target's authority as a header value.
+fn authority_value(target: &Url) -> Option<HeaderValue> {
+    HeaderValue::from_str(target.authority()).ok()
 }
 
 /// Filters upstream response headers before relaying them downstream.
@@ -295,8 +404,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::{
-        build_client, build_upstream_uri, filter_request_headers, filter_response_headers,
-        stream_body,
+        ForwardContext, build_client, build_upstream_uri, filter_response_headers, stream_body,
     };
     use http::{
         HeaderMap, HeaderValue,
@@ -321,6 +429,26 @@ mod tests {
     }
     fn origin() -> url::Url {
         url::Url::parse("http://127.0.0.1:3001").expect("the test origin parses")
+    }
+
+    /// Calls the real filter with a default context, so existing cases stay
+    /// focused on one header rule each.
+    fn filter_request_headers(headers: &HeaderMap) -> HeaderMap {
+        super::filter_request_headers(headers, &context())
+    }
+
+    fn context() -> ForwardContext<'static> {
+        context_with(false, false)
+    }
+
+    fn context_with(trusted: bool, preserve_host: bool) -> ForwardContext<'static> {
+        static TARGET: std::sync::OnceLock<url::Url> = std::sync::OnceLock::new();
+        ForwardContext {
+            target: TARGET.get_or_init(origin),
+            peer: "127.0.0.1".parse().expect("the test peer parses"),
+            trusted,
+            preserve_host,
+        }
     }
 
     async fn redirect_once() -> (String, tokio::task::JoinHandle<()>) {
@@ -472,10 +600,31 @@ mod tests {
         ]));
 
         let remaining: Vec<&str> = filtered.keys().map(http::HeaderName::as_str).collect();
+        let hop_by_hop = [
+            "connection",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "proxy-connection",
+            "te",
+            "trailer",
+            "transfer-encoding",
+            "content-length",
+            "upgrade",
+        ];
+
+        assert!(
+            remaining.iter().all(|name| !hop_by_hop.contains(name)),
+            "a hop-by-hop header survived, got {filtered:?}"
+        );
         assert_eq!(
-            remaining,
-            ["via"],
-            "only the appended Via entry should survive, got {filtered:?}"
+            remaining.iter().filter(|name| **name == "via").count(),
+            1,
+            "exactly one Via entry is appended"
+        );
+        assert!(
+            filtered.contains_key(HOST),
+            "Host is rewritten, not simply dropped"
         );
     }
 
@@ -510,10 +659,65 @@ mod tests {
     }
 
     #[test]
-    fn does_not_forward_the_inbound_host() {
+    fn rewrites_the_inbound_host_to_the_target_authority() {
         let filtered = filter_request_headers(&headers(&[("host", "evil.example")]));
 
-        assert!(!filtered.contains_key(HOST));
+        assert_eq!(
+            filtered.get(HOST).expect("Host is set"),
+            "127.0.0.1:3001",
+            "the configured target must win"
+        );
+    }
+
+    #[test]
+    fn preserves_the_inbound_host_when_configured() {
+        let filtered = super::filter_request_headers(
+            &headers(&[("host", "client.example")]),
+            &context_with(false, true),
+        );
+
+        assert_eq!(filtered.get(HOST).expect("Host is set"), "client.example");
+    }
+
+    #[test]
+    fn overwrites_forwarded_metadata_from_an_untrusted_peer() {
+        let filtered = filter_request_headers(&headers(&[
+            ("host", "client.example"),
+            ("x-forwarded-for", "1.2.3.4"),
+            ("x-forwarded-proto", "https"),
+            ("forwarded", "for=1.2.3.4"),
+        ]));
+
+        assert_eq!(filtered.get("x-forwarded-for").expect("XFF"), "127.0.0.1");
+        assert_eq!(filtered.get("x-forwarded-proto").expect("XFP"), "http");
+        assert_eq!(
+            filtered.get("x-forwarded-host").expect("XFH"),
+            "client.example"
+        );
+        assert!(
+            !filtered.contains_key("forwarded"),
+            "an untrusted Forwarded header must not survive"
+        );
+    }
+
+    #[test]
+    fn extends_forwarded_metadata_from_a_trusted_peer() {
+        let filtered = super::filter_request_headers(
+            &headers(&[
+                ("host", "client.example"),
+                ("x-forwarded-for", "1.2.3.4"),
+                ("x-forwarded-proto", "https"),
+                ("forwarded", "for=1.2.3.4"),
+            ]),
+            &context_with(true, false),
+        );
+
+        assert_eq!(
+            filtered.get("x-forwarded-for").expect("XFF"),
+            "1.2.3.4, 127.0.0.1"
+        );
+        assert_eq!(filtered.get("x-forwarded-proto").expect("XFP"), "https");
+        assert_eq!(filtered.get("forwarded").expect("Forwarded"), "for=1.2.3.4");
     }
 
     #[test]

@@ -24,6 +24,7 @@ fn config() -> ValidatedConfig {
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+            preserve_host: false,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -133,6 +134,7 @@ async fn content_length_with_transfer_encoding_never_reaches_the_upstream_ambigu
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse(&upstream.url()).expect("upstream URL"),
+            preserve_host: false,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

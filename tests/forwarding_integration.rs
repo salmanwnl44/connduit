@@ -111,10 +111,12 @@ fn config_with(users: &SocketAddr, catalog: &SocketAddr) -> ValidatedConfig {
             ValidatedUpstream {
                 id: "users".to_owned(),
                 url: url::Url::parse(&format!("http://{users}")).expect("users URL"),
+                preserve_host: false,
             },
             ValidatedUpstream {
                 id: "catalog".to_owned(),
                 url: url::Url::parse(&format!("http://{catalog}")).expect("catalog URL"),
+                preserve_host: false,
             },
         ],
         routes: vec![

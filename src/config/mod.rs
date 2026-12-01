@@ -102,6 +102,9 @@ pub struct AdminConfig {
 pub struct UpstreamConfig {
     /// Stable identifier referenced by routes.
     pub id: String,
+    /// Keep the inbound `Host` instead of rewriting it to the target authority.
+    #[serde(default)]
+    pub preserve_host: bool,
     /// Per-upstream in-flight limit.
     #[serde(default)]
     pub max_in_flight: Option<usize>,
@@ -398,6 +401,7 @@ strip_prefix = true
         assert_eq!(config.listeners[0].trusted_proxies, ["10.0.0.0/8"]);
         assert_eq!(config.limits.max_request_body, "10MiB");
         assert_eq!(config.upstreams[0].max_in_flight, Some(50));
+        assert!(!config.upstreams[0].preserve_host, "default is false");
         assert_eq!(config.upstreams[0].queue_wait.as_deref(), Some("250ms"));
         assert_eq!(config.upstreams[0].targets[0].url, "http://127.0.0.1:3001");
         assert_eq!(config.routes[0].matching.path_type, PathType::Exact);
