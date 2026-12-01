@@ -82,6 +82,11 @@ Bodies are `{"error":{"code":"...","message":"..."}}`. A malformed HTTP message
 rejected by the HTTP library before it reaches the gateway is not guaranteed a
 JSON body.
 
+Paths are normalized once, before routing, and the same value is forwarded: dot
+segments are resolved, repeated slashes are preserved, and `%2F`, `%5C`, NUL, or
+invalid percent encoding is refused with `400`. See
+[`docs/operations/PATH_NORMALIZATION.md`](docs/operations/PATH_NORMALIZATION.md).
+
 ## Not in this version
 
 TLS termination, upstream TLS, authentication, rate limiting, load balancing,
