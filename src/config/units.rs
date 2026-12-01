@@ -50,7 +50,21 @@ impl Cidr {
 /// unit, is zero, or does not fit in a [`Duration`].
 pub fn parse_duration(value: &str) -> Result<Duration, String> {
     let (amount, unit) = split_amount(value)?;
+    scale_duration(amount, unit)
+}
 
+/// Parses a duration where zero is meaningful, such as an upstream queue wait.
+///
+/// # Errors
+///
+/// Returns a message when the value is empty, lacks a unit, uses an unknown
+/// unit, or does not fit in a [`Duration`].
+pub fn parse_duration_allow_zero(value: &str) -> Result<Duration, String> {
+    let (amount, unit) = split_amount_allow_zero(value)?;
+    scale_duration(amount, unit)
+}
+
+fn scale_duration(amount: u64, unit: &str) -> Result<Duration, String> {
     let millis_per_unit = match unit {
         "ms" => 1,
         "s" => 1_000,
@@ -145,6 +159,17 @@ pub fn parse_cidr(value: &str) -> Result<Cidr, String> {
 
 /// Splits `<digits><unit>` and rejects zero and non-numeric amounts.
 fn split_amount(value: &str) -> Result<(u64, &str), String> {
+    let (amount, unit) = split_amount_allow_zero(value)?;
+
+    if amount == 0 {
+        return Err("must be greater than zero".to_owned());
+    }
+
+    Ok((amount, unit))
+}
+
+/// Splits `<digits><unit>` and rejects non-numeric amounts.
+fn split_amount_allow_zero(value: &str) -> Result<(u64, &str), String> {
     let value = value.trim();
 
     if value.is_empty() {
@@ -166,10 +191,6 @@ fn split_amount(value: &str) -> Result<(u64, &str), String> {
     let amount = number
         .parse::<u64>()
         .map_err(|_| format!("number is too large: \"{number}\""))?;
-
-    if amount == 0 {
-        return Err("must be greater than zero".to_owned());
-    }
 
     Ok((amount, unit))
 }
@@ -209,7 +230,7 @@ fn as_bits(address: IpAddr) -> (u128, u8) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_cidr, parse_duration, parse_size};
+    use super::{parse_cidr, parse_duration, parse_duration_allow_zero, parse_size};
     use std::time::Duration;
 
     #[test]
@@ -228,6 +249,16 @@ mod tests {
                 "\"{value}\" must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn a_zero_duration_is_allowed_only_where_documented() {
+        assert!(parse_duration("0s").is_err());
+        assert_eq!(parse_duration_allow_zero("0s"), Ok(Duration::from_secs(0)));
+        assert_eq!(
+            parse_duration_allow_zero("250ms"),
+            Ok(Duration::from_millis(250))
+        );
     }
 
     #[test]

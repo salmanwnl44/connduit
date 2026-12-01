@@ -8,7 +8,9 @@ use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
-use connduit::config::{PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream};
+use connduit::config::{
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+};
 use connduit::{AppState, serve};
 use http::Method;
 use reqwest::StatusCode;
@@ -107,17 +109,22 @@ fn config_with(users: &SocketAddr, catalog: &SocketAddr) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         timeouts: Timeouts::default(),
+        limits: Limits::default(),
         trusted_proxies: Vec::new(),
         upstreams: vec![
             ValidatedUpstream {
                 id: "users".to_owned(),
                 url: url::Url::parse(&format!("http://{users}")).expect("users URL"),
                 preserve_host: false,
+                max_in_flight: None,
+                queue_wait: std::time::Duration::ZERO,
             },
             ValidatedUpstream {
                 id: "catalog".to_owned(),
                 url: url::Url::parse(&format!("http://{catalog}")).expect("catalog URL"),
                 preserve_host: false,
+                max_in_flight: None,
+                queue_wait: std::time::Duration::ZERO,
             },
         ],
         routes: vec![

@@ -8,7 +8,8 @@ mod support;
 use std::net::SocketAddr;
 
 use connduit::config::{
-    PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream, units::parse_cidr,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    units::parse_cidr,
 };
 use connduit::{AppState, serve};
 use http::Method;
@@ -19,6 +20,7 @@ fn config(upstream: &str, trusted: &[&str], preserve_host: bool) -> ValidatedCon
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         timeouts: Timeouts::default(),
+        limits: Limits::default(),
         trusted_proxies: trusted
             .iter()
             .map(|cidr| parse_cidr(cidr).expect("the test CIDR parses"))
@@ -27,6 +29,8 @@ fn config(upstream: &str, trusted: &[&str], preserve_host: bool) -> ValidatedCon
             id: "users".to_owned(),
             url: url::Url::parse(upstream).expect("the test URL parses"),
             preserve_host,
+            max_in_flight: None,
+            queue_wait: std::time::Duration::ZERO,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

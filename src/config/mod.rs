@@ -17,7 +17,7 @@ pub mod units;
 pub mod validation;
 
 pub use validation::{
-    Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream, ValidationError,
+    Limits, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream, ValidationError,
     format_validation_errors, validate_config,
 };
 /// The only supported schema version.
