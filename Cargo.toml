@@ -11,7 +11,7 @@ homepage = "https://github.com/salmanwnl44/connduit#readme"
 readme = "README.md"
 keywords = ["api-gateway", "reverse-proxy", "http", "proxy", "rust"]
 categories = ["network-programming", "web-programming::http-server"]
-publish = ["crates.io"]
+publish = ["crates-io"]
 
 # The crate ships the source, the tests, and the documents a user of the library
 # or the binary needs. Repository-only material (CI, engineering docs, the npm
