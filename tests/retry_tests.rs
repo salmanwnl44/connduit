@@ -102,6 +102,7 @@ async fn one_retry_recovers_a_bodyless_request() {
 
     assert_eq!(response.status(), 200);
     assert_eq!(state.upstream().retries(), 1, "exactly one retry");
+    assert_eq!(state.counters().snapshot().retries_total, 1);
 
     let _ = backend.join();
 }
