@@ -1,0 +1,10 @@
+target
+.git
+.github
+docs
+npm
+tests
+benches
+fuzz
+versions
+*.md
