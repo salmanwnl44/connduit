@@ -23,6 +23,9 @@ fn config(
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         trusted_proxies: Vec::new(),
         timeouts: Timeouts::default(),
+        admin_address: "127.0.0.1:9901"
+            .parse()
+            .expect("the test admin address parses"),
         limits: Limits {
             max_in_flight: global,
             ..Limits::default()
