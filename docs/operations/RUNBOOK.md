@@ -1,26 +1,32 @@
-# Operations Runbook
+# Operations runbook
 
-**Status:** Baseline — thresholds are proposed until ratified in `DESIGN.md`
-**Owner:** Maintainer
-**Audience:** On-call operator
+**Status:** v0.1.0
+**Audience:** on-call operator
+**Rule:** every behaviour described here exists and is tested; the test is named
+so it can be re-run.
 
-This runbook is for the person responding to an alert. It assumes the gateway is deployed and observable. If a step requires information that does not exist, that is a telemetry gap and a follow-up action.
+This replaces the v0.0.1 baseline. Claims that no longer hold for v0.1.0 —
+OTLP traces, `/live` and `/ready`, certificate rotation, dashboards — are gone.
+The endpoint names are `/livez`, `/readyz`, and `/stats`.
 
 ---
 
 ## 1. Service overview
 
-| Item | Value |
+| Item | v0.1.0 value |
 |---|---|
-| Service | Connduit API gateway |
-| Criticality | Tier 1 — on the request path for all downstream services |
-| Repository | `github.com/salmanwnl44/connduit` |
-| Runtime | Rust, async, multi-threaded |
-| State | Stateless (no database); configuration is loaded at startup |
-| Health | `/live` (process), `/ready` (config + listener) |
-| Dashboards | Golden signals, routing, upstreams, resources |
-| Logs | Structured JSON to stdout |
-| Traces | W3C `traceparent`; OTLP export |
+| Service | Connduit HTTP reverse proxy |
+| Criticality | Tier 1 — on the request path |
+| Runtime | Rust, async, multi-threaded, one process |
+| State | Stateless; configuration is loaded at startup |
+| Liveness | `GET /livez` on the admin listener |
+| Readiness | `GET /readyz` on the admin listener |
+| Statistics | `GET /stats` on the admin listener |
+| Logs | One JSON object per line on stderr |
+| Traces | **Not implemented** in v0.1.0 |
+
+The admin listener is loopback-only by default. See
+`docs/security/ADMIN_EXPOSURE.md` before changing that.
 
 ---
 
@@ -28,206 +34,216 @@ This runbook is for the person responding to an alert. It assumes the gateway is
 
 When paged, answer these before changing anything:
 
-1. **What changed?** Recent deploy, config change, certificate rotation, upstream change, traffic spike.
-2. **What is the blast radius?** Global, one route, one upstream, one region.
-3. **Which signal fired?** Errors, latency, saturation, or a dependency.
-4. **Is the gateway or the upstream responsible?** Compare gateway overhead with upstream TTFB.
-5. **What is the safest mitigation?** Rollback, drain, limit, failover, or wait.
+1. **What changed?** Deploy, configuration change, upstream change, traffic
+   spike.
+2. **What is the blast radius?** One route, one upstream, or every request.
+3. **Which signal fired?** Errors, latency, capacity, or a dependency.
+4. **Is the gateway or the upstream responsible?** Compare `duration_ms` with
+   the `outcome`; `upstream_timeout` points at the backend, `forwarded` points
+   past the gateway.
+5. **What is the safest mitigation?** Drain, raise a limit, roll back the
+   configuration, or wait.
 
-Record the timeline as you go. Memory is unreliable under pressure.
-
----
-
-## 3. SLOs (proposed)
-
-| SLI | Target | Window | Alert |
-|---|---|---|---|
-| Availability (non-5xx) | 99.9% | 30 days | Burn rate > 14.4× for 1h |
-| Gateway overhead p99 | < 5 ms | 30 days | > 2× baseline for 10 min |
-| Upstream TTFB p99 | < 250 ms | 30 days | > 2× baseline for 10 min |
-| Config load success | 100% | per deploy | Any failure |
-
-These are placeholders until ratified. Do not treat them as contractual.
+Record the timeline as you go.
 
 ---
 
-## 4. Health checks
+## 3. Validate and start
 
 ```bash
-curl -fsS http://127.0.0.1:<port>/live
-curl -fsS http://127.0.0.1:<port>/ready
+connduit validate --config /etc/connduit/connduit.toml
+connduit --config /etc/connduit/connduit.toml
 ```
 
-| Result | Meaning | Action |
-|---|---|---|
-| `/live` fails | Process or runtime unhealthy | Restart; inspect crash logs |
-| `/live` passes, `/ready` fails | Config invalid, listener not bound, or shutting down | Inspect startup logs; do not restart blindly |
-| Both pass, traffic fails | Upstream, network, or routing issue | Check upstream and route metrics |
+| Exit | Meaning |
+|---:|---|
+| 0 | valid / clean stop |
+| 1 | startup or runtime failure that is not configuration |
+| 2 | usage error |
+| 3 | missing, malformed, or semantically invalid configuration |
 
-Health endpoints must not depend on upstreams. A healthy gateway with a broken upstream is still "live and ready"; the error rate tells the real story.
+Validation never binds. Diagnostics name the file, the field path, and a line
+when it is unambiguous:
 
----
+```text
+connduit: configuration is invalid in `/etc/connduit/connduit.toml`:
+  listeners[0].address: invalid socket address "localhost"; expected host:port (line 5)
+```
 
-## 5. Alert playbooks
+Startup order: validate → build client → bind public → bind admin → log
+`listening`. Either bind failing exits 1 with `cannot bind to <address>`.
 
-### 5.1 High error rate (5xx)
-
-**Symptoms:** `connduit_http_requests_total{status_class="5xx"}` above threshold; user reports.
-
-1. Check the deploy timeline. If a deploy preceded the spike, roll back first, diagnose second.
-2. Split by route and upstream. Is it global or isolated?
-3. Check upstream health and connect errors. If upstream is failing, the gateway is a victim, not the cause.
-4. Check for a config change or certificate expiry.
-5. Check saturation: in-flight requests, FD usage, pool wait.
-6. If the cause is unknown and impact is high, roll back to the last known-good version.
-
-**Do not:** restart repeatedly without capturing logs; disable limits to "see if it helps".
+The full rule set is [`CONFIG_VALIDATION.md`](CONFIG_VALIDATION.md).
 
 ---
 
-### 5.2 Latency regression
+## 4. Logs and correlation
 
-1. Compare gateway overhead (request duration minus upstream TTFB) with the baseline.
-2. If overhead is flat and TTFB is up, the upstream is slow. Escalate to the upstream owner.
-3. If overhead is up, check pool wait, CPU, lock contention, and allocation pressure.
-4. Check for a recent config change that added routes or upstreams.
-5. If p99 is isolated to one route, inspect that route's upstream and timeouts.
+A request produces one `request completed` event:
 
----
-
-### 5.3 File-descriptor exhaustion
-
-**Symptoms:** `connduit_open_file_descriptors` > 90% of budget; accept errors; `EMFILE` in logs.
-
-1. Confirm the process limit (`ulimit -n`) matches the configured budget.
-2. Check for connection leaks: pool checked-out vs. returned, long-lived idle connections.
-3. Check upstream half-closed connections and missing timeouts.
-4. Reduce in-flight limits temporarily to protect the process.
-5. Restart only as a last resort; capture a heap/FD snapshot first if possible.
-
----
-
-### 5.4 Pool saturation
-
-1. Check upstream latency and error rate. A slow upstream holds connections.
-2. Check pool size and wait time. Is the pool too small for the traffic, or is traffic abnormal?
-3. Check for connection churn: stale connections, TLS handshake failures, DNS issues.
-4. Increase the pool only if the upstream can handle it; otherwise shed load.
-5. Verify that retries are not amplifying the load.
-
----
-
-### 5.5 Memory growth
-
-1. Confirm growth is real and not a sawtooth from allocator behavior.
-2. Check in-flight requests and body buffering. A streaming bug can retain bodies.
-3. Check pool and buffer bounds.
-4. Capture a profile if the tooling is available.
-5. If growth is unbounded, roll back and reproduce in staging.
-
----
-
-### 5.6 Configuration load failure
-
-1. Read the startup error; it should identify the key and the reason.
-2. Validate the config against the schema.
-3. If reload is supported, confirm the previous snapshot is still active.
-4. Fix the config and reload; do not restart into a known-bad config.
-5. Add the failing case to the config test suite.
-
----
-
-### 5.7 Certificate expiry
-
-1. Confirm the expiry date and the affected listener.
-2. Rotate the certificate and reload.
-3. Verify the served chain and expiry.
-4. Confirm the alert resets.
-5. Add the rotation to the maintenance calendar.
-
----
-
-### 5.8 Upstream outage
-
-1. Confirm the upstream is down, not the network path.
-2. Check whether failover is configured and whether it is safe to use.
-3. If no failover, return a defined `503` with a stable error code; do not retry aggressively.
-4. Communicate the dependency outage to the upstream owner.
-5. After recovery, verify latency and error rate return to baseline.
-
----
-
-## 6. Deploy and rollback
-
-### Deploy
-
-1. Confirm the artifact is the reviewed release and the checksum matches.
-2. Confirm the config is valid and compatible with the new version.
-3. Deploy to one instance or a canary first.
-4. Verify `/ready`, error rate, latency, and saturation for the observation window.
-5. Promote progressively. Stop on SLO burn.
-
-### Rollback
-
-1. Identify the last known-good artifact and config.
-2. Roll back the binary first; config rollback only if the old binary requires it.
-3. Verify `/ready` and the golden signals.
-4. Record the rollback time and reason.
-5. Preserve logs and traces from the failed version before cleanup.
-
-**Target:** rollback decision within 5 minutes; completed within 15 minutes.
-
----
-
-## 7. Scaling
-
-- Scale horizontally when CPU or in-flight requests are the bottleneck and the upstream can handle more connections.
-- Scale the pool only with upstream agreement; a larger pool can worsen an upstream outage.
-- Do not scale to compensate for a leak; fix the leak.
-- Record the scaling decision and its effect.
-
----
-
-## 8. Maintenance
-
-- Certificate rotation: before 14 days remaining.
-- Dependency updates: weekly review; security updates immediately.
-- Config review: before every change; validate in staging.
-- Runbook review: quarterly and after every incident.
-- Alert review: quarterly; delete alerts nobody acts on.
-
----
-
-## 9. Escalation
-
-| Situation | Escalate to |
+| Field | Meaning |
 |---|---|
-| Gateway defect or crash | Maintainer |
-| Upstream outage | Upstream owner |
-| Network or DNS | Platform/network team |
-| Security incident | Security contact per `SECURITY.md` |
-| Data exposure | Security + privacy owner |
-| Prolonged outage | Incident commander per `INCIDENT_RESPONSE.md` |
+| `request_id` | also returned as `X-Request-Id` |
+| `route_id` | matched route, or `-` |
+| `method`, `status`, `duration_ms` | what happened |
+| `outcome` | `forwarded`, `forwarded_after_retry`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented` |
 
-Escalate early. A second pair of eyes is cheaper than a longer outage.
+Paths, queries, headers, and bodies are never logged. Credentials, cookies, and
+query values cannot leak through a line
+(`tests/security/log_contract.rs`).
 
----
-
-## 10. Post-incident
-
-- Preserve logs, metrics, traces, and the exact versions involved.
-- Write a timeline before the details fade.
-- Follow `INCIDENT_RESPONSE.md` for the postmortem.
-- Add a regression test or a telemetry improvement for every actionable finding.
-- Update this runbook if a step was missing or wrong.
+The writer is bounded. When the queue is full, lines are **dropped and
+counted**; the count is `log_drops_total` on `/stats`.
 
 ---
 
-## 11. Known gaps
+## 5. Health and drain
 
-- SLO thresholds are proposed, not ratified.
-- No production deployment exists yet.
-- The configuration format and reload semantics are undecided.
-- The observability exporter is undecided.
+| Endpoint | Accepting | Draining |
+|---|---|---|
+| `/livez` | `200 ok` | `200 ok` |
+| `/readyz` | `200 ready` | `503 draining` |
+| `/stats` | `200` | `200` |
 
-Each gap is tracked in `ARCHITECTURE.md` §14 and `docs/engineering/BOOTSTRAP_AUDIT.md`.
+On `SIGTERM` or Ctrl+C:
+
+1. readiness flips to false **before** the public listener is notified;
+2. the public listener stops accepting;
+3. in-flight requests get up to **10 s** (`DRAIN_TIMEOUT`);
+4. the admin listener stays up during the window so `/readyz` is observable;
+5. exit 0.
+
+Over the bound the process exits non-zero with
+`graceful shutdown exceeded its 10s drain bound`. Treat that as an incident
+(`tests/server_tests.rs::draining_is_bounded`).
+
+A load balancer should stop sending traffic when `/readyz` returns 503.
+
+---
+
+## 6. Counters and alerting
+
+`/stats` returns readiness, uptime, and the bounded counters:
+
+```json
+{
+  "ready": true,
+  "uptime_seconds": 3600,
+  "requests_total": 1000,
+  "retries_total": 2,
+  "capacity_rejections_total": 0,
+  "log_drops_total": 0,
+  "outcomes": [{"outcome": "forwarded", "count": 997}]
+}
+```
+
+| Counter | Meaning | Alert |
+|---|---|---|
+| `requests_total` | requests entering the handler | rate anomaly only |
+| `outcomes[]` | fixed per-outcome counts | sustained `internal_error` |
+| `retries_total` | stale-connection retries | a spike means a backend closes pooled connections |
+| `capacity_rejections_total` | 503 refusals | sustained: limits too low or a flood |
+| `log_drops_total` | dropped log lines | **any** increase: audit data is being lost |
+
+---
+
+## 7. Playbooks
+
+### 7.1 High 5xx (`internal_error`)
+
+1. Check the `outcome` distribution: is it one route or all?
+2. `internal_error` means the gateway itself — capture the startup log and the
+   affected `request_id`.
+3. Roll back the configuration if it changed recently (restart with the previous
+   file; there is no hot reload).
+
+### 7.2 Latency regression
+
+1. Compare `duration_ms` before and after the change.
+2. Split by `outcome`: `upstream_timeout` blames the backend;
+   `forwarded` with high duration blames the stream.
+3. Check `retries_total`; retries add a second attempt.
+4. Check `capacity_rejections_total`; a flood of 503s looks like latency to
+   callers.
+
+### 7.3 Capacity refusals (`503 capacity_exceeded`)
+
+1. `capacity_rejections_total` confirms the cause.
+2. Decide: raise `limits.max_in_flight` (global) or the upstream
+   `max_in_flight`, or set a non-zero `queue_wait` for that upstream.
+3. Raising limits without checking the descriptor budget fails validation when
+   `max_connections` exceeds it (`docs/operations/CONFIG_VALIDATION.md`).
+
+### 7.4 File-descriptor exhaustion
+
+The connection limit is validated against `max(detected RLIMIT_NOFILE, 4096) -
+32`. Symptoms: accept errors, connection resets, rising 502s.
+
+1. Confirm the process limit: the startup log reports `max_connections`.
+2. Raise the unit's `LimitNOFILE` before raising `limits.max_connections`.
+3. Restart; the validation will accept the new pair if the budget allows it.
+
+### 7.5 Log drops
+
+`log_drops_total` increasing means the bounded queue overflowed. Audit data is
+missing.
+
+1. Check whether the process is in a request storm.
+2. Reduce log volume only by reducing traffic or raising `logs` capacity in a
+   future release; v0.1.0 has a fixed queue.
+
+### 7.6 Configuration load failure (exit 3)
+
+Read the diagnostic. It names the file, the field path, and often the line.
+Common causes: schema `version = 1` (see
+`docs/operations/migration-v0.0.1-to-v0.1.0.md`), a non-loopback admin address
+without `allow_remote = true`, or a duplicate id.
+
+### 7.7 Upstream outage
+
+`upstream_connect` / `upstream_timeout` dominate.
+
+1. Confirm the target URL and resolution (`upstream_connect` includes DNS).
+2. Check `timeouts.upstream_connect` and `timeouts.upstream_ttfb`.
+3. The gateway does not retry timeouts or connect failures; a retry only
+   applies to one stale pooled connection.
+
+---
+
+## 8. Deploy and rollback
+
+**Deploy**
+
+1. `connduit validate --config <new>` on the host.
+2. Start the new process on new ports, or drain the old one first.
+3. Move traffic only after `/readyz` returns 200.
+
+**Rollback**
+
+1. Put the previous configuration file back.
+2. `SIGTERM` the current process and wait for exit 0.
+3. Start the previous binary/configuration; confirm `/readyz`.
+
+There is no hot reload: every configuration change is a restart.
+
+---
+
+## 9. Escalation and post-incident
+
+Escalate when:
+
+- the drain bound is exceeded twice in a row;
+- `log_drops_total` grows without a traffic explanation;
+- a 5xx persists after rollback;
+- validation rejects a file that was previously accepted.
+
+After the incident, record the timeline, the counter values, and the exact
+configuration diff. File a follow-up for every telemetry gap you hit.
+
+---
+
+## 10. Known gaps in v0.1.0
+
+No TLS, authentication, rate limiting, retries beyond one stale-connection
+attempt, caching, WebSockets, HTTP/2, hot reload, traces, or dashboards. The
+support matrix lands with the release checklist.
