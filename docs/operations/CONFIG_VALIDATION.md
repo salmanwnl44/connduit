@@ -43,6 +43,7 @@ reports its line.
 | Listener name | empty or duplicated | `listeners[i].name` |
 | Listener address | not `host:port` | `listeners[i].address` |
 | Admin address | not `host:port` | `admin.address` |
+| Admin exposure | non-loopback without `admin.allow_remote = true` | `admin.address` |
 | Address conflict | same port and equal or wildcard address | `admin.address` |
 | Limits | any cap is `0` | `limits.*` |
 | Body size | not `<n>B`/`KiB`/`MiB`/`GiB`, or zero | `limits.max_request_body` |
