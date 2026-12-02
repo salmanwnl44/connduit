@@ -1,0 +1,42 @@
+# Configuration used only by the container smoke test.
+#
+# The public listener and the admin listener bind all interfaces so the CI job
+# can reach them through published ports. The admin exposure is deliberate and
+# explicit, which is exactly what `allow_remote` exists for.
+
+version = 2
+
+[[listeners]]
+name = "public"
+address = "0.0.0.0:8080"
+
+[limits]
+max_connections = 1000
+max_in_flight = 800
+max_header_bytes = 16384
+max_header_count = 100
+max_request_body = "10MiB"
+
+[timeouts]
+client_header = "10s"
+upstream_connect = "5s"
+upstream_ttfb = "60s"
+read_idle = "60s"
+write_idle = "30s"
+
+[admin]
+address = "0.0.0.0:19901"
+allow_remote = true
+
+[[upstreams]]
+id = "users"
+[[upstreams.targets]]
+url = "http://127.0.0.1:3001"
+
+[[routes]]
+id = "users-api"
+methods = ["GET"]
+upstream = "users"
+[routes.match]
+path_type = "prefix"
+path = "/api/users"

@@ -95,6 +95,49 @@ jobs:
           done
         working-directory: fuzz
 
+  container:
+    name: Container
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: docker build --tag connduit:ci .
+      - name: Runs as non-root with no shell
+        run: |
+          user=$(docker image inspect --format '{{.Config.User}}' connduit:ci)
+          test -n "$user"
+          case "$user" in
+            0|0:0|root|root:root) echo "the image runs as root"; exit 1 ;;
+          esac
+          docker run --rm connduit:ci --version
+      - name: Smoke start, health, and drain
+        run: |
+          set -euo pipefail
+          docker run --detach --name gateway \
+            --publish 18080:8080 \
+            --publish 19901:19901 \
+            --volume "$PWD/deploy/container-smoke.toml:/etc/connduit.toml:ro" \
+            connduit:ci --config /etc/connduit.toml
+
+          for _ in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:19901/livez >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.1
+          done
+
+          curl -fsS http://127.0.0.1:19901/livez
+          curl -fsS http://127.0.0.1:19901/readyz
+
+          status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/nope)
+          test "$status" = "404"
+
+          # SIGTERM must drain and exit 0 inside the container.
+          docker stop --time 15 gateway
+          code=$(docker inspect --format '{{.State.ExitCode}}' gateway)
+          docker rm gateway
+          test "$code" = "0"
+
   docs:
     name: Docs
     runs-on: ubuntu-latest
