@@ -11,6 +11,8 @@
 
 use std::io::Write;
 use std::sync::Arc;
+
+pub mod counters;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 
@@ -19,6 +21,19 @@ use tracing_subscriber::EnvFilter;
 /// Queue depth used by the binary. Large enough for bursts, small enough to bound
 /// memory at roughly a few hundred kilobytes.
 pub const DEFAULT_QUEUE_CAPACITY: usize = 8192;
+
+/// Process-wide count of log lines dropped by the bounded queue.
+///
+/// There is one subscriber per process, so a static is the honest home for it;
+/// the per-subscriber [`DropCounter`] still exists for tests that install their
+/// own sink.
+static LOG_DROPS: AtomicU64 = AtomicU64::new(0);
+
+/// Returns how many log lines the process has dropped.
+#[must_use]
+pub fn log_drops() -> u64 {
+    LOG_DROPS.load(Ordering::Relaxed)
+}
 
 /// Counts lines dropped because the queue was full.
 #[derive(Debug, Clone)]
@@ -72,6 +87,7 @@ impl Write for BoundedWriter {
             Ok(()) => Ok(buffer.len()),
             Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
                 self.dropped.record();
+                LOG_DROPS.fetch_add(1, Ordering::Relaxed);
                 // Reporting success keeps `tracing` from writing its own error to
                 // stderr, which would itself be unbounded.
                 Ok(buffer.len())

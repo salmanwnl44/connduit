@@ -55,6 +55,7 @@ pub struct AppState {
     routes: routing::RouteTable,
     upstream: forwarding::Upstream,
     capacity: capacity::Capacity,
+    counters: Arc<telemetry::counters::Counters>,
 }
 
 impl AppState {
@@ -66,6 +67,7 @@ impl AppState {
     pub fn new(config: config::ValidatedConfig, client: reqwest::Client) -> Self {
         let header_timeout = config.timeouts.upstream_ttfb;
         let capacity = capacity::Capacity::new(&config.limits, &config.upstreams);
+        let counters = Arc::new(telemetry::counters::Counters::new());
         let routes = config
             .routes
             .iter()
@@ -87,6 +89,7 @@ impl AppState {
             routes: routing::RouteTable::new(routes),
             upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
             capacity,
+            counters,
         }
     }
 
@@ -111,6 +114,12 @@ impl AppState {
     #[must_use]
     pub fn config(&self) -> &config::ValidatedConfig {
         &self.config
+    }
+
+    /// Returns the process counters.
+    #[must_use]
+    pub fn counters(&self) -> &telemetry::counters::Counters {
+        &self.counters
     }
 
     /// Returns the capacity budgets, for observing permit counts.
@@ -462,9 +471,14 @@ async fn handle(
 ) -> Response {
     let started = std::time::Instant::now();
     let method = request.method().clone();
+    state.counters().request_started();
     let request_id = request_id_for(&state, peer.ip(), request.headers());
 
     let (mut response, route_id, outcome) = decide(&state, request, &method, peer.ip()).await;
+
+    if let Some(outcome) = telemetry::counters::Outcome::from_code(outcome) {
+        state.counters().record(outcome);
+    }
 
     // Every response carries the ID, so a client can quote it in a report.
     if let Ok(value) = HeaderValue::from_str(&request_id) {
