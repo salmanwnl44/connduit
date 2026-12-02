@@ -188,4 +188,6 @@ jobs:
       - name: Publish the launcher
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish npm/connduit --access public
+        # The leading `./` matters: `npm publish npm/connduit` is parsed as the
+        # GitHub shorthand github:npm/connduit, not as a directory.
+        run: npm publish ./npm/connduit --access public

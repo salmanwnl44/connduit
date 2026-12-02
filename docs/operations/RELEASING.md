@@ -47,6 +47,20 @@ gh attestation verify connduit-v0.1.0-x86_64-unknown-linux-gnu.tar.gz \
 The attestation binds the artefact to the workflow, the commit, and the
 repository. A mismatch means the file did not come from a release run.
 
+## Recovering a failed npm step
+
+The platform packages and the launcher publish separately. If the launcher
+fails after the platform packages are live, do **not** cut a new version.
+
+1. Fix the cause in the workflow.
+2. Run the **Publish npm launcher** workflow (`workflow_dispatch`) with the
+   release tag as `ref`.
+3. Verify with `npm view connduit version`.
+
+The launcher must be published with a directory path beginning `./`: npm parses
+`npm/connduit` as the GitHub shorthand `github:npm/connduit` and tries to clone
+it instead of publishing the directory.
+
 ## Failure modes
 
 | Symptom | Cause |
@@ -55,3 +69,4 @@ repository. A mismatch means the file did not come from a release run.
 | An attestation step fails | missing `id-token`/`attestations` permission; both are declared at the top of the workflow |
 | A build fails only on ARM | the cross linker package or `--config` linker path |
 | `fail_on_unmatched_files` | an archive was not produced; read the build job |
+| `git ls-remote ssh://git@github.com/npm/...` during publish | the package path was parsed as a GitHub shorthand; prefix it with `./` |

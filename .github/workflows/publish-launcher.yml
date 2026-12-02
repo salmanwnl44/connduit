@@ -1,0 +1,44 @@
+name: Publish npm launcher
+
+# Recovery path: publish one already-tagged launcher without re-running the whole
+# release. Used when the launcher step fails after the platform packages have
+# already been published.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref whose npm/connduit package to publish
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish @connduit launcher
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Require NPM_TOKEN
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN is not configured; the launcher cannot be published"
+            exit 1
+          fi
+
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # `./` keeps npm from parsing `npm/connduit` as a GitHub shorthand.
+        run: npm publish ./npm/connduit --access public
