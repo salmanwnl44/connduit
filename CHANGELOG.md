@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
 ### Breaking
 
 - Configuration schema is now `version = 2`. A `version = 1` file is rejected with a pointer to `docs/operations/migration-v0.0.1-to-v0.1.0.md`; there is no automatic migration (ADR-0005).
@@ -77,5 +79,6 @@ excluded features.
   clients, or rate limit.
 
 
-[Unreleased]: https://github.com/salmanwnl44/connduit/compare/v0.0.1...HEAD
+[Unreleased]: https://github.com/salmanwnl44/connduit/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/salmanwnl44/connduit/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/salmanwnl44/connduit/releases/tag/v0.0.1
