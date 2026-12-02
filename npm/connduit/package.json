@@ -1,5 +1,5 @@
 {
-  "name": "connduit",
+  "name": "@connduit/connduit",
   "version": "0.1.0",
   "description": "npm launcher for the Connduit HTTP reverse proxy",
   "license": "MIT",

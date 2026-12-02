@@ -25,7 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Admin listener with `/livez`, `/readyz`, `/stats`; readiness flips before drain (#117).
 - Bounded counters for requests, outcomes, retries, capacity refusals, and log drops (#118).
 - Distroless container image and container smoke test (#122).
-- npm launcher and four Tier-1 platform packages (#124, #125).
+- npm launcher (`@connduit/connduit`) and four Tier-1 platform packages (#124, #125).
 - Release artefacts for four targets with `SHA256SUMS` and build provenance (#123).
 - Property tests for config, paths, and routing; fuzz targets for config, paths, router, and headers (#104).
 
@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The npm launcher is published as `@connduit/connduit`: the registry refuses the unscoped `connduit` name for this account.
 - The server owns its HTTP/1 connection loop so Hyper's header deadline is configurable (ADR-0010).
 - The npm launcher selects musl on Alpine and glibc otherwise.
 
