@@ -2,6 +2,7 @@
 
 **Status:** Proposed. Dates are intentionally omitted; phases exit on evidence, not on a calendar.
 **Owner:** Maintainer
+**Released:** `v0.1.0` on 2026-12-02. The phases below record the gates that led to it, and Phase 5 states what the release required. The next milestone is not yet scoped.
 
 The roadmap is a sequence of **risk-reduction gates**. A phase is complete only when its exit criteria are demonstrated and recorded. Features do not start while a blocking gate is open.
 

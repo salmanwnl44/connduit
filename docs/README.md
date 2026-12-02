@@ -36,7 +36,7 @@ This directory is the operating system for the project: how decisions are made, 
 
 | Document | Purpose |
 |---|---|
-| [`DESIGN.md`](../DESIGN.md) | Normative protocol and behavior specification (**currently empty — blocker**) |
+| [`DESIGN.md`](../DESIGN.md) | Normative specification; points at the released v0.1.0 pack |
 | [`ARCHITECTURE.md`](../ARCHITECTURE.md) | Component model, invariants, dependency rules |
 | [`docs/architecture/README.md`](architecture/README.md) | How the design documents fit together |
 | [`docs/architecture/adr/`](architecture/adr/README.md) | Architecture decision records |
@@ -71,6 +71,27 @@ This directory is the operating system for the project: how decisions are made, 
 |---|---|
 | [`docs/operations/RUNBOOK.md`](operations/RUNBOOK.md) | Alerts, diagnostics, rollback, escalation |
 | [`docs/operations/INCIDENT_RESPONSE.md`](operations/INCIDENT_RESPONSE.md) | Severity, roles, lifecycle, postmortems |
+| [`docs/operations/SUPPORT_MATRIX.md`](operations/SUPPORT_MATRIX.md) | Supported platforms, release artefacts, npm packages, feature matrix |
+| [`docs/operations/RELEASING.md`](operations/RELEASING.md) | Tagging, publishing, verifying artefacts and provenance, recovery |
+| [`docs/operations/RELEASE_CHECKLIST.md`](operations/RELEASE_CHECKLIST.md) | The ordered release procedure and its recorded evidence |
+| [`docs/operations/CONFIG_VALIDATION.md`](operations/CONFIG_VALIDATION.md) | Configuration rules and the diagnostics they produce |
+| [`docs/operations/PATH_NORMALIZATION.md`](operations/PATH_NORMALIZATION.md) | Path normalization and the refusals it guarantees |
+| [`docs/operations/migration-v0.0.1-to-v0.1.0.md`](operations/migration-v0.0.1-to-v0.1.0.md) | Manual migration from schema `version = 1` to `version = 2` |
+
+### Security
+
+| Document | Purpose |
+|---|---|
+| [`docs/security/ADMIN_EXPOSURE.md`](security/ADMIN_EXPOSURE.md) | Admin listener exposure rules and the loopback default |
+| [`docs/security/REQUEST_FRAMING.md`](security/REQUEST_FRAMING.md) | Framing defenses and what is not configurable |
+
+### Implementation records
+
+| Document | Purpose |
+|---|---|
+| [`docs/implementation/v0.1.0/MODULE_MAP.md`](implementation/v0.1.0/MODULE_MAP.md) | Module architecture as built for v0.1.0 |
+| [`docs/implementation/v0.1.0/WORK_BREAKDOWN.md`](implementation/v0.1.0/WORK_BREAKDOWN.md) | The v0.1.0 work packages |
+| [`docs/implementation/`](implementation/README.md) | The v0.0.1 planning set, kept as a record |
 
 ---
 
@@ -116,11 +137,16 @@ Stop and escalate on material conflicts. Do not silently pick one.
 
 ---
 
-## Current blocking gaps
+## Release state
 
-The bootstrap blockers recorded in [`docs/engineering/BOOTSTRAP_AUDIT.md`](engineering/BOOTSTRAP_AUDIT.md) are resolved:
+`v0.1.0` is released (2026-12-02) through three channels: GitHub release
+archives, the `@connduit/connduit` npm launcher, and the `connduit` crate on
+crates.io. The evidence is recorded in
+[`docs/operations/RELEASE_CHECKLIST.md`](operations/RELEASE_CHECKLIST.md), and
+the changelog is current.
 
-1. `DESIGN.md` is no longer empty. It points at the frozen v0.0.1 specification and states that Baseline 1.1 is not yet defined.
-2. The Node scaffolding has been removed; the repository is a Rust crate only.
-
-The audit document is kept as a record of the state at audit time, not as current guidance.
+The bootstrap blockers recorded in
+[`docs/engineering/BOOTSTRAP_AUDIT.md`](engineering/BOOTSTRAP_AUDIT.md) are
+resolved: `DESIGN.md` is populated and points at the released v0.1.0 pack, and
+the repository is a Rust crate only. That audit is kept as a record of the state
+at audit time, not as current guidance.

@@ -1,6 +1,6 @@
 # Support matrix — v0.1.0
 
-**Status:** release target for v0.1.0
+**Status:** released as v0.1.0 on 2026-12-02
 **Evidence:** CI jobs named in the table; release artefacts are produced by
 `docs/operations/RELEASING.md`
 
