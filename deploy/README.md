@@ -18,8 +18,7 @@ docker build --tag connduit:dev .
 
 ```bash
 docker run --rm \
-  --publish 8080:8080 \
-  --publish 9901:9901 \
+  --network host \
   --volume "$PWD/deploy/container-smoke.toml:/etc/connduit.toml:ro" \
   connduit:dev --config /etc/connduit.toml
 ```
@@ -32,10 +31,14 @@ startup, and never read from a default path.
 `127.0.0.1` inside a container is the container's own loopback, not the host's.
 To publish a listener, bind `0.0.0.0` **inside** the container.
 
-The admin listener defaults to loopback. Binding it to `0.0.0.0` requires
-`admin.allow_remote = true`; see
+The admin listener defaults to loopback. In a container that means it is
+reachable only from inside the container. To expose it deliberately, bind
+`0.0.0.0` and set `admin.allow_remote = true`; see
 `docs/security/ADMIN_EXPOSURE.md`.
-`deploy/container-smoke.toml` does exactly that, for the CI smoke test only.
+
+The smoke configuration keeps the admin listener on `127.0.0.1` and the CI job
+runs the container with `--network host`, so the runner can reach it without
+opening the port.
 
 ## Health and drain
 
@@ -51,12 +54,13 @@ curl -fsS http://127.0.0.1:19901/readyz
 
 `.github/workflows/ci.yml` (job `Container`) builds the image and checks:
 
-1. the configured user is `nonroot`;
+1. the configured user is not root;
 2. the binary runs (`--version`) in the distroless image;
 3. the container starts with a mounted configuration;
-4. `/livez` and `/readyz` answer on the published admin port;
-5. an unmatched path returns `404` on the published public port;
+4. `/livez` and `/readyz` answer on the loopback admin port through host
+   networking;
+5. an unmatched path returns `404` on the public port;
 6. `SIGTERM` drains and the container exits 0.
 
-The smoke test uses `deploy/container-smoke.toml` and a published port, so the
-loopback-default admin listener is opened deliberately with `allow_remote`.
+The smoke test uses `deploy/container-smoke.toml` and `--network host`, so the
+loopback admin port is reachable from the runner without being published.

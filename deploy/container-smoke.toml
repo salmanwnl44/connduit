@@ -1,8 +1,9 @@
 # Configuration used only by the container smoke test.
 #
-# The public listener and the admin listener bind all interfaces so the CI job
-# can reach them through published ports. The admin exposure is deliberate and
-# explicit, which is exactly what `allow_remote` exists for.
+# The CI job runs the container with `--network host`, so the public listener
+# binds the host's port directly and the admin listener stays on loopback. The
+# admin address is therefore reachable from the test without exposing it, and
+# no allow_remote opt-in is needed.
 
 version = 2
 
@@ -25,8 +26,7 @@ read_idle = "60s"
 write_idle = "30s"
 
 [admin]
-address = "0.0.0.0:19901"
-allow_remote = true
+address = "127.0.0.1:9901"
 
 [[upstreams]]
 id = "users"

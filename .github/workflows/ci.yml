@@ -113,23 +113,26 @@ jobs:
       - name: Smoke start, health, and drain
         run: |
           set -euo pipefail
-          docker run --detach --name gateway \
-            --publish 18080:8080 \
-            --publish 19901:19901 \
+          # Host networking keeps the admin listener on loopback while letting
+          # the runner reach it; no published-port guesswork.
+          docker run --detach --name gateway --network host \
             --volume "$PWD/deploy/container-smoke.toml:/etc/connduit.toml:ro" \
             connduit:ci --config /etc/connduit.toml
 
           for _ in $(seq 1 50); do
-            if curl -fsS http://127.0.0.1:19901/livez >/dev/null 2>&1; then
+            if curl -fsS http://127.0.0.1:9901/livez >/dev/null 2>&1; then
               break
             fi
             sleep 0.1
           done
 
-          curl -fsS http://127.0.0.1:19901/livez
-          curl -fsS http://127.0.0.1:19901/readyz
+          if ! curl -fsS http://127.0.0.1:9901/livez; then
+            docker logs gateway
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:9901/readyz
 
-          status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/nope)
+          status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/nope)
           test "$status" = "404"
 
           # SIGTERM must drain and exit 0 inside the container.
