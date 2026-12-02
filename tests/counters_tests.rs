@@ -112,3 +112,39 @@ async fn outcomes_are_counted_through_the_handler() {
     );
     assert_eq!(snapshot.capacity_rejections_total, 0);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capacity_refusal_is_counted() {
+    let upstream = MockUpstream::builder()
+        .body("ok")
+        .delay_headers(Duration::from_millis(300))
+        .connections(1)
+        .start();
+
+    let mut config = config(&upstream.url());
+    config.limits.max_in_flight = 1;
+    let (address, state) = start(config).await;
+
+    let first = tokio::spawn(reqwest::get(format!("http://{address}/api/users")));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while upstream.connections() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the upstream never started"
+        );
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+
+    let refused = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+    assert_eq!(refused.status(), 503);
+
+    let snapshot = state.counters().snapshot();
+    assert_eq!(snapshot.capacity_rejections_total, 1);
+    assert_eq!(counted(&state, "capacity_exceeded"), 1);
+
+    let _ = first.await;
+}

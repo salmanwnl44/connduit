@@ -151,6 +151,7 @@ mod tests {
     #[test]
     fn a_full_queue_drops_and_counts_instead_of_blocking() {
         // Capacity 1 and no drain thread: the second write must not block.
+        let before = super::log_drops();
         let (mut writer, _receiver, dropped) = BoundedWriter::channel(1);
 
         let first = writer
@@ -166,6 +167,10 @@ mod tests {
 
         assert_eq!(second, 7, "the caller must see success, not an error");
         assert_eq!(dropped.dropped(), 1, "the drop must be counted");
+        assert!(
+            super::log_drops() > before,
+            "the process-wide drop count must move"
+        );
         assert!(
             elapsed < std::time::Duration::from_millis(100),
             "a full queue must not block the writer, took {elapsed:?}"
