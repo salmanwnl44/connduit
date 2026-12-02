@@ -7,6 +7,8 @@
 use http::Uri;
 use reqwest::Client;
 use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 
 use http::header::{
@@ -47,6 +49,7 @@ pub enum UpstreamError {
 pub struct Upstream {
     client: Client,
     header_timeout: Duration,
+    retries: Arc<AtomicU64>,
 }
 
 impl Upstream {
@@ -56,6 +59,7 @@ impl Upstream {
         Self {
             client,
             header_timeout: UPSTREAM_HEADER_TIMEOUT,
+            retries: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -65,6 +69,7 @@ impl Upstream {
         Self {
             client,
             header_timeout,
+            retries: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -72,6 +77,17 @@ impl Upstream {
     #[must_use]
     pub fn client(&self) -> &Client {
         &self.client
+    }
+
+    /// Records that the single stale-connection retry was attempted.
+    pub fn record_retry(&self) {
+        self.retries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Returns how many retries this process has attempted.
+    #[must_use]
+    pub fn retries(&self) -> u64 {
+        self.retries.load(Ordering::Relaxed)
     }
 
     /// Executes the request and returns the response once its headers arrive.
