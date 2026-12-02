@@ -14,6 +14,7 @@
 //! | `forwarding` | M04 |
 //! | `error` | M05 |
 
+pub mod admin;
 mod body;
 pub mod capacity;
 pub mod config;
@@ -225,6 +226,7 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     // One client for the process lifetime, shared through the application state.
     let client =
         forwarding::build_client_with_connect_timeout(validated.timeouts.upstream_connect)?;
+    let admin_address = validated.admin_address;
     let state = AppState::new(validated, client);
 
     let address = state.config().address;
@@ -232,18 +234,67 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
         .await
         .map_err(|source| StartupError::Bind { address, source })?;
 
+    // The admin listener is separate: readiness must stay observable while the
+    // public listener drains, and these endpoints must never be proxied.
+    let admin_bound =
+        TcpListener::bind(admin_address)
+            .await
+            .map_err(|source| StartupError::Bind {
+                address: admin_address,
+                source,
+            })?;
+
     // The connection limit is enforced before accept, so the gateway never takes
-    // ownership of a connection it cannot serve. M03 wires the value from config.
+    // ownership of a connection it cannot serve.
     let listener = listener::LimitedListener::new(bound, state.config().limits.max_connections);
+
+    let readiness = admin::Readiness::new();
+
+    // One signal for both listeners. Readiness flips first, so readyz never
+    // reports ready while new work is being refused.
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let signal = tokio::spawn({
+        let readiness = readiness.clone();
+        async move {
+            shutdown_signal().await;
+            readiness.set_draining();
+            let _ = shutdown_tx.send(true);
+        }
+    });
+
+    let (admin_stop_tx, admin_stop_rx) = tokio::sync::watch::channel(false);
+    let admin_task = tokio::spawn(admin::serve(
+        admin_bound,
+        admin::AdminState::new(readiness),
+        async move {
+            let mut stop = admin_stop_rx;
+            let _ = stop.changed().await;
+        },
+    ));
 
     tracing::info!(
         address = %address,
+        admin_address = %admin_address,
         config_path = %config_path.display(),
         max_connections = listener.limit(),
         "listening"
     );
 
-    serve_limited(listener, state).await
+    let proxy_shutdown = async move {
+        let mut shutdown = shutdown_rx;
+        let _ = shutdown.changed().await;
+    };
+
+    let result =
+        serve_limited_with_drain_timeout(listener, state, proxy_shutdown, DRAIN_TIMEOUT).await;
+
+    // The admin listener stays up through the drain so readyz is observable;
+    // it stops only after the public listener has finished.
+    let _ = admin_stop_tx.send(true);
+    let _ = admin_task.await;
+    signal.abort();
+
+    result
 }
 
 /// Serves on a connection-limited listener until the process stops.
@@ -836,6 +887,9 @@ path = "/api/users"
         ValidatedConfig {
             address: "127.0.0.1:8080".parse().expect("the test address parses"),
             timeouts: Timeouts::default(),
+            admin_address: "127.0.0.1:9901"
+                .parse()
+                .expect("the test admin address parses"),
             limits: Limits::default(),
             trusted_proxies: Vec::new(),
             upstreams: vec![ValidatedUpstream {

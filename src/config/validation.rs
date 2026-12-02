@@ -29,6 +29,8 @@ pub struct ValidatedConfig {
     pub timeouts: Timeouts,
     /// Parsed capacity limits from `[limits]`.
     pub limits: Limits,
+    /// Address of the admin listener.
+    pub admin_address: SocketAddr,
     /// Upstreams with parsed origin URLs, in file order.
     pub upstreams: Vec<ValidatedUpstream>,
     /// Routes with parsed methods, in file order.
@@ -243,11 +245,19 @@ fn validate_with_budget(
         return Err(vec![ValidationError::new("limits", "invalid limit")]);
     };
 
+    let Some(admin_address) = admin else {
+        return Err(vec![ValidationError::new(
+            "admin.address",
+            "invalid socket address",
+        )]);
+    };
+
     Ok(ValidatedConfig {
         address,
         trusted_proxies,
         timeouts,
         limits,
+        admin_address,
         upstreams,
         routes,
     })
