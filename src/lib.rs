@@ -808,6 +808,7 @@ async fn forward(
             Err(error) if !retried && bodyless && is_retryable_stale(&error) => {
                 retried = true;
                 state.upstream().record_retry();
+                state.counters().record_retry();
             }
             Err(error) => break Err(error),
         }
