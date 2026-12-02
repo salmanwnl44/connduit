@@ -2,50 +2,65 @@
 
 A small, configurable HTTP reverse proxy, written in Rust.
 
-> **Status: developer preview, v0.0.1.** Experimental, not production-ready, and
-> not security-audited. The v0.0.1 scope is deliberately narrow; see
+> **Status: developer preview, v0.1.0.** Pre-1.0, so a minor version may change
+> behaviour; every breaking change is listed in the
+> [changelog](CHANGELOG.md). Not security-audited. See
 > [Not in this version](#not-in-this-version).
+
+## Install
+
+| Channel | Command | Notes |
+|---|---|---|
+| crates.io | `cargo install connduit` | builds from source; needs a linker |
+| npm | `npm install --global @connduit/connduit` | downloads a prebuilt binary; the command is still `connduit` |
+| Release archive | [releases](https://github.com/salmanwnl44/connduit/releases) | Linux x64 (glibc, musl), Linux ARM64, macOS ARM64 |
+
+`cargo install` needs `build-essential` on Linux, the MSVC build tools on
+Windows, and the Xcode command line tools on macOS. Platform support and the
+exact artefacts are in the
+[support matrix](docs/operations/SUPPORT_MATRIX.md).
 
 ## What it does
 
-- One HTTP/1.1 listener on the address you configure.
-- TOML configuration, validated at startup with field-level diagnostics.
-- Longest-prefix routing on the raw encoded path, matched at a segment boundary.
+- One public HTTP/1.1 listener, plus a separate read-only admin listener.
+- TOML configuration, schema version 2, validated at startup with field-level
+  diagnostics.
+- Paths normalized exactly once, then routed: an exact match wins, otherwise the
+  longest prefix matching at a segment boundary.
 - An explicit method allowlist per route, with `405` and an `Allow` header.
-- Forwards to one origin-only upstream per route, streaming both directions.
-- A fixed 10-second deadline from request dispatch to upstream response headers.
-- Stable JSON errors and one structured log event per request.
-- Graceful shutdown on Ctrl+C.
+- Forwards to one origin-only upstream per route, streaming both directions, with
+  optional `strip_prefix` rewriting.
+- Separate deadlines for client headers, upstream connect, upstream response
+  headers, read idle, and write idle.
+- Bounded in-flight capacity, globally and per upstream, answered with `503` and
+  `Retry-After`.
+- A request-body cap enforced before forwarding and again while streaming.
+- One stale-connection retry for requests without a body.
+- `/livez`, `/readyz`, and `/stats` on the admin listener, backed by bounded
+  counters.
+- One structured JSON log event per request, correlated with `X-Request-Id`.
+- Graceful shutdown on Ctrl+C and `SIGTERM`, with a bounded drain.
 
 ## Quick start
 
 ```bash
-cargo install connduit
-
 cp config/connduit.example.toml connduit.toml
 # edit the listener address and the upstream URLs
 
 connduit --config connduit.toml
 ```
 
-`cargo install` compiles from source, so it needs a linker: `build-essential` on
-Linux, the MSVC build tools on Windows, the Xcode command line tools on macOS.
-Prebuilt Linux and macOS binaries, and the npm launcher, are on the
-[releases page](https://github.com/salmanwnl44/connduit/releases).
-
-To build from a checkout instead:
-
-```bash
-cargo build --release
-./target/release/connduit --config connduit.toml
-```
-
-The example expects upstreams on `127.0.0.1:3001` and `127.0.0.1:3002`, and
-listens on `127.0.0.1:8080`:
+The example expects upstreams on `127.0.0.1:3001` and `127.0.0.1:3002`, listens
+on `127.0.0.1:8080`, and serves the admin listener on `127.0.0.1:9901`:
 
 ```bash
 curl -i http://127.0.0.1:8080/api/users
+curl -s http://127.0.0.1:9901/readyz
+curl -s http://127.0.0.1:9901/stats
 ```
+
+`connduit validate --config connduit.toml` checks a file without binding a
+listener.
 
 There is no default configuration path, no environment interpolation, and no
 hot reload. The process reads exactly the file passed to `--config`.
@@ -62,6 +77,8 @@ In short:
   rejected with a pointer to
   [`docs/operations/migration-v0.0.1-to-v0.1.0.md`](docs/operations/migration-v0.0.1-to-v0.1.0.md).
 - `[[listeners]]` requires `name` and `address`; there is no implicit default.
+- `[admin]` binds loopback by default; a non-loopback address is refused unless
+  `allow_remote = true` is set deliberately.
 - Upstream URLs are origin-only `http://`: no path, query, credentials, or fragment.
 - Route paths start with `/`, are matched case-sensitively without
   percent-decoding, and only the root path may end in `/`.
@@ -121,10 +138,15 @@ invalid percent encoding is refused with `400`. See
 
 ## Not in this version
 
-TLS termination, upstream TLS, authentication, rate limiting, load balancing,
-retries, circuit breakers, health checks, caching, request or response
-transformation, WebSockets, CONNECT, HTTP/2, HTTP/3, gRPC, hot reload, an admin
-API, metrics, tracing export, and any database.
+TLS termination and upstream TLS, authentication and authorization, rate
+limiting, load balancing across upstream targets, general retries (only the
+single stale-connection replay exists), circuit breakers, upstream health
+checks, caching, request or response transformation, WebSockets, `CONNECT`,
+HTTP/2, HTTP/3, gRPC, configuration hot reload, a write API on the admin
+listener, Prometheus or OTLP export, request tracing export, and any database.
+
+The admin listener is read-only: `/livez`, `/readyz`, and `/stats`. Counters are
+exposed there, not in a metrics format a scraper can consume.
 
 These are roadmap items, not omissions to be worked around.
 
@@ -132,7 +154,8 @@ These are roadmap items, not omissions to be worked around.
 
 | Document | Purpose |
 |---|---|
-| [`versions/connduit-v0.0.1-engineering-pack/`](versions/connduit-v0.0.1-engineering-pack/) | The frozen v0.0.1 specification and task board |
+| [`versions/connduit-v0.1.0-engineering-pack/`](versions/connduit-v0.1.0-engineering-pack/) | The frozen v0.1.0 specification and task board |
+| [`docs/operations/SUPPORT_MATRIX.md`](docs/operations/SUPPORT_MATRIX.md) | Supported platforms, npm packages, and feature matrix |
 | [`AGENTS.md`](AGENTS.md) | Binding engineering contract for contributors and agents |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Component model and invariants |
 | [`docs/implementation/`](docs/implementation/) | Module map, work breakdown, traceability, GitHub conventions |
