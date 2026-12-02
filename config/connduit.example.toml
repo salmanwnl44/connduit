@@ -37,6 +37,9 @@ write_idle = "30s"
 
 [admin]
 address = "127.0.0.1:9901"
+# Loopback only. Set this to true only when you intend to expose the admin
+# endpoints beyond this host; they have no authentication.
+allow_remote = false
 
 [[upstreams]]
 id = "users"

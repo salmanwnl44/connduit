@@ -35,7 +35,8 @@ pub struct AppConfig {
     pub limits: LimitsConfig,
     /// Deadline configuration.
     pub timeouts: TimeoutsConfig,
-    /// Admin listener.
+    /// Admin listener. Defaults to loopback.
+    #[serde(default)]
     pub admin: AdminConfig,
     /// Upstreams, each with exactly one target in v0.1.0.
     pub upstreams: Vec<UpstreamConfig>,
@@ -93,7 +94,24 @@ pub struct TimeoutsConfig {
 #[serde(deny_unknown_fields)]
 pub struct AdminConfig {
     /// Address for liveness, readiness, and statistics. Defaults to loopback.
+    #[serde(default = "default_admin_address")]
     pub address: String,
+    /// Allow a non-loopback admin address. Defaults to false.
+    #[serde(default)]
+    pub allow_remote: bool,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self {
+            address: default_admin_address(),
+            allow_remote: false,
+        }
+    }
+}
+
+fn default_admin_address() -> String {
+    "127.0.0.1:9901".to_owned()
 }
 
 /// One `[[upstreams]]` entry.
