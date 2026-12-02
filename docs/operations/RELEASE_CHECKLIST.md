@@ -73,16 +73,25 @@ Download one archive, run `connduit --version`, and start it with
 
 ## 6. Record evidence
 
+Release of 2026-12-02 (v0.1.0, npm publication completed by a recovery run):
+
 | Item | Result |
 |---|---|
-| CI run URL | |
-| Tag commit | |
-| Artefact checksums matched | |
-| Attestation verified | |
-| Container smoke job | |
-| npm versions | |
-| Post-release smoke (`--version`, `validate`) | |
-| Sign-off (human) | |
+| CI run URL | <https://github.com/salmanwnl44/connduit/actions/runs/46816321521> (build/publish), <https://github.com/salmanwnl44/connduit/actions/runs/46823785621> and <https://github.com/salmanwnl44/connduit/actions/runs/46824473343> (launcher recovery) |
+| Tag commit | `9dc50b7` |
+| Artefact checksums matched | yes: `connduit-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` = `6300ce28910cfc7ce6a8728443e39d287d5d809f341f7e7f534e28ae3284196d` |
+| Attestation verified | yes: `gh attestation verify … --repo salmanwnl44/connduit` exits 0 |
+| Container smoke job | pass on pull requests (job `Container`, e.g. run 46823367671) |
+| npm versions | `@connduit/connduit`, `@connduit/linux-x64-gnu`, `@connduit/linux-x64-musl`, `@connduit/linux-arm64-gnu`, `@connduit/darwin-arm64` all `0.1.0` |
+| Post-release smoke (`--version`, `validate`) | `cargo build --release --locked`; `connduit 0.1.0`; `validate --config config/connduit.example.toml` exits 0 |
+| Sign-off (human) | Salman Ansari, 2026-12-02 |
+
+Two publication issues were found and fixed during the release:
+
+1. the launcher step ran `npm publish npm/connduit`, which npm parsed as the GitHub shorthand `github:npm/connduit`; it now uses `./npm/connduit`;
+2. the unscoped `connduit` name is refused for this account (`403`), so the launcher is published as `@connduit/connduit` (the installed command remains `connduit`).
+
+npm also records a `0.0.0-stage` placeholder version for a new package; it is not installable and `latest` points at `0.1.0`.
 
 ## 7. Rollback
 
