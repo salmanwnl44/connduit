@@ -15,7 +15,7 @@
 //! | `error` | M05 |
 
 mod body;
-mod capacity;
+pub mod capacity;
 pub mod config;
 mod idle;
 
@@ -111,6 +111,12 @@ impl AppState {
     #[must_use]
     pub fn config(&self) -> &config::ValidatedConfig {
         &self.config
+    }
+
+    /// Returns the capacity budgets, for observing permit counts.
+    #[must_use]
+    pub fn capacity(&self) -> &capacity::Capacity {
+        &self.capacity
     }
 
     /// Returns the immutable route table.
