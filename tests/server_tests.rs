@@ -82,6 +82,9 @@ fn validated_with(upstream: &str) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         timeouts: Timeouts::default(),
+        admin_address: "127.0.0.1:9901"
+            .parse()
+            .expect("the test admin address parses"),
         limits: Limits::default(),
         trusted_proxies: Vec::new(),
         upstreams: vec![ValidatedUpstream {
@@ -106,6 +109,28 @@ fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .build()
         .expect("the test client builds")
+}
+
+#[tokio::test]
+async fn an_occupied_admin_port_is_a_startup_error() {
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an admin port");
+    let admin_address = occupied.local_addr().expect("read the admin address");
+
+    let config = VALID
+        .replace("127.0.0.1:8080", "127.0.0.1:0")
+        .replace("127.0.0.1:19901", &admin_address.to_string());
+    let file = TempConfig::new("admin-occupied", &config);
+
+    let error = run(&file.0)
+        .await
+        .expect_err("an occupied admin port must fail startup");
+
+    match error {
+        StartupError::Bind {
+            address: reported, ..
+        } => assert_eq!(reported, admin_address),
+        other => panic!("expected Bind for the admin address, got: {other}"),
+    }
 }
 
 #[tokio::test]
