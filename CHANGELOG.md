@@ -6,32 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Breaking
+
+- Configuration schema is now `version = 2`. A `version = 1` file is rejected with a pointer to `docs/operations/migration-v0.0.1-to-v0.1.0.md`; there is no automatic migration (ADR-0005).
+- The admin listener is a separate listener. It binds loopback by default; a non-loopback address requires `admin.allow_remote = true` (#121).
+- Windows is no longer a release target. CI still builds `x86_64-pc-windows-msvc` as a portability signal, but no Windows artefact is published (ADR-0006, D2).
+
 ### Added
 
-- Engineering governance baseline: `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, `ARCHITECTURE.md`, `ROADMAP.md`, and the `docs/` standards suite.- Architecture decision records for decision logging, AI-assisted development, specification-first implementation, and the Rust toolchain baseline.
-- Threat model for the gateway's trust boundaries and request-handling risks.
-- LLMOps policies for AI-assisted engineering, model/tool governance, evaluation, observability, and prompt/context management.
-- Operational runbook and incident-response process.
-- Repository configuration: Rust toolchain, formatter, linter, dependency policy, CI, and GitHub templates.
-- Crate skeleton: `src/lib.rs` exposes a single `run()` entry point, `src/main.rs` is a thin composition root, and the binary exits non-zero while the gateway is unimplemented.
-- Approved dependency baseline resolved and compiled: `axum`, `tokio`, `reqwest`, `serde`, `toml`, `clap`, `anyhow`, `thiserror`, `tracing`, `tracing-subscriber`, `url`, and `http`.
-- CLI entry point: `--config <PATH>` is required, with no default and no environment interpolation. Startup reports missing files, TOML syntax errors, unknown fields, and every semantic violation in one pass.
-- Configuration validation: all 14 rules from `docs/CONFIGURATION.md` §4, producing typed `SocketAddr`, `Url`, and `Method` values before the listener binds.
-
-### Changed
-
-- Repository bootstrap now treats Rust as the implementation language and records the remaining manifest conflict as a blocking audit item.
-- Crate version aligned with the frozen implementation baseline: `0.1.0` → `0.0.1`.
-- Package description no longer claims high performance; the v0.0.1 scope forbids performance claims.
-- `Cargo.lock` now resolves 132 packages and must stay committed.
+- Path normalization exactly once, with dot-segment resolution, preserved repeated slashes, and rejection of `%2F`, `%5C`, NUL, and invalid percent encoding (#101).
+- Exact and prefix route matching with exact-first precedence; `strip_prefix` rewriting (#102, #103).
+- Request IDs generated per request, honoured only from trusted proxies, and repeated in the response and log (#105).
+- Header contract: hop-by-hop removal, `Host` rewrite with per-upstream `preserve_host`, and generated `X-Forwarded-*` metadata (#106).
+- Split deadlines for client headers, upstream connect, upstream TTFB, read idle, and write idle (#111, #112).
+- Global and per-upstream in-flight capacity with `503 capacity_exceeded` and `Retry-After` (#113).
+- Request-body cap enforced before forwarding and mid-stream (#114).
+- One stale-connection retry for bodyless requests, counted (#116).
+- Admin listener with `/livez`, `/readyz`, `/stats`; readiness flips before drain (#117).
+- Bounded counters for requests, outcomes, retries, capacity refusals, and log drops (#118).
+- Distroless container image and container smoke test (#122).
+- npm launcher and four Tier-1 platform packages (#124, #125).
+- Release artefacts for four targets with `SHA256SUMS` and build provenance (#123).
+- Property tests for config, paths, and routing; fuzz targets for config, paths, router, and headers (#104).
 
 ### Fixed
 
-- Nothing yet.
+- Duplicate `Host` headers are refused instead of forwarded (#97).
+- TOML diagnostics keep the parser's line and column instead of dropping them (#100).
+- A request that fails mid-response truncates instead of receiving a JSON error (#109).
 
-### Security
+### Changed
 
-- No runtime code has been released. Security policy and disclosure process are now documented.
+- The server owns its HTTP/1 connection loop so Hyper's header deadline is configurable (ADR-0010).
+- The npm launcher selects musl on Alpine and glibc otherwise.
 
 ## [0.0.1] - 2026-11-29
 
@@ -40,6 +47,8 @@ excluded features.
 
 ### Added
 
+- Engineering governance, threat model, LLMOps policies, and repository
+  configuration committed with the baseline.
 - Configuration: strict TOML loading with distinct errors for a missing file,
   malformed TOML, unknown fields, and schema violations; semantic validation of
   all 14 rules with every failure reported in one pass.
