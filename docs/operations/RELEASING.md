@@ -28,6 +28,13 @@ Windows is deliberately absent. CI still builds `x86_64-pc-windows-msvc` on
 every pull request as a portability signal, but no Windows archive is attached
 to a release.
 
+## Registry metadata is per version
+
+Both npm and crates.io freeze package metadata with the published version:
+`description`, `homepage`, `keywords`, and the rendered README. A wrong link
+cannot be corrected on an existing version, only in the next one. Check the
+metadata in the diff before tagging, because the fix costs a release.
+
 ## Verify a download
 
 ```bash
