@@ -9,8 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - npm platform packages moved from `@connduit/*` to `@salmanwnl/connduit-*`: the
-  `@connduit` organization name is not available. The launcher remains
-  `connduit`.
+  `@connduit` organization name is not available. The launcher is also
+  `@salmanwnl/connduit`; the installed command remains `connduit`.
 
 ## [0.1.0] - 2026-12-02
 

@@ -23,6 +23,7 @@ macOS x64 is not built: Tier 1 is Apple Silicon.
 
 | Platform | Package |
 |---|---|
+| Launcher (any supported host) | `@salmanwnl/connduit` |
 | Linux x64 (glibc) | `@salmanwnl/connduit-linux-x64-gnu` |
 | Linux x64 (musl) | `@salmanwnl/connduit-linux-x64-musl` |
 | Linux ARM64 (glibc) | `@salmanwnl/connduit-linux-arm64-gnu` |

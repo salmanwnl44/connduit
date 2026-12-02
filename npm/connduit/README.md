@@ -1,10 +1,10 @@
-# connduit
+# @salmanwnl/connduit
 
 npm launcher for the [Connduit](https://github.com/salmanwnl44/connduit) HTTP
 reverse proxy.
 
 ```bash
-npm install --global connduit
+npm install --global @salmanwnl/connduit
 connduit --version
 connduit --config /etc/connduit/connduit.toml
 ```
