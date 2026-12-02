@@ -31,6 +31,7 @@
   ],
   "optionalDependencies": {
     "@connduit/linux-x64-gnu": "0.1.0",
+    "@connduit/linux-x64-musl": "0.1.0",
     "@connduit/linux-arm64-gnu": "0.1.0",
     "@connduit/darwin-arm64": "0.1.0"
   },
