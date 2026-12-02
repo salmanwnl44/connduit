@@ -730,6 +730,37 @@ fn caused_by_body_limit(error: &reqwest::Error) -> bool {
     false
 }
 
+/// True when the request carries no body, so it can be rebuilt for a retry.
+fn is_bodyless(headers: &axum::http::HeaderMap) -> bool {
+    if headers.contains_key(axum::http::header::TRANSFER_ENCODING) {
+        return false;
+    }
+
+    match headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+    {
+        Some(value) => value
+            .parse::<u64>()
+            .map(|length| length == 0)
+            .unwrap_or(false),
+        None => true,
+    }
+}
+
+/// True for the error class a stale pooled connection produces.
+///
+/// A timeout is a slow upstream, a connect failure is an unreachable one, and
+/// neither is the race this retry exists for. ADR-0012 records the predicate.
+fn is_retryable_stale(error: &forwarding::UpstreamError) -> bool {
+    match error {
+        forwarding::UpstreamError::Transport(error) => {
+            error.is_request() && !error.is_timeout() && !error.is_connect()
+        }
+        _ => false,
+    }
+}
+
 /// Forwards one matched request to its upstream and relays the response.
 ///
 /// The header deadline covers everything up to the response headers. The body is
@@ -759,6 +790,7 @@ async fn forward(
     };
 
     let (parts, body) = request.into_parts();
+    let bodyless = is_bodyless(&parts.headers);
     let context = forwarding::ForwardContext {
         target: &upstream.url,
         peer,
@@ -767,18 +799,22 @@ async fn forward(
     };
     let filtered = forwarding::filter_request_headers(&parts.headers, &context);
 
-    let mut builder = Request::builder().method(parts.method).uri(target);
-    if let Some(slot) = builder.headers_mut() {
-        *slot = filtered;
-    }
+    let method = parts.method.clone();
+    let uri = target.clone();
+    let max_body = state.config().limits.max_request_body;
+    let mut pending_body = Some(body);
 
-    let limited = body::limit_body(body, state.config().limits.max_request_body);
-    let Ok(http_request) = builder.body(forwarding::stream_body(limited)) else {
-        return (GatewayError::BadRequest.into_response(), "bad_request");
-    };
+    let build = |body: Body| -> Result<reqwest::Request, GatewayError> {
+        let mut builder = Request::builder().method(method.clone()).uri(uri.clone());
+        if let Some(slot) = builder.headers_mut() {
+            *slot = filtered.clone();
+        }
 
-    let Ok(request) = reqwest::Request::try_from(http_request) else {
-        return (GatewayError::Internal.into_response(), "internal_error");
+        let limited = body::limit_body(body, max_body);
+        let http_request = builder
+            .body(forwarding::stream_body(limited))
+            .map_err(|_| GatewayError::BadRequest)?;
+        reqwest::Request::try_from(http_request).map_err(|_| GatewayError::Internal)
     };
 
     // The permits live until the response body finishes, not just until the
@@ -790,15 +826,44 @@ async fn forward(
         );
     };
 
-    match state.upstream().execute(request).await {
-        Ok(response) => {
+    let mut retried = false;
+
+    let executed = loop {
+        let attempt_body = pending_body.take().unwrap_or_else(Body::empty);
+        let request = match build(attempt_body) {
+            Ok(request) => request,
+            Err(GatewayError::BadRequest) => {
+                return (GatewayError::BadRequest.into_response(), "bad_request");
+            }
+            Err(_) => return (GatewayError::Internal.into_response(), "internal_error"),
+        };
+
+        match state.upstream().execute(request).await {
+            Ok(response) => break Ok((response, retried)),
+            // At most one retry, only for a bodyless request that failed
+            // before any response byte: see ADR-0012.
+            Err(error) if !retried && bodyless && is_retryable_stale(&error) => {
+                retried = true;
+                state.upstream().record_retry();
+            }
+            Err(error) => break Err(error),
+        }
+    };
+
+    match executed {
+        Ok((response, retried)) => {
             let status = response.status();
             let headers = forwarding::filter_response_headers(response.headers());
             let body = capacity::GuardedStream::new(response.bytes_stream(), guard);
             let mut relayed = Response::new(Body::from_stream(body));
             *relayed.status_mut() = status;
             *relayed.headers_mut() = headers;
-            (relayed, "forwarded")
+            let outcome = if retried {
+                "forwarded_after_retry"
+            } else {
+                "forwarded"
+            };
+            (relayed, outcome)
         }
         Err(forwarding::UpstreamError::Transport(error)) if caused_by_body_limit(&error) => (
             GatewayError::PayloadTooLarge.into_response(),
