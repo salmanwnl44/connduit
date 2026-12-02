@@ -1,0 +1,62 @@
+name: Publish to crates.io
+
+# Reusable by the release workflow and dispatchable on its own, so a failed or
+# skipped crates.io step can be completed for an already-tagged commit without
+# re-running the whole release.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Git ref to publish; defaults to the caller's ref
+        required: false
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to publish
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish connduit to crates.io
+    runs-on: ubuntu-latest
+    # The token is read into the environment because `if:` conditions cannot
+    # reference `secrets` directly. A missing secret skips the step instead of
+    # failing the release: crates.io is one channel, not a release gate.
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Warn when the token is absent
+        if: env.CARGO_REGISTRY_TOKEN == ''
+        run: |
+          echo "::warning::CARGO_REGISTRY_TOKEN is not set; skipping the crates.io publish. Add the secret and re-run this workflow to publish."
+
+      - name: Read the crate version
+        id: version
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Skip a version that is already published
+        id: existing
+        run: |
+          url="https://crates.io/api/v1/crates/connduit/${{ steps.version.outputs.version }}"
+          if curl -sf -H 'User-Agent: connduit-release' "$url" > /dev/null; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "connduit ${{ steps.version.outputs.version }} is already on crates.io"
+          fi
+
+      - name: Publish
+        if: env.CARGO_REGISTRY_TOKEN != '' && steps.existing.outputs.published != 'true'
+        run: cargo publish --locked

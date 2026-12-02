@@ -20,11 +20,23 @@ A small, configurable HTTP reverse proxy, written in Rust.
 ## Quick start
 
 ```bash
-cargo build --release
+cargo install connduit
 
 cp config/connduit.example.toml connduit.toml
 # edit the listener address and the upstream URLs
 
+connduit --config connduit.toml
+```
+
+`cargo install` compiles from source, so it needs a linker: `build-essential` on
+Linux, the MSVC build tools on Windows, the Xcode command line tools on macOS.
+Prebuilt Linux and macOS binaries, and the npm launcher, are on the
+[releases page](https://github.com/salmanwnl44/connduit/releases).
+
+To build from a checkout instead:
+
+```bash
+cargo build --release
 ./target/release/connduit --config connduit.toml
 ```
 

@@ -47,6 +47,33 @@ gh attestation verify connduit-v0.1.0-x86_64-unknown-linux-gnu.tar.gz \
 The attestation binds the artefact to the workflow, the commit, and the
 repository. A mismatch means the file did not come from a release run.
 
+## crates.io
+
+`cargo install connduit` is the source channel. The release workflow publishes
+the crate after the builds succeed, using the `CARGO_REGISTRY_TOKEN` secret.
+
+- Without the secret the step is skipped with a warning; the rest of the release
+  still completes.
+- A version that is already on crates.io is skipped, so re-running a release is
+  safe.
+- crates.io cannot replace a published version. A wrong upload is yanked, never
+  overwritten, so the fix ships as the next patch release.
+
+To publish an already-tagged commit by hand:
+
+```bash
+cargo publish --dry-run --locked   # verify the package first
+cargo publish --locked
+```
+
+The crate ships 110 files: `src/`, `tests/`, `Cargo.toml`, `Cargo.lock`, the
+README, the license, and the changelog. CI, the npm launcher, the fuzz crate,
+and the engineering docs are excluded through `exclude` in `Cargo.toml`; they
+belong to the repository, not to the crate.
+
+Recovery: run the **Publish to crates.io** workflow with the release tag as
+`ref`.
+
 ## Recovering a failed npm step
 
 The platform packages and the launcher publish separately. If the launcher
@@ -55,7 +82,7 @@ fails after the platform packages are live, do **not** cut a new version.
 1. Fix the cause in the workflow.
 2. Run the **Publish npm launcher** workflow (`workflow_dispatch`) with the
    release tag as `ref`.
-3. Verify with `npm view connduit version`.
+3. Verify with `npm view @connduit/connduit version`.
 
 The launcher must be published with a directory path beginning `./`: npm parses
 `npm/connduit` as the GitHub shorthand `github:npm/connduit` and tries to clone

@@ -19,6 +19,12 @@ it as a portability signal; no Windows artefact is published.
 
 macOS x64 is not built: Tier 1 is Apple Silicon.
 
+## crates.io
+
+| Crate | Install | Source |
+|---|---|---|
+| `connduit` | `cargo install connduit` | builds from source, needs a linker |
+
 ## npm
 
 | Platform | Package |
