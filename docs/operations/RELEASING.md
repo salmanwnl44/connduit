@@ -74,6 +74,12 @@ belong to the repository, not to the crate.
 Recovery: run the **Publish to crates.io** workflow with the release tag as
 `ref`.
 
+A tag is immutable, and the crate metadata is read from the checked-out commit:
+a tag cut before this channel existed still carries `publish = false` and
+cannot be published. When the only difference between `main` and such a tag is
+crate metadata and documentation, dispatch with `ref=main`; the version in
+`Cargo.toml` must still match the release being published.
+
 ## Recovering a failed npm step
 
 The platform packages and the launcher publish separately. If the launcher
