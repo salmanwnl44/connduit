@@ -103,3 +103,5 @@ it instead of publishing the directory.
 | A build fails only on ARM | the cross linker package or `--config` linker path |
 | `fail_on_unmatched_files` | an archive was not produced; read the build job |
 | `git ls-remote ssh://git@github.com/npm/...` during publish | the package path was parsed as a GitHub shorthand; prefix it with `./` |
+| `status 400` and "A verified email address is required to publish crates" | the crates.io account email is unverified; confirm it at <https://crates.io/settings/profile> |
+| crates.io `status 403` | the token lacks `publish-new`/`publish-update`, or its crate scope excludes `connduit` |
