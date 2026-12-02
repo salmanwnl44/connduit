@@ -14,6 +14,7 @@
 //! | `forwarding` | M04 |
 //! | `error` | M05 |
 
+mod body;
 mod capacity;
 pub mod config;
 mod idle;
@@ -567,6 +568,21 @@ async fn decide(
         );
     }
 
+    // A declared length lets the cap be enforced before any byte is forwarded.
+    if let Some(length) = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+    {
+        if length > state.config().limits.max_request_body {
+            return (
+                GatewayError::PayloadTooLarge.into_response(),
+                "-".to_owned(),
+                "payload_too_large",
+            );
+        }
+    }
+
     // v0.1.0 has no upgrade path. Answer before routing, so a WebSocket attempt
     // on an otherwise valid route is a clear 501 rather than a broken 101.
     if headers.contains_key(axum::http::header::UPGRADE) {
@@ -640,6 +656,23 @@ async fn decide(
     }
 }
 
+/// Returns `true` when the error chain contains the body-limit marker.
+///
+/// A body error can also mean the client disconnected; only the cap maps to
+/// `413`, so the marker is checked instead of `reqwest::Error::is_body`.
+fn caused_by_body_limit(error: &reqwest::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+
+    while let Some(current) = source {
+        if current.downcast_ref::<body::BodyTooLarge>().is_some() {
+            return true;
+        }
+        source = current.source();
+    }
+
+    false
+}
+
 /// Forwards one matched request to its upstream and relays the response.
 ///
 /// The header deadline covers everything up to the response headers. The body is
@@ -682,7 +715,8 @@ async fn forward(
         *slot = filtered;
     }
 
-    let Ok(http_request) = builder.body(forwarding::stream_body(body)) else {
+    let limited = body::limit_body(body, state.config().limits.max_request_body);
+    let Ok(http_request) = builder.body(forwarding::stream_body(limited)) else {
         return (GatewayError::BadRequest.into_response(), "bad_request");
     };
 
@@ -709,6 +743,10 @@ async fn forward(
             *relayed.headers_mut() = headers;
             (relayed, "forwarded")
         }
+        Err(forwarding::UpstreamError::Transport(error)) if caused_by_body_limit(&error) => (
+            GatewayError::PayloadTooLarge.into_response(),
+            "payload_too_large",
+        ),
         Err(forwarding::UpstreamError::Connect(_)) => {
             (GatewayError::Upstream.into_response(), "upstream_connect")
         }
