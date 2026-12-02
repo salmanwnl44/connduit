@@ -353,7 +353,17 @@ fn validate_listeners(
 
 fn validate_admin(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {
     match config.admin.address.parse::<SocketAddr>() {
-        Ok(address) => Some(address),
+        Ok(address) => {
+            if !address.ip().is_loopback() && !config.admin.allow_remote {
+                errors.push(ValidationError::new(
+                    "admin.address",
+                    format!(
+                        "{address} is not loopback; set admin.allow_remote = true to expose it deliberately"
+                    ),
+                ));
+            }
+            Some(address)
+        }
         Err(_) => {
             errors.push(ValidationError::new(
                 "admin.address",
@@ -1157,6 +1167,31 @@ path = "/api/catalog"
         let mut config = valid_config();
         config.routes[0].upstream = "missing".to_owned();
         assert!(has_field(&errors_of(config), "routes[0].upstream"));
+    }
+
+    #[test]
+    fn rejects_a_non_loopback_admin_address() {
+        let mut config = valid_config();
+        config.admin.address = "0.0.0.0:9901".to_owned();
+        assert!(has_field(&errors_of(config), "admin.address"));
+    }
+
+    #[test]
+    fn allows_a_non_loopback_admin_address_with_an_explicit_opt_in() {
+        let mut config = valid_config();
+        config.admin.address = "0.0.0.0:9901".to_owned();
+        config.admin.allow_remote = true;
+        assert!(validate_config(config).is_ok());
+    }
+
+    #[test]
+    fn the_admin_address_defaults_to_loopback() {
+        let text = EXAMPLE.replace("[admin]\naddress = \"127.0.0.1:9901\"\n", "");
+        let config: AppConfig = toml::from_str(&text).expect("the document parses");
+
+        assert_eq!(config.admin.address, "127.0.0.1:9901");
+        assert!(!config.admin.allow_remote);
+        assert!(validate_config(config).is_ok());
     }
 
     #[test]
