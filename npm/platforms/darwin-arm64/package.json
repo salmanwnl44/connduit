@@ -1,6 +1,6 @@
 {
-  "name": "@connduit/darwin-arm64",
-  "version": "0.1.0",
+  "name": "@salmanwnl/connduit-darwin-arm64",
+  "version": "0.1.1",
   "description": "Connduit binary for macOS ARM64",
   "license": "MIT",
   "os": ["darwin"],

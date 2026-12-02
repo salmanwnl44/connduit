@@ -12,8 +12,8 @@ connduit --config /etc/connduit/connduit.toml
 ## How it finds the binary
 
 The launcher installs a small platform package alongside itself
-(`@connduit/linux-x64-gnu`, `@connduit/linux-arm64-gnu`, or
-`@connduit/darwin-arm64`) and spawns the binary from it with inherited stdio.
+(`@salmanwnl/connduit-linux-x64-gnu`, `@salmanwnl/connduit-linux-arm64-gnu`, or
+`@salmanwnl/connduit-darwin-arm64`) and spawns the binary from it with inherited stdio.
 
 Set `CONNDUIT_BINARY` to run a local build instead:
 
@@ -34,9 +34,9 @@ CONNDUIT_BINARY=/usr/local/bin/connduit connduit --config ./connduit.toml
 
 | Platform | Package |
 |---|---|
-| Linux x64 (glibc) | `@connduit/linux-x64-gnu` |
-| Linux ARM64 (glibc) | `@connduit/linux-arm64-gnu` |
-| macOS ARM64 | `@connduit/darwin-arm64` |
+| Linux x64 (glibc) | `@salmanwnl/connduit-linux-x64-gnu` |
+| Linux ARM64 (glibc) | `@salmanwnl/connduit-linux-arm64-gnu` |
+| macOS ARM64 | `@salmanwnl/connduit-darwin-arm64` |
 
 Windows and macOS x64 are not v0.1.0 release targets. The launcher prints the
 supported list and exits non-zero instead of guessing.

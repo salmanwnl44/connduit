@@ -1,6 +1,6 @@
-# Support matrix — v0.1.0
+# Support matrix — v0.1.1
 
-**Status:** release target for v0.1.0
+**Status:** release target for v0.1.1
 **Evidence:** CI jobs named in the table; release artefacts are produced by
 `docs/operations/RELEASING.md`
 
@@ -14,7 +14,7 @@
 | macOS ARM64 | `aarch64-apple-darwin` | `.tar.gz` | Test (macos-latest), Build |
 | Windows x64 | `x86_64-pc-windows-msvc` | **none** | Test (windows-latest) only |
 
-Windows is not a v0.1.0 release target (ADR-0006/D2). CI still builds and tests
+Windows is not a v0.1.1 release target (ADR-0006/D2). CI still builds and tests
 it as a portability signal; no Windows artefact is published.
 
 macOS x64 is not built: Tier 1 is Apple Silicon.
@@ -23,17 +23,17 @@ macOS x64 is not built: Tier 1 is Apple Silicon.
 
 | Platform | Package |
 |---|---|
-| Linux x64 (glibc) | `@connduit/linux-x64-gnu` |
-| Linux x64 (musl) | `@connduit/linux-x64-musl` |
-| Linux ARM64 (glibc) | `@connduit/linux-arm64-gnu` |
-| macOS ARM64 | `@connduit/darwin-arm64` |
+| Linux x64 (glibc) | `@salmanwnl/connduit-linux-x64-gnu` |
+| Linux x64 (musl) | `@salmanwnl/connduit-linux-x64-musl` |
+| Linux ARM64 (glibc) | `@salmanwnl/connduit-linux-arm64-gnu` |
+| macOS ARM64 | `@salmanwnl/connduit-darwin-arm64` |
 
 The launcher selects by `process.platform`, `process.arch`, and glibc/musl
 detection. Unsupported platforms get a non-zero exit and the supported list.
 
 ## Features
 
-| Area | v0.1.0 |
+| Area | v0.1.1 |
 |---|---|
 | HTTP/1.1 plaintext listener | yes |
 | One public listener | yes |
@@ -52,7 +52,7 @@ detection. Unsupported platforms get a non-zero exit and the supported list.
 | Container image (distroless, non-root) | yes |
 | npm launcher and platform packages | yes |
 
-## Not supported in v0.1.0
+## Not supported in v0.1.1
 
 TLS termination, upstream TLS, authentication, authorisation, rate limiting,
 load balancing across targets, caching, WebSocket/Upgrade, CONNECT, HTTP/2,

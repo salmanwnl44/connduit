@@ -21,10 +21,10 @@ import {
 
 test("platform keys cover exactly the Tier 1 matrix", () => {
   assert.equal(platformKey("linux", "x64"), "linux-x64");
-  assert.equal(packageFor("linux", "x64", false), "@connduit/linux-x64-gnu");
-assert.equal(packageFor("linux", "x64", true), "@connduit/linux-x64-musl");
-  assert.equal(packageFor("linux", "arm64"), "@connduit/linux-arm64-gnu");
-  assert.equal(packageFor("darwin", "arm64"), "@connduit/darwin-arm64");
+  assert.equal(packageFor("linux", "x64", false), "@salmanwnl/connduit-linux-x64-gnu");
+assert.equal(packageFor("linux", "x64", true), "@salmanwnl/connduit-linux-x64-musl");
+  assert.equal(packageFor("linux", "arm64"), "@salmanwnl/connduit-linux-arm64-gnu");
+  assert.equal(packageFor("darwin", "arm64"), "@salmanwnl/connduit-darwin-arm64");
 });
 
 test("unsupported platforms have no package", () => {

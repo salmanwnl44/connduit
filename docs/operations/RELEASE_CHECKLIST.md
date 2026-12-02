@@ -1,4 +1,4 @@
-# Release checklist — v0.1.0
+# Release checklist — v0.1.1
 
 **Owner:** maintainer
 **Rule:** a human signs off. An agent may prepare the release but must not tag
@@ -9,8 +9,8 @@ or publish without explicit instruction (`AGENTS.md` §13).
 | Check | Command / evidence |
 |---|---|
 | `main` is green | every required check on the latest commit |
-| Version matches everywhere | `Cargo.toml`, `npm/connduit/package.json`, and every `npm/platforms/*/package.json` are `0.1.0` |
-| Changelog describes the break | `CHANGELOG.md` has the v0.1.0 section and the schema migration |
+| Version matches everywhere | `Cargo.toml`, `npm/connduit/package.json`, and every `npm/platforms/*/package.json` are `0.1.1` |
+| Changelog describes the break | `CHANGELOG.md` has the v0.1.1 section and the schema migration |
 | Migration guide exists | `docs/operations/migration-v0.0.1-to-v0.1.0.md` |
 | Support matrix is accurate | `docs/operations/SUPPORT_MATRIX.md` matches the release workflow |
 | Local gates | see §2 |
@@ -46,12 +46,12 @@ Windows produces **no** artefact (ADR-0006).
 ## 4. Execute
 
 1. Confirm `main` is the intended commit and CI is green.
-2. Confirm the version is `0.1.0` in the crate and all npm manifests.
+2. Confirm the version is `0.1.1` in the crate and all npm manifests.
 3. Create and push an annotated tag:
 
    ```bash
-   git tag -a v0.1.0 -m "Connduit v0.1.0"
-   git push origin v0.1.0
+   git tag -a v0.1.1 -m "Connduit v0.1.1"
+   git push origin v0.1.1
    ```
 
 4. Watch the `Release` workflow: `verify`, `build` (4), `publish`, `npm`.
@@ -61,9 +61,9 @@ Windows produces **no** artefact (ADR-0006).
 ## 5. Verify the release
 
 ```bash
-gh release view v0.1.0
+gh release view v0.1.1
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify connduit-v0.1.0-x86_64-unknown-linux-gnu.tar.gz \
+gh attestation verify connduit-v0.1.1-x86_64-unknown-linux-gnu.tar.gz \
   --repo salmanwnl44/connduit
 npm view connduit version
 ```

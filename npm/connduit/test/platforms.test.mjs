@@ -16,10 +16,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const platforms = join(here, "..", "..", "platforms");
 
 const EXPECTED = {
-  "linux-x64-gnu": { name: "@connduit/linux-x64-gnu", os: "linux", cpu: "x64", musl: false },
-  "linux-x64-musl": { name: "@connduit/linux-x64-musl", os: "linux", cpu: "x64", musl: true },
-  "linux-arm64-gnu": { name: "@connduit/linux-arm64-gnu", os: "linux", cpu: "arm64", musl: false },
-  "darwin-arm64": { name: "@connduit/darwin-arm64", os: "darwin", cpu: "arm64", musl: false },
+  "linux-x64-gnu": { name: "@salmanwnl/connduit-linux-x64-gnu", os: "linux", cpu: "x64", musl: false },
+  "linux-x64-musl": { name: "@salmanwnl/connduit-linux-x64-musl", os: "linux", cpu: "x64", musl: true },
+  "linux-arm64-gnu": { name: "@salmanwnl/connduit-linux-arm64-gnu", os: "linux", cpu: "arm64", musl: false },
+  "darwin-arm64": { name: "@salmanwnl/connduit-darwin-arm64", os: "darwin", cpu: "arm64", musl: false },
 };
 
 test("there is one platform package per Tier 1 npm target", () => {

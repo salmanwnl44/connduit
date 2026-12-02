@@ -2,7 +2,7 @@
 
 **Workflow:** `.github/workflows/release.yml`
 **Trigger:** a tag matching `v*`
-**Decision:** D2 — Windows is not a v0.1.0 release target (ADR-0006)
+**Decision:** D2 — Windows is not a v0.1.1 release target (ADR-0006)
 
 ## Preconditions
 
@@ -40,7 +40,7 @@ Every archive and `SHA256SUMS` is attested by
 `actions/attest-build-provenance`:
 
 ```bash
-gh attestation verify connduit-v0.1.0-x86_64-unknown-linux-gnu.tar.gz \
+gh attestation verify connduit-v0.1.1-x86_64-unknown-linux-gnu.tar.gz \
   --repo salmanwnl44/connduit
 ```
 

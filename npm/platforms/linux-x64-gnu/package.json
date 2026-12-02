@@ -1,6 +1,6 @@
 {
-  "name": "@connduit/linux-x64-gnu",
-  "version": "0.1.0",
+  "name": "@salmanwnl/connduit-linux-x64-gnu",
+  "version": "0.1.1",
   "description": "Connduit binary for Linux x64 (glibc)",
   "license": "MIT",
   "os": ["linux"],

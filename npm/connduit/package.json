@@ -1,6 +1,6 @@
 {
   "name": "connduit",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "npm launcher for the Connduit HTTP reverse proxy",
   "license": "MIT",
   "author": "Salman Ansari <salmanwnl4@gmail.com>",
@@ -30,10 +30,10 @@
     "README.md"
   ],
   "optionalDependencies": {
-    "@connduit/linux-x64-gnu": "0.1.0",
-    "@connduit/linux-x64-musl": "0.1.0",
-    "@connduit/linux-arm64-gnu": "0.1.0",
-    "@connduit/darwin-arm64": "0.1.0"
+    "@salmanwnl/connduit-linux-x64-gnu": "0.1.1",
+    "@salmanwnl/connduit-linux-x64-musl": "0.1.1",
+    "@salmanwnl/connduit-linux-arm64-gnu": "0.1.1",
+    "@salmanwnl/connduit-darwin-arm64": "0.1.1"
   },
   "publishConfig": {
     "access": "public"

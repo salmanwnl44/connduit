@@ -14,10 +14,10 @@ const require = createRequire(import.meta.url);
 
 /** Platform package names from DISTRIBUTION.md. Windows is deliberately absent. */
 const PLATFORM_PACKAGES = {
-  "linux-x64": "@connduit/linux-x64-gnu",
-  "linux-x64-musl": "@connduit/linux-x64-musl",
-  "linux-arm64": "@connduit/linux-arm64-gnu",
-  "darwin-arm64": "@connduit/darwin-arm64",
+  "linux-x64": "@salmanwnl/connduit-linux-x64-gnu",
+  "linux-x64-musl": "@salmanwnl/connduit-linux-x64-musl",
+  "linux-arm64": "@salmanwnl/connduit-linux-arm64-gnu",
+  "darwin-arm64": "@salmanwnl/connduit-darwin-arm64",
 };
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
