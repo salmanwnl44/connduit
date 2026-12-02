@@ -23,17 +23,17 @@ macOS x64 is not built: Tier 1 is Apple Silicon.
 
 | Crate | Install | Source |
 |---|---|---|
-| `connduit` | `cargo install connduit` | builds from source, needs a linker |
+| [`connduit`](https://crates.io/crates/connduit) | `cargo install connduit` | builds from source, needs a linker |
 
 ## npm
 
 | Platform | Package |
 |---|---|
-| Launcher (any supported host) | `@connduit/connduit` |
-| Linux x64 (glibc) | `@connduit/linux-x64-gnu` |
-| Linux x64 (musl) | `@connduit/linux-x64-musl` |
-| Linux ARM64 (glibc) | `@connduit/linux-arm64-gnu` |
-| macOS ARM64 | `@connduit/darwin-arm64` |
+| Launcher (any supported host) | [`@connduit/connduit`](https://www.npmjs.com/package/@connduit/connduit) |
+| Linux x64 (glibc) | [`@connduit/linux-x64-gnu`](https://www.npmjs.com/package/@connduit/linux-x64-gnu) |
+| Linux x64 (musl) | [`@connduit/linux-x64-musl`](https://www.npmjs.com/package/@connduit/linux-x64-musl) |
+| Linux ARM64 (glibc) | [`@connduit/linux-arm64-gnu`](https://www.npmjs.com/package/@connduit/linux-arm64-gnu) |
+| macOS ARM64 | [`@connduit/darwin-arm64`](https://www.npmjs.com/package/@connduit/darwin-arm64) |
 
 The launcher selects by `process.platform`, `process.arch`, and glibc/musl
 detection. Unsupported platforms get a non-zero exit and the supported list.
