@@ -19,6 +19,7 @@ const require = createRequire(import.meta.url);
 /** Platform package names from DISTRIBUTION.md. Windows is deliberately absent. */
 const PLATFORM_PACKAGES = {
   "linux-x64": "@connduit/linux-x64-gnu",
+  "linux-x64-musl": "@connduit/linux-x64-musl",
   "linux-arm64": "@connduit/linux-arm64-gnu",
   "darwin-arm64": "@connduit/darwin-arm64",
 };
@@ -30,9 +31,32 @@ export function platformKey(platform = process.platform, arch = process.arch) {
   return `${platform}-${arch}`;
 }
 
-/** The optional dependency that should carry this platform's binary, or null. */
-export function packageFor(platform = process.platform, arch = process.arch) {
-  return PLATFORM_PACKAGES[platformKey(platform, arch)] ?? null;
+/**
+ * Whether the running Linux process uses musl rather than glibc.
+ *
+ * Node reports the glibc version when it is dynamically linked against glibc;
+ * an Alpine image reports none. This is only meaningful on Linux.
+ */
+export function isMusl() {
+  try {
+    return !process.report?.getReport?.().header?.glibcVersionRuntime;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The optional dependency that should carry this platform's binary, or null.
+ *
+ * `musl` is explicit so tests can ask for either Linux C library on any host;
+ * when omitted it is detected only for the host's own Linux platform.
+ */
+export function packageFor(platform = process.platform, arch = process.arch, musl) {
+  const usesMusl =
+    musl ?? (platform === "linux" && platform === process.platform && isMusl());
+
+  const key = usesMusl ? `${platformKey(platform, arch)}-musl` : platformKey(platform, arch);
+  return PLATFORM_PACKAGES[key] ?? null;
 }
 
 /** Extracts a semantic version from a binary's version output. */

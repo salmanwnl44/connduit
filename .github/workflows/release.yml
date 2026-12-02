@@ -26,6 +26,19 @@ jobs:
             exit 1
           fi
 
+      # The launcher and every platform package must ship the same version, or
+      # the launcher's own version check refuses to run the binary.
+      - name: Compare tag with the npm packages
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          for manifest in npm/connduit/package.json npm/platforms/*/package.json; do
+            version="$(jq -r '.version' "$manifest")"
+            if [ "$version" != "$tag" ]; then
+              echo "::error::$manifest has version $version, expected $tag"
+              exit 1
+            fi
+          done
+
   build:
     name: Build ${{ matrix.target }}
     needs: verify
@@ -99,3 +112,54 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             dist/*
+
+  npm:
+    name: Publish the npm packages
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Require NPM_TOKEN
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN is not configured; npm packages cannot be published"
+            exit 1
+          fi
+
+      - name: Stage binaries
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          tar -xzf "dist/connduit-${tag}-x86_64-unknown-linux-gnu.tar.gz" -C npm/platforms/linux-x64-gnu connduit
+          tar -xzf "dist/connduit-${tag}-x86_64-unknown-linux-musl.tar.gz" -C npm/platforms/linux-x64-musl connduit
+          tar -xzf "dist/connduit-${tag}-aarch64-unknown-linux-gnu.tar.gz" -C npm/platforms/linux-arm64-gnu connduit
+          tar -xzf "dist/connduit-${tag}-aarch64-apple-darwin.tar.gz" -C npm/platforms/darwin-arm64 connduit
+          chmod +x npm/platforms/*/connduit
+
+      # Platform packages first: the launcher declares them as optional
+      # dependencies, so they must exist before it is published.
+      - name: Publish platform packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for dir in npm/platforms/*/; do
+            npm publish "$dir" --access public
+          done
+
+      - name: Publish the launcher
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish npm/connduit --access public

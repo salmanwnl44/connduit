@@ -1,0 +1,16 @@
+{
+  "name": "@connduit/linux-x64-gnu",
+  "version": "0.1.0",
+  "description": "Connduit binary for Linux x64 (glibc)",
+  "license": "MIT",
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "files": ["connduit"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/salmanwnl44/connduit.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
