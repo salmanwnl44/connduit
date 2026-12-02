@@ -139,6 +139,12 @@ jobs:
           files: |
             dist/*
 
+  crate:
+    name: Publish to crates.io
+    needs: [verify, build]
+    uses: ./.github/workflows/publish-crate.yml
+    secrets: inherit
+
   npm:
     name: Publish the npm packages
     needs: build

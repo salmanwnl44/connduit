@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Distroless container image and container smoke test (#122).
 - npm launcher (`@connduit/connduit`) and four Tier-1 platform packages (#124, #125).
 - Release artefacts for four targets with `SHA256SUMS` and build provenance (#123).
+- Published on crates.io: `cargo install connduit` builds the proxy from source.
 - Property tests for config, paths, and routing; fuzz targets for config, paths, router, and headers (#104).
 
 ### Fixed

@@ -11,7 +11,24 @@ homepage = "https://github.com/salmanwnl44/connduit#readme"
 readme = "README.md"
 keywords = ["api-gateway", "reverse-proxy", "http", "proxy", "rust"]
 categories = ["network-programming", "web-programming::http-server"]
-publish = false
+publish = ["crates.io"]
+
+# The crate ships the source, the tests, and the documents a user of the library
+# or the binary needs. Repository-only material (CI, engineering docs, the npm
+# launcher, the fuzz crate, the frozen specification pack) stays out of the
+# tarball: it is published with the repository, not with the crate.
+exclude = [
+    ".github/",
+    ".githooks/",
+    "deploy/",
+    "docs/",
+    "fuzz/",
+    "npm/",
+    "versions/",
+    "Dockerfile",
+    ".dockerignore",
+    "deny.toml",
+]
 
 [features]
 # Extra property suites for the configuration, path, and routing layers.

@@ -54,9 +54,12 @@ Windows produces **no** artefact (ADR-0006).
    git push origin v0.1.0
    ```
 
-4. Watch the `Release` workflow: `verify`, `build` (4), `publish`, `npm`.
+4. Watch the `Release` workflow: `verify`, `build` (4), `publish`, `crate`,
+   `npm`.
 5. If `npm` fails for a missing secret, stop; do not retry blindly. Configure
-   `NPM_TOKEN` and re-run the job.
+   `NPM_TOKEN` and re-run the job. `crate` is skipped with a warning when
+   `CARGO_REGISTRY_TOKEN` is absent, so an unset crates.io secret does not fail
+   the release.
 
 ## 5. Verify the release
 
@@ -65,7 +68,8 @@ gh release view v0.1.0
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify connduit-v0.1.0-x86_64-unknown-linux-gnu.tar.gz \
   --repo salmanwnl44/connduit
-npm view connduit version
+npm view @connduit/connduit version
+cargo search connduit --limit 1
 ```
 
 Download one archive, run `connduit --version`, and start it with
@@ -82,6 +86,7 @@ Release of 2026-12-02 (v0.1.0, npm publication completed by a recovery run):
 | Artefact checksums matched | yes: `connduit-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` = `6300ce28910cfc7ce6a8728443e39d287d5d809f341f7e7f534e28ae3284196d` |
 | Attestation verified | yes: `gh attestation verify … --repo salmanwnl44/connduit` exits 0 |
 | Container smoke job | pass on pull requests (job `Container`, e.g. run 46823367671) |
+| crates.io version | not yet published at v0.1.0; `cargo install connduit` works from the first release that carries this channel |
 | npm versions | `@connduit/connduit`, `@connduit/linux-x64-gnu`, `@connduit/linux-x64-musl`, `@connduit/linux-arm64-gnu`, `@connduit/darwin-arm64` all `0.1.0` |
 | Post-release smoke (`--version`, `validate`) | `cargo build --release --locked`; `connduit 0.1.0`; `validate --config config/connduit.example.toml` exits 0 |
 | Sign-off (human) | Salman Ansari, 2026-12-02 |

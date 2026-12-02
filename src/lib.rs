@@ -1,18 +1,23 @@
 //! Connduit — a small configurable HTTP reverse proxy.
 //!
-//! This crate is the library surface for configuration, routing, forwarding, and
-//! error handling. Normative behavior is defined by the frozen v0.0.1
-//! engineering pack under `versions/connduit-v0.0.1-engineering-pack/`.
+//! The crate has two entry points:
 //!
-//! Each module is declared when its behavior lands, so that the public API
-//! never advertises an empty module:
+//! - the `connduit` binary, which reads one TOML file (`--config`) and serves
+//!   the proxy and its admin listener;
+//! - this library, which composes configuration, routing, forwarding, capacity,
+//!   and error handling so a program can serve the same proxy in-process.
 //!
-//! | Module | Introduced by |
-//! |---|---|
-//! | `config` | M01 |
-//! | `routing` | M02 |
-//! | `forwarding` | M04 |
-//! | `error` | M05 |
+//! Configuration is validated at startup and never reloaded: the process reads
+//! exactly the file it was given. Requests are forwarded with RFC 9110/9112
+//! semantics, and every failure maps to a bounded error taxonomy that does not
+//! leak internal detail.
+//!
+//! # Stability
+//!
+//! Before `1.0.0` the library API may change in a minor release, and every
+//! breaking change is called out in `CHANGELOG.md`. Use the binary unless you
+//! need in-process serving; the binary's configuration schema is the stable
+//! contract.
 
 pub mod admin;
 mod body;
