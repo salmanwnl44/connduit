@@ -6,6 +6,9 @@ on:
 
 permissions:
   contents: write
+  # Required for build provenance attestations.
+  id-token: write
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,10 +51,20 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
+            packages: ""
+            linker: ""
+          - os: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            packages: gcc-aarch64-linux-gnu
+            linker: aarch64-linux-gnu-gcc
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            packages: musl-tools
+            linker: musl-gcc
           - os: macos-latest
             target: aarch64-apple-darwin
+            packages: ""
+            linker: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -62,25 +75,30 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Build
+      - name: Install cross toolchain
+        if: matrix.packages != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.packages }}
+
+      # Decision D2: Windows is not a v0.1.0 release target. CI still builds it
+      # as a portability signal, but no Windows artefact is published.
+      - name: Build (cross linker)
+        if: matrix.linker != ''
+        shell: bash
+        run: cargo build --release --locked --target ${{ matrix.target }} --config "target.${{ matrix.target }}.linker=\"${{ matrix.linker }}\""
+
+      - name: Build (native toolchain)
+        if: matrix.linker == ''
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Package (unix)
-        if: runner.os != 'Windows'
+      - name: Package
         shell: bash
         run: |
           cd "target/${{ matrix.target }}/release"
           name="connduit-${GITHUB_REF_NAME}-${{ matrix.target }}"
           tar czf "$GITHUB_WORKSPACE/$name.tar.gz" connduit
           echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
-
-      - name: Package (windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $name = "connduit-$env:GITHUB_REF_NAME-${{ matrix.target }}"
-          Compress-Archive -Path "target/${{ matrix.target }}/release/connduit.exe" -DestinationPath "$name.zip"
-          "ASSET=$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - uses: actions/upload-artifact@v4
         with:
@@ -104,6 +122,14 @@ jobs:
 
       - name: List assets
         run: ls -l dist
+
+      # Prove the artefacts were built by this workflow from this commit.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
 
       - uses: softprops/action-gh-release@v2
         with:
