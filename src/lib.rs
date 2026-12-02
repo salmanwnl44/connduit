@@ -123,6 +123,12 @@ impl AppState {
         &self.counters
     }
 
+    /// Returns a shared handle to the process counters.
+    #[must_use]
+    pub fn counters_handle(&self) -> Arc<telemetry::counters::Counters> {
+        Arc::clone(&self.counters)
+    }
+
     /// Returns the capacity budgets, for observing permit counts.
     #[must_use]
     pub fn capacity(&self) -> &capacity::Capacity {
@@ -274,7 +280,7 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     let (admin_stop_tx, admin_stop_rx) = tokio::sync::watch::channel(false);
     let admin_task = tokio::spawn(admin::serve(
         admin_bound,
-        admin::AdminState::new(readiness),
+        admin::AdminState::new(readiness, state.counters_handle()),
         async move {
             let mut stop = admin_stop_rx;
             let _ = stop.changed().await;

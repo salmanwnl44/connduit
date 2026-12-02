@@ -15,6 +15,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
+
+use crate::telemetry::counters::{Counters, Snapshot};
 use tokio::net::TcpListener;
 
 /// Shared readiness flag.
@@ -54,15 +56,17 @@ impl Default for Readiness {
 pub struct AdminState {
     readiness: Readiness,
     started: Instant,
+    counters: Arc<Counters>,
 }
 
 impl AdminState {
-    /// Builds the state around a readiness flag.
+    /// Builds the state around a readiness flag and the process counters.
     #[must_use]
-    pub fn new(readiness: Readiness) -> Self {
+    pub fn new(readiness: Readiness, counters: Arc<Counters>) -> Self {
         Self {
             readiness,
             started: Instant::now(),
+            counters,
         }
     }
 }
@@ -108,13 +112,16 @@ async fn readyz(State(state): State<AdminState>) -> Response {
 struct Stats {
     ready: bool,
     uptime_seconds: u64,
+    #[serde(flatten)]
+    counters: Snapshot,
 }
 
-/// Read-only statistics. Counters arrive with the telemetry issue.
+/// Read-only statistics: readiness, uptime, and the bounded counters.
 async fn stats(State(state): State<AdminState>) -> impl IntoResponse {
     Json(Stats {
         ready: state.readiness.is_ready(),
         uptime_seconds: state.started.elapsed().as_secs(),
+        counters: state.counters.snapshot(),
     })
 }
 
