@@ -1,10 +1,6 @@
 #!/usr/bin/env node
-// Spike S7 prototype: the npm developer-channel launcher.
-//
-// This is NOT the production package. M07-03 owns that. The purpose here is to
-// answer three questions with running code: can a shim locate a platform binary,
-// can it forward signals and propagate the exit code, and can it verify that the
-// binary matches the package version.
+// The npm launcher: locate the platform binary, verify its version, and hand
+// it the process with inherited stdio, signals, and exit code.
 
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

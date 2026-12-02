@@ -1,8 +1,23 @@
 {
   "name": "connduit",
   "version": "0.1.0",
-  "description": "Spike prototype: npm developer-channel launcher for the Connduit Rust gateway",
+  "description": "npm launcher for the Connduit HTTP reverse proxy",
   "license": "MIT",
+  "author": "Salman Ansari <salmanwnl4@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/salmanwnl44/connduit.git"
+  },
+  "homepage": "https://github.com/salmanwnl44/connduit#readme",
+  "bugs": {
+    "url": "https://github.com/salmanwnl44/connduit/issues"
+  },
+  "keywords": [
+    "proxy",
+    "gateway",
+    "http",
+    "reverse-proxy"
+  ],
   "type": "module",
   "bin": {
     "connduit": "bin/connduit.js"
@@ -11,13 +26,17 @@
     "node": ">=20"
   },
   "files": [
-    "bin/connduit.js"
+    "bin/connduit.js",
+    "README.md"
   ],
   "optionalDependencies": {
     "@connduit/linux-x64-gnu": "0.1.0",
     "@connduit/linux-x64-musl": "0.1.0",
     "@connduit/linux-arm64-gnu": "0.1.0",
     "@connduit/darwin-arm64": "0.1.0"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "test": "node --test"

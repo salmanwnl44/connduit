@@ -1,4 +1,5 @@
-// Spike S7 tests: launcher logic that can be verified without a published package.
+// Launcher tests: selection, version agreement, exit codes, and signal
+// forwarding.
 //
 // Signal forwarding and exit-code propagation need a real child and a real
 // signal. Those run only on Unix and are skipped on Windows, where the platform
