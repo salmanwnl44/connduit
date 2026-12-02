@@ -38,6 +38,8 @@ curl -i http://127.0.0.1:8080/api/users
 There is no default configuration path, no environment interpolation, and no
 hot reload. The process reads exactly the file passed to `--config`.
 
+Operators: see the [operations runbook](docs/operations/RUNBOOK.md) for startup, readiness, drain, and counters.
+
 ## Configuration
 
 The full contract is
