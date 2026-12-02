@@ -8,6 +8,7 @@ use connduit::admin::{AdminState, Readiness};
 use connduit::config::{
     Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
 };
+use connduit::telemetry::counters::Counters;
 use tokio::net::TcpListener;
 
 async fn start_admin(readiness: Readiness) -> (SocketAddr, tokio::sync::watch::Sender<bool>) {
@@ -18,9 +19,13 @@ async fn start_admin(readiness: Readiness) -> (SocketAddr, tokio::sync::watch::S
 
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
-        let _ = connduit::admin::serve(listener, AdminState::new(readiness), async move {
-            let _ = stopped.changed().await;
-        })
+        let _ = connduit::admin::serve(
+            listener,
+            AdminState::new(readiness, std::sync::Arc::new(Counters::new())),
+            async move {
+                let _ = stopped.changed().await;
+            },
+        )
         .await;
     });
 
@@ -45,6 +50,14 @@ async fn livez_stays_up_while_readyz_reports_draining() {
 
     let (_, stats) = status(address, "/stats").await;
     assert!(stats.contains("\"ready\":true"), "got: {stats}");
+    assert!(
+        stats.contains("\"requests_total\":"),
+        "counters are exposed: {stats}"
+    );
+    assert!(
+        stats.contains("\"outcomes\":["),
+        "the fixed outcome list is exposed: {stats}"
+    );
 
     readiness.set_draining();
 
