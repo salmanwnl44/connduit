@@ -63,6 +63,20 @@ impl Capacity {
         Self { global, upstreams }
     }
 
+    /// Available global permits. Used to prove cancellation returns them.
+    #[must_use]
+    pub fn global_available(&self) -> usize {
+        self.global.available_permits()
+    }
+
+    /// Available permits for one upstream, when it has a limit.
+    #[must_use]
+    pub fn upstream_available(&self, upstream_id: &str) -> Option<usize> {
+        self.upstreams
+            .get(upstream_id)
+            .map(|limit| limit.permits.available_permits())
+    }
+
     /// Admits one request, or returns `None` when capacity is unavailable.
     ///
     /// The global permit is tried immediately; only the upstream permit waits,
