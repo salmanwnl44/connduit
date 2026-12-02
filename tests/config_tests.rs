@@ -12,7 +12,12 @@ use std::path::{Path, PathBuf};
 use connduit::config::{ConfigFailure, load_and_validate, load_config, validate_config};
 
 /// Valid fixtures that must load and validate.
-const VALID: &[&str] = &["valid-one-route.toml", "valid-two-routes.toml"];
+const VALID: &[&str] = &[
+    "valid-one-route.toml",
+    "valid-two-routes.toml",
+    "valid-admin-public.toml",
+    "no-admin.toml",
+];
 
 /// Invalid fixtures paired with the field path the error must name.
 const INVALID: &[(&str, &str)] = &[
@@ -21,6 +26,7 @@ const INVALID: &[(&str, &str)] = &[
     ("two-listeners.toml", "listeners"),
     ("invalid-address.toml", "listeners[0].address"),
     ("invalid-admin-address.toml", "admin.address"),
+    ("admin-public.toml", "admin.address"),
     ("zero-connections.toml", "limits.max_connections"),
     ("no-upstreams.toml", "upstreams"),
     ("no-routes.toml", "routes"),
