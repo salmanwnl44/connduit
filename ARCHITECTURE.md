@@ -4,7 +4,11 @@
 **Owner:** Maintainer
 **Last updated:** 2026-11-26
 
-> **Specification gap:** `DESIGN.md` is declared as the normative Baseline 1.1 specification but is currently empty in the repository. This document describes the intended structure derived from the README and must not be used to invent behavior. See `docs/engineering/BOOTSTRAP_AUDIT.md`.
+> **Specification:** [`DESIGN.md`](DESIGN.md) is the normative specification and
+> points at the released v0.1.0 pack. This document is descriptive: it explains
+> the component model behind that specification and must not be used to invent
+> behavior. The bootstrap-era gap recorded in
+> `docs/engineering/BOOTSTRAP_AUDIT.md` is closed.
 
 ---
 

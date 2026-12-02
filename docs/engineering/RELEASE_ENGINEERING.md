@@ -103,6 +103,8 @@ Rules:
 | Signature | Once supported | Sigstore or equivalent |
 | Container image | If distributed | Pinned base, non-root, minimal |
 | Source archive | Yes | GitHub tag archive is acceptable |
+| npm packages | Yes | Launcher plus one package per supported platform |
+| crates.io crate | Yes | Source crate, published from the release tag |
 | Release notes | Yes | From `CHANGELOG.md` |
 
 Artifacts are immutable. Never replace a published artifact; publish a new patch version.

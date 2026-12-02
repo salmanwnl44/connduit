@@ -155,6 +155,7 @@ These are roadmap items, not omissions to be worked around.
 | Document | Purpose |
 |---|---|
 | [`versions/connduit-v0.1.0-engineering-pack/`](versions/connduit-v0.1.0-engineering-pack/) | The frozen v0.1.0 specification and task board |
+| [`DESIGN.md`](DESIGN.md) | Normative specification; points at the released pack |
 | [`docs/operations/SUPPORT_MATRIX.md`](docs/operations/SUPPORT_MATRIX.md) | Supported platforms, npm packages, and feature matrix |
 | [`AGENTS.md`](AGENTS.md) | Binding engineering contract for contributors and agents |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | Component model and invariants |
