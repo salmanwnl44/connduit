@@ -1,0 +1,3 @@
+version = 2
+[limits]
+max_request_body = "10MB"

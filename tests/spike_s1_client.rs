@@ -138,17 +138,25 @@ async fn cancelling_a_request_leaves_the_client_usable() {
 
 #[tokio::test]
 async fn a_refused_connection_is_distinguishable_from_a_timeout() {
-    // Bind then drop to obtain a port nobody listens on.
-    let probe = TcpListener::bind("127.0.0.1:0").expect("bind a probe port");
-    let refused = probe.local_addr().expect("read the probe address");
-    drop(probe);
+    // A port obtained by binding `127.0.0.1:0` and dropping the listener is not
+    // reserved: the ephemeral range is shared with every other test in the run.
+    // On Windows CI another test was handed this port between the drop and the
+    // connect and answered with a 200, so the client saw a success instead of a
+    // refusal. Port 1 is privileged, so no test can bind it, and connecting to it
+    // is unprivileged and refused.
+    let refused = "127.0.0.1:1";
+    use std::time::Duration;
 
     let client = build_client().expect("the client builds");
-    let error = client
-        .get(format!("http://{refused}/"))
-        .send()
-        .await
-        .expect_err("a refused connection must fail");
+    // A bounded wait turns a filtered port into a failed assertion rather than a
+    // hung job.
+    let attempt = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.get(format!("http://{refused}/")).send(),
+    )
+    .await
+    .expect("connecting to a closed loopback port must not hang");
+    let error = attempt.expect_err("a refused connection must fail");
 
     assert!(
         error.is_connect(),
