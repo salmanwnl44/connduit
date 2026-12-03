@@ -1,4 +1,12 @@
 target
-corpus
 artifacts
 coverage
+
+# libFuzzer writes every input it discovers here. The seeded inputs stay in
+# version control so each run starts from the rejection tables; the rest is
+# local output.
+corpus/*
+!corpus/path/
+!corpus/router/
+!corpus/headers/
+!corpus/config/
