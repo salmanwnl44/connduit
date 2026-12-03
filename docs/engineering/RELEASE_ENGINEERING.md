@@ -69,7 +69,7 @@ Rules:
 - [ ] Build from a clean checkout of the tagged commit.
 - [ ] Use the pinned toolchain and locked dependencies (`--locked`).
 - [ ] Produce a reproducible artifact; record the build environment.
-- [ ] Generate an SBOM.
+- [ ] Generate an SBOM (ADR-0013; the release workflow does this automatically).
 - [ ] Generate checksums; sign artifacts once signing is configured.
 - [ ] Verify the artifact starts and passes a smoke test.
 
@@ -98,7 +98,7 @@ Rules:
 |---|---|---|
 | Binary | Yes | Per supported platform |
 | `Cargo.lock` | Yes | Committed; used with `--locked` |
-| SBOM | Yes | SPDX or CycloneDX |
+| SBOM | Yes | CycloneDX 1.6 JSON (`cargo cyclonedx`, ADR-0013); attached and attested with the archives |
 | Checksums | Yes | SHA-256 |
 | Signature | Once supported | Sigstore or equivalent |
 | Container image | If distributed | Pinned base, non-root, minimal |
@@ -168,7 +168,7 @@ Deprecation:
 - Build with `--locked` and the pinned toolchain.
 - Fetch only from crates.io; deny unknown registries and git sources.
 - Review build scripts and procedural macros.
-- Generate an SBOM for every release.
+- Generate an SBOM for every release (ADR-0013) and attest it with the binaries.
 - Sign artifacts and publish verification instructions once supported.
 - Keep the release environment isolated from development credentials.
 - Retain build logs and provenance for audit.

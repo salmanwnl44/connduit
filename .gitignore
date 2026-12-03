@@ -41,6 +41,11 @@ tarpaulin-report.*
 *.profraw
 
 
+# Generated SBOMs from local runs
+sbom*.json
+*.cdx.json
+connduit.cdx.json
+
 # Fuzzing build output; keep fuzz/corpus for regressions
 fuzz/target/
 fuzz/artifacts/

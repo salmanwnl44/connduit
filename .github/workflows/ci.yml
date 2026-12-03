@@ -141,6 +141,69 @@ jobs:
           docker rm gateway
           test "$code" = "0"
 
+  sbom:
+    name: SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+      # A generated document nobody validates is worse than none: it looks
+      # authoritative while silently dropping components. ADR-0013.
+      - name: Generate
+        run: |
+          set -euo pipefail
+          cargo metadata --no-deps --format-version 1 > cargo-metadata.json
+          cargo cyclonedx --format json --spec-version 1.6 --target all \
+            --override-filename connduit.cdx
+      - name: Check the document against the manifest
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import sys
+
+          meta = json.load(open("cargo-metadata.json", encoding="utf-8"))
+          sbom = json.load(open("connduit.cdx.json", encoding="utf-8"))
+          package = meta["packages"][0]
+
+          components = {component["name"] for component in sbom.get("components", [])}
+          declared = {
+              dependency["name"]
+              for dependency in package["dependencies"]
+              if dependency.get("kind") != "dev"
+          }
+
+          subject = sbom.get("metadata", {}).get("component", {})
+          problems = []
+
+          if sbom.get("bomFormat") != "CycloneDX":
+              problems.append(f"bomFormat is {sbom.get('bomFormat')!r}, expected 'CycloneDX'")
+          if sbom.get("specVersion") != "1.6":
+              problems.append(f"specVersion is {sbom.get('specVersion')!r}, expected '1.6'")
+          if subject.get("name") != package["name"]:
+              problems.append(f"subject is {subject.get('name')!r}, expected {package['name']!r}")
+          if subject.get("version") != package["version"]:
+              problems.append(
+                  f"subject version is {subject.get('version')!r}, expected {package['version']!r}"
+              )
+
+          missing = sorted(declared - components)
+          if missing:
+              problems.append(f"declared dependencies missing from the SBOM: {', '.join(missing)}")
+
+          if len(components) < 100:
+              problems.append(f"only {len(components)} components; a truncated document is likely")
+
+          print(f"components={len(components)} declared_non_dev={len(declared)}")
+          for problem in problems:
+              print(f"::error::{problem}")
+          sys.exit(1 if problems else 0)
+          PY
+
   docs:
     name: Docs
     runs-on: ubuntu-latest
