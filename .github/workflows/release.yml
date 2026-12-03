@@ -111,10 +111,29 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+
+      # The SBOM is a release artefact (ADR-0013). `SOURCE_DATE_EPOCH` pins the
+      # document to the commit so an unchanged commit produces an unchanged file.
+      - name: Generate SBOM
+        run: |
+          set -euo pipefail
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          cargo cyclonedx --format json --spec-version 1.6 --target all \
+            --override-filename "connduit-${GITHUB_REF_NAME}.cdx"
+          mv "connduit-${GITHUB_REF_NAME}.cdx.json" dist/
 
       - name: Checksums
         working-directory: dist
@@ -129,6 +148,7 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
+            dist/*.cdx.json
             dist/SHA256SUMS
 
       - uses: softprops/action-gh-release@v2

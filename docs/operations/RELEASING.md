@@ -41,9 +41,25 @@ metadata in the diff before tagging, because the fix costs a release.
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
+## SBOM
+
+Every release attaches `connduit-<tag>.cdx.json`, a CycloneDX 1.6 document
+generated from `Cargo.lock` by `cargo cyclonedx` (ADR-0013). It covers every
+supported target, is listed in `SHA256SUMS`, and is attested like the archives.
+
+Regenerate it locally:
+
+```bash
+cargo install cargo-cyclonedx --locked
+cargo cyclonedx --format json --spec-version 1.6 --target all --override-filename connduit.cdx
+```
+
+The document describes the dependency graph, not a vulnerability verdict.
+`cargo deny` and `cargo audit` answer the second question.
+
 ## Verify provenance
 
-Every archive and `SHA256SUMS` is attested by
+Every archive, `SHA256SUMS`, and the SBOM are attested by
 `actions/attest-build-provenance`:
 
 ```bash

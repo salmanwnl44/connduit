@@ -86,6 +86,7 @@ Release of 2026-12-02 (v0.1.0, npm publication completed by a recovery run):
 | Artefact checksums matched | yes: `connduit-v0.1.0-x86_64-unknown-linux-gnu.tar.gz` = `6300ce28910cfc7ce6a8728443e39d287d5d809f341f7e7f534e28ae3284196d` |
 | Attestation verified | yes: `gh attestation verify … --repo salmanwnl44/connduit` exits 0 |
 | Container smoke job | pass on pull requests (job `Container`, e.g. run 46823367671) |
+| SBOM | not in v0.1.0; produced and attested from the next release on (ADR-0013) |
 | crates.io version | `0.1.0` published from `388fd1d` on `main` (run <https://github.com/salmanwnl44/connduit/actions/runs/46831912158>); `cargo search connduit` prints `0.1.0`, 136 KiB, MIT |
 | npm versions | `@connduit/connduit`, `@connduit/linux-x64-gnu`, `@connduit/linux-x64-musl`, `@connduit/linux-arm64-gnu`, `@connduit/darwin-arm64` all `0.1.0` |
 | Post-release smoke (`--version`, `validate`) | `cargo build --release --locked`; `connduit 0.1.0`; `validate --config config/connduit.example.toml` exits 0 |
