@@ -1,0 +1,3 @@
+version = 2
+[limits]
+max_connections = 999999999999999999999999

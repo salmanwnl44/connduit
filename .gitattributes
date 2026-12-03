@@ -1,6 +1,10 @@
 # Normalize line endings for source and documentation.
 * text=auto eol=lf
 
+# Fuzz seeds are raw bytes: the HTTP request seeds must keep CRLF, and one path
+# seed contains a NUL byte. No end-of-line translation.
+fuzz/corpus/** -text
+
 # Binary assets
 *.png binary
 *.jpg binary
