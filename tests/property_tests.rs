@@ -73,8 +73,8 @@ fn path_strategy() -> impl Strategy<Value = String> {
 }
 
 /// Every hop-by-hop header the filters must remove, spelled as the contract
-/// writes them. `content-length` is included because the body is re-framed.
-const HOP_BY_HOP: [&str; 10] = [
+/// writes them. `content-length` is end-to-end and has its own property.
+const HOP_BY_HOP: [&str; 9] = [
     "connection",
     "keep-alive",
     "proxy-authenticate",
@@ -83,7 +83,6 @@ const HOP_BY_HOP: [&str; 10] = [
     "te",
     "trailer",
     "transfer-encoding",
-    "content-length",
     "upgrade",
 ];
 
@@ -262,6 +261,22 @@ proptest! {
             twice_via.starts_with(&once_via) && twice_via != once_via,
             "{twice_via:?} does not extend exactly one hop onto {once_via:?}"
         );
+    }
+
+    /// A forwarded `Content-Length` is always a single decimal value, and never
+    /// accompanies a message that carried `Transfer-Encoding` (ADR-0015).
+    #[test]
+    fn a_forwarded_length_is_unambiguous(headers in header_map_strategy()) {
+        let filtered = filter_response_headers(&headers);
+        let lengths: Vec<_> = filtered.get_all("content-length").iter().collect();
+
+        prop_assert!(lengths.len() <= 1, "more than one length survived");
+        if let Some(length) = lengths.first() {
+            prop_assert!(headers.get("transfer-encoding").is_none());
+            prop_assert_eq!(headers.get_all("content-length").iter().count(), 1);
+            let text = length.to_str().expect("a kept length is ASCII");
+            prop_assert!(text.parse::<u64>().is_ok(), "{:?} is not a length", text);
+        }
     }
 
     /// The request filter removes the same hop-by-hop set, and always sets `Host`

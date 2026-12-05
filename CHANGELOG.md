@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - ADR-0014: a request with both `Content-Length` and `Transfer-Encoding` is processed by `Transfer-Encoding` alone, never forwarded with both, and its connection is closed. The contract previously said "rejected", which the gateway never did (#200).
 - Property tests for the header filters: hop-by-hop removal, `Connection`-nominated headers, `Host` policy, and forwarding metadata against an untrusted peer.
 
+### Changed
+
+- A declared `Content-Length` is forwarded in both directions when it is unambiguous, instead of re-framing every body as chunked. `HEAD` responses keep their length, fixed-length uploads reach origins that do not accept chunked bodies, and a `GET` request with a body is forwarded with it (ADR-0015, #203).
+
 ### Fixed
 
 - `read_idle` and `write_idle` run only while a read or write is stalled. Previously they ran from the last successful I/O, so an upstream slower than `write_idle`, a keep-alive connection reused after `write_idle`, and any response longer than `read_idle` were aborted (#197). An idle keep-alive connection is now closed after `read_idle`.

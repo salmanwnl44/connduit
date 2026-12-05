@@ -252,9 +252,7 @@ fn keep_alive() -> HeaderName {
 
 /// Returns `true` for headers that apply to a single connection only.
 ///
-/// `Content-Length` is included even though it is technically end-to-end: the
-/// body adapters re-frame the stream, so a copied length would describe the
-/// wrong bytes.
+/// `Content-Length` is end-to-end and is handled by [`declared_length`].
 fn is_hop_by_hop(name: &HeaderName) -> bool {
     name == CONNECTION
         || name == keep_alive()
@@ -264,8 +262,34 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
         || name == TE
         || name == TRAILER
         || name == TRANSFER_ENCODING
-        || name == CONTENT_LENGTH
         || name == UPGRADE
+}
+
+/// The message's declared length, when it may be forwarded as it is.
+///
+/// The gateway relays bodies unchanged, so a declared length still describes
+/// the bytes that follow, and the HTTP library on the far side enforces it: a
+/// body that ends early aborts the exchange instead of looking complete
+/// (ADR-0015). The length is kept only when it is unambiguous: one decimal
+/// value, and no `Transfer-Encoding`, which would mean the body was chunked.
+fn declared_length(headers: &HeaderMap) -> Option<HeaderValue> {
+    if headers.contains_key(TRANSFER_ENCODING) {
+        return None;
+    }
+
+    let mut values = headers.get_all(CONTENT_LENGTH).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+
+    let text = value.to_str().ok()?;
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<u64>().ok()?;
+
+    Some(value.clone())
 }
 
 /// Parses every `Connection` value as a comma-separated list of header names.
@@ -438,7 +462,7 @@ fn filter(headers: &HeaderMap, drop_host: bool) -> HeaderMap {
     let mut filtered = HeaderMap::with_capacity(headers.len());
 
     for (name, value) in headers {
-        if is_hop_by_hop(name) {
+        if is_hop_by_hop(name) || name == CONTENT_LENGTH {
             continue;
         }
         if nominated.iter().any(|token| token == name) {
@@ -450,6 +474,11 @@ fn filter(headers: &HeaderMap, drop_host: bool) -> HeaderMap {
         filtered.append(name.clone(), value.clone());
     }
 
+    let nominated_length = nominated.contains(&CONTENT_LENGTH);
+    if let Some(length) = declared_length(headers).filter(|_| !nominated_length) {
+        filtered.insert(CONTENT_LENGTH, length);
+    }
+
     filtered
 }
 
@@ -457,8 +486,9 @@ fn filter(headers: &HeaderMap, drop_host: bool) -> HeaderMap {
 ///
 /// The body is never collected: [`reqwest::Body::wrap_stream`] forwards each
 /// chunk as it arrives, so memory use is bounded by the chunk size rather than
-/// the request size. The outbound request therefore has no `Content-Length` and
-/// uses chunked framing.
+/// the request size. The stream has no known size, so the outbound framing is
+/// decided by the headers: a forwarded `Content-Length` is used as declared, and
+/// without one the request is chunked.
 pub fn stream_body(body: Body) -> reqwest::Body {
     reqwest::Body::wrap_stream(body.into_data_stream())
 }
@@ -867,6 +897,34 @@ mod tests {
             filtered.get(CONTENT_TYPE).expect("content type survives"),
             "application/json"
         );
+    }
+
+    #[test]
+    fn a_declared_length_survives_both_filters() {
+        let request = filter_request_headers(&headers(&[("content-length", "42")]));
+        let response = filter_response_headers(&headers(&[("content-length", "42")]));
+
+        assert_eq!(request.get("content-length").expect("kept"), "42");
+        assert_eq!(response.get("content-length").expect("kept"), "42");
+    }
+
+    #[test]
+    fn an_ambiguous_or_malformed_length_is_dropped() {
+        for case in [
+            &[("content-length", "42"), ("transfer-encoding", "chunked")][..],
+            &[("content-length", "42"), ("content-length", "42")][..],
+            &[("content-length", "4 2")][..],
+            &[("content-length", "+42")][..],
+            &[("content-length", "")][..],
+            &[("content-length", "99999999999999999999999")][..],
+            &[("content-length", "42"), ("connection", "content-length")][..],
+        ] {
+            let filtered = filter_response_headers(&headers(case));
+            assert!(
+                !filtered.contains_key("content-length"),
+                "{case:?} must not forward a length"
+            );
+        }
     }
 
     #[test]

@@ -139,8 +139,10 @@ async fn a_client_chunked_body_arrives_intact_and_still_chunked() {
     assert_eq!(decode_chunked(&forwarded), "alpha-beta-gamma");
 }
 
+/// A fixed-length upload keeps its declared length (ADR-0015). Before #203 it
+/// was re-framed as chunked, which some origin servers do not accept.
 #[tokio::test]
-async fn a_declared_length_body_is_reassembled_and_reframed() {
+async fn a_declared_length_body_is_forwarded_with_its_length() {
     let upstream = MockUpstream::builder().body("ok").start();
     let address = start(config(&upstream.url())).await;
 
@@ -157,9 +159,54 @@ async fn a_declared_length_body_is_reassembled_and_reframed() {
     assert_eq!(response.status(), 200);
 
     let forwarded = upstream_request(&upstream);
-    let head = forwarded.to_ascii_lowercase();
+    let (head, body) = forwarded
+        .split_once("\r\n\r\n")
+        .expect("the recorded request has a head");
+    let head = head.to_ascii_lowercase();
 
-    assert!(head.contains("transfer-encoding: chunked"));
-    assert!(!head.contains("content-length:"));
-    assert_eq!(decode_chunked(&forwarded), payload);
+    assert!(
+        head.contains(&format!("content-length: {}", payload.len())),
+        "the declared length must be forwarded: {head}"
+    );
+    assert!(!head.contains("transfer-encoding:"), "got: {head}");
+    assert_eq!(body, payload);
+}
+
+/// Starts a gateway in front of a fresh upstream answering `hello`, sends one
+/// request, and returns the lower-cased response head and the body.
+async fn head_and_body(request: &'static [u8]) -> (String, String) {
+    let upstream = MockUpstream::builder().body("hello").start();
+    let mut config = config(&upstream.url());
+    config.routes[0].methods = vec![Method::GET, Method::HEAD];
+    let address = start(config).await;
+
+    let response = exchange(address, request.to_vec()).await;
+    let (head, body) = response
+        .split_once("\r\n\r\n")
+        .expect("the response has a head");
+    (head.to_ascii_lowercase(), body.to_owned())
+}
+
+/// Regression for #203: the upstream's `Content-Length` was stripped, so every
+/// response was chunked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_response_keeps_its_declared_length() {
+    let (head, body) =
+        head_and_body(b"GET /api/users HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").await;
+
+    assert!(head.starts_with("http/1.1 200"), "got: {head}");
+    assert!(head.contains("content-length: 5"), "got: {head}");
+    assert!(!head.contains("transfer-encoding:"), "got: {head}");
+    assert_eq!(body, "hello");
+}
+
+/// Regression for #203: a `HEAD` response reported no length at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_head_response_keeps_its_declared_length() {
+    let (head, body) =
+        head_and_body(b"HEAD /api/users HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n").await;
+
+    assert!(head.starts_with("http/1.1 200"), "got: {head}");
+    assert!(head.contains("content-length: 5"), "got: {head}");
+    assert_eq!(body, "", "a HEAD response has no body");
 }
