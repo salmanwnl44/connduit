@@ -99,9 +99,10 @@ impl AppState {
         }
     }
 
-    /// Builds the state with a custom upstream-header deadline.
+    /// Builds the state with an upstream-header deadline other than the
+    /// configured `timeouts.upstream_ttfb`.
     ///
-    /// Tests use this so a 504 case does not wait ten seconds.
+    /// Tests use this so a 504 case does not wait for the configured value.
     #[must_use]
     pub fn with_header_timeout(
         config: config::ValidatedConfig,

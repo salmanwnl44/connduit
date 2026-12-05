@@ -65,7 +65,6 @@ clap = { version = "4", default-features = false, features = [
     "error-context",
     "suggestions",
 ] }
-anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = [
@@ -81,8 +80,6 @@ http = "1"
 tokio = { version = "1", default-features = false, features = ["test-util"] }
 serde_json = "1"
 proptest = "1"
-tower = { version = "0.5", default-features = false, features = ["util"] }
-futures-core = { version = "0.3", default-features = false }
 
 [lints.rust]
 unsafe_code = "forbid"
@@ -90,16 +87,6 @@ missing_docs = "warn"
 
 [lints.clippy]
 all = "warn"
-
-# The baseline manifest is created whole from the frozen specification
-# (`versions/connduit-v0.0.1-engineering-pack/Cargo.toml.example`, spec task
-# T002), so most crates are unreferenced until their module lands:
-# tokio/axum in M03, serde/toml/url in M01, clap in M01, reqwest in M04,
-# thiserror in M05, tracing-subscriber in M05.
-# The full set is verified to resolve and compile. This manifest-level lint is
-# silenced only until the modules exist; remove it at M06 (M06-04).
-[lints.cargo]
-unused_dependencies = "allow"
 
 [profile.release]
 lto = "thin"

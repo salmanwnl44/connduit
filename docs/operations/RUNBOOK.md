@@ -269,5 +269,5 @@ configuration diff. File a follow-up for every telemetry gap you hit.
 ## 10. Known gaps in v0.1.0
 
 No TLS, authentication, rate limiting, retries beyond one stale-connection
-attempt, caching, WebSockets, HTTP/2, hot reload, traces, or dashboards. The
-support matrix lands with the release checklist.
+attempt, caching, WebSockets, HTTP/2, hot reload, traces, or dashboards. See
+[`SUPPORT_MATRIX.md`](SUPPORT_MATRIX.md) for the full list.

@@ -56,8 +56,9 @@ async fn main() -> ExitCode {
         queue_capacity = connduit::telemetry::DEFAULT_QUEUE_CAPACITY,
         "telemetry started"
     );
-    let _ = &dropped;
-    std::mem::forget(drain);
+    // The drain thread is detached on purpose: it ends when the process does.
+    // `finish` waits for it to write what is queued before `main` returns.
+    let _ = (&dropped, drain);
 
     let Some(path) = cli.config else {
         eprintln!("connduit: --config <PATH> is required");
@@ -75,14 +76,31 @@ async fn main() -> ExitCode {
                 ExitCode::from(EXIT_INVALID_CONFIG)
             }
         },
-        None => match connduit::run(&path).await {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("connduit: {error}");
-                ExitCode::from(exit_code_for(&error))
-            }
-        },
+        None => {
+            let code = match connduit::run(&path).await {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("connduit: {error}");
+                    ExitCode::from(exit_code_for(&error))
+                }
+            };
+            finish(code)
+        }
     }
+}
+
+/// How long shutdown waits for queued log lines to reach stderr.
+const LOG_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Writes out the log queue, then returns the exit code.
+///
+/// The last request events of a drain are queued when `run` returns; without
+/// this they would be lost with the detached drain thread.
+fn finish(code: ExitCode) -> ExitCode {
+    if !connduit::telemetry::flush(LOG_FLUSH_TIMEOUT) {
+        eprintln!("connduit: some log lines were not written before exit");
+    }
+    code
 }
 
 /// A configuration problem is a distinct exit code from a startup failure.

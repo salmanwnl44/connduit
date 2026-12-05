@@ -19,7 +19,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// Connections accepted before new ones wait. Wired from configuration in M03.
+/// A connection limit for callers without a configuration. The binary uses
+/// `limits.max_connections`.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 
 /// A listener that accepts at most `limit` connections at a time.
