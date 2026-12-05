@@ -1,9 +1,11 @@
 # syntax=docker/dockerfile:1.7
 
 # Build with the stable toolchain, the same channel the release archives use,
-# then ship only the binary. Both base images
-# are pinned by digest; dependabot proposes the updates.
-FROM rust:1-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
+# then ship only the binary. The builder is the same Debian release as the
+# runtime image (bookworm, Debian 12): a binary built against a newer glibc
+# than the one it runs on does not start. Both base images are pinned by
+# digest; dependabot proposes the updates.
+FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS builder
 WORKDIR /build
 
 # Copy the manifests first so a source-only change reuses the dependency layer.
