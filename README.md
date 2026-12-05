@@ -121,7 +121,8 @@ the log `outcome` distinguishes `upstream_connect` from `upstream_error` (and
 the client-visible code stays stable. Hostnames in upstream URLs are resolved by
 the system resolver at connect time, not at startup.
 
-Bodies are `{"error":{"code":"...","message":"..."}}`. A malformed HTTP message
+Bodies are `{"error":{"code":"...","message":"...","request_id":"..."}}`; the
+`request_id` equals the `X-Request-Id` response header. A malformed HTTP message
 rejected by the HTTP library before it reaches the gateway is not guaranteed a
 JSON body.
 

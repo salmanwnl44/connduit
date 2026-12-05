@@ -834,9 +834,18 @@ async fn an_unknown_path_returns_the_documented_json_body() {
         "errors must be JSON"
     );
 
+    let header_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("every response carries the request ID")
+        .to_owned();
+
     let body = response.text().await.expect("the body reads");
     let value: serde_json::Value = serde_json::from_str(&body).expect("the body is JSON");
     assert_eq!(value["error"]["code"], "route_not_found");
+    // Regression for #205: the ID was only in the header.
+    assert_eq!(value["error"]["request_id"], header_id.as_str());
 
     server.abort();
 }
