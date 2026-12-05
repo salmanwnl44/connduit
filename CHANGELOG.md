@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Releases attach a CycloneDX 1.6 SBOM (`connduit-<tag>.cdx.json`), covered by `SHA256SUMS` and build provenance; CI generates and validates it on every pull request (ADR-0013).
 - Property tests for the header filters: hop-by-hop removal, `Connection`-nominated headers, `Host` policy, and forwarding metadata against an untrusted peer.
 
+### Fixed
+
+- `read_idle` and `write_idle` run only while a read or write is stalled. Previously they ran from the last successful I/O, so an upstream slower than `write_idle`, a keep-alive connection reused after `write_idle`, and any response longer than `read_idle` were aborted (#197). An idle keep-alive connection is now closed after `read_idle`.
+
 ## [0.1.0] - 2026-12-02
 
 ### Breaking

@@ -432,17 +432,30 @@ where
                 let remote: SocketAddr = remote.into();
                 let router = router.clone();
                 let mut close = close.subscribe();
+                let gate = idle::ReadIdleGate::new();
+                let stream_gate = gate.clone();
 
                 connections.spawn(async move {
                     let service = tower::service_fn(move |mut request: Request<Incoming>| {
                         let mut router = router.clone();
+                        let gate = gate.clone();
                         // Trusted-proxy decisions need the peer, and Hyper does
                         // not insert ConnectInfo for a hand-built loop.
                         request
                             .extensions_mut()
                             .insert(ConnectInfo(listener::PeerAddr(remote)));
 
-                        async move { router.call(request.map(Body::new)).await }
+                        // While the upstream is awaited and the body is in, the
+                        // client owes nothing: `read_idle` must not run.
+                        gate.request_started(hyper::body::Body::is_end_stream(request.body()));
+                        let request = request
+                            .map(|body| Body::new(idle::GatedBody::new(body, gate.clone())));
+
+                        async move {
+                            let response = router.call(request).await;
+                            gate.response_ready();
+                            response
+                        }
                     });
 
                     let mut builder = hyper::server::conn::http1::Builder::new();
@@ -450,7 +463,7 @@ where
                         .timer(hyper_util::rt::TokioTimer::new())
                         .header_read_timeout(header_timeout);
 
-                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle);
+                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate);
                     let connection = builder.serve_connection(
                         hyper_util::rt::TokioIo::new(io),
                         hyper_util::service::TowerToHyperService::new(service),
