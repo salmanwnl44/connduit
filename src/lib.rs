@@ -512,14 +512,23 @@ where
     Ok(())
 }
 
-/// Resolves when the process receives Ctrl+C.
+/// Resolves when the process is asked to stop.
 ///
-/// A failure to install the handler means the OS will not deliver the signal at
-/// all; shutting down is still the safe response, so the error is ignored rather
-/// than panicking.
+/// | Platform | Events |
+/// |---|---|
+/// | Unix | `SIGINT` (Ctrl+C), `SIGTERM` |
+/// | Windows | `CTRL_C`, `CTRL_BREAK`, `CTRL_CLOSE`, `CTRL_SHUTDOWN` |
+///
+/// Windows has no `SIGTERM`; `CTRL_BREAK` is what a supervisor sends to a
+/// process group, so it plays that role (ADR-0018).
+///
+/// A handler that cannot be installed means the OS will never deliver that
+/// event, so its branch waits forever instead of panicking or resolving.
 async fn shutdown_signal() {
     let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     };
 
     #[cfg(unix)]
@@ -529,8 +538,6 @@ async fn shutdown_signal() {
                 Ok(mut stream) => {
                     stream.recv().await;
                 }
-                // If the handler cannot be installed the signal is never
-                // delivered; waiting forever is the correct fallback.
                 Err(_) => std::future::pending::<()>().await,
             }
         };
@@ -541,7 +548,45 @@ async fn shutdown_signal() {
         }
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+
+        // The three event types are distinct, so each gets its own branch.
+        let ctrl_break = async {
+            match windows::ctrl_break() {
+                Ok(mut events) => {
+                    events.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        let ctrl_close = async {
+            match windows::ctrl_close() {
+                Ok(mut events) => {
+                    events.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+        let ctrl_shutdown = async {
+            match windows::ctrl_shutdown() {
+                Ok(mut events) => {
+                    events.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            () = ctrl_c => {}
+            () = ctrl_break => {}
+            () = ctrl_close => {}
+            () = ctrl_shutdown => {}
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
     ctrl_c.await;
 }
 
@@ -1252,6 +1297,19 @@ path = "/api/users"
         // handles dereference to the same `Arc` target.
         assert!(std::ptr::eq(state.config(), clone.config()));
         assert_eq!(clone.routes().len(), state.routes().len());
+    }
+
+    /// Installing the handlers must neither panic nor resolve on its own: the
+    /// future completes only when the process is actually asked to stop.
+    #[tokio::test(start_paused = true)]
+    async fn the_shutdown_signal_waits_for_an_event() {
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_secs(3600),
+            super::shutdown_signal(),
+        )
+        .await;
+
+        assert!(waited.is_err(), "no event was sent, so nothing may resolve");
     }
 
     #[tokio::test]
