@@ -31,6 +31,8 @@ pub enum Outcome {
     UpstreamError,
     /// The upstream connection could not be established.
     UpstreamConnect,
+    /// The upstream connection was not established within its deadline.
+    UpstreamConnectTimeout,
     /// The upstream missed the response-header deadline.
     UpstreamTimeout,
     /// Capacity was unavailable.
@@ -43,7 +45,7 @@ pub enum Outcome {
 
 impl Outcome {
     /// Every variant, in a fixed order. This is the whole cardinality.
-    pub const ALL: [Outcome; 12] = [
+    pub const ALL: [Outcome; 13] = [
         Outcome::Forwarded,
         Outcome::ForwardedAfterRetry,
         Outcome::RouteNotFound,
@@ -52,6 +54,7 @@ impl Outcome {
         Outcome::InternalError,
         Outcome::UpstreamError,
         Outcome::UpstreamConnect,
+        Outcome::UpstreamConnectTimeout,
         Outcome::UpstreamTimeout,
         Outcome::CapacityExceeded,
         Outcome::PayloadTooLarge,
@@ -70,6 +73,7 @@ impl Outcome {
             Outcome::InternalError => "internal_error",
             Outcome::UpstreamError => "upstream_error",
             Outcome::UpstreamConnect => "upstream_connect",
+            Outcome::UpstreamConnectTimeout => "upstream_connect_timeout",
             Outcome::UpstreamTimeout => "upstream_timeout",
             Outcome::CapacityExceeded => "capacity_exceeded",
             Outcome::PayloadTooLarge => "payload_too_large",

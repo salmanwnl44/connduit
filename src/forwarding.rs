@@ -30,6 +30,9 @@ pub enum UpstreamError {
     /// The upstream did not produce response headers before the deadline.
     #[error("upstream did not return response headers within {0:?}")]
     Timeout(Duration),
+    /// The connection was not established within `upstream_connect`.
+    #[error("connecting to the upstream timed out: {0}")]
+    ConnectTimeout(#[source] reqwest::Error),
     /// The connection could not be established: refused, unresolved, or reset
     /// before any request could be sent.
     #[error("could not connect to the upstream: {0}")]
@@ -104,11 +107,38 @@ impl Upstream {
     ) -> Result<reqwest::Response, UpstreamError> {
         match tokio::time::timeout(self.header_timeout, self.client.execute(request)).await {
             Ok(Ok(response)) => Ok(response),
-            // `is_connect` covers refused, unresolved, and reset-before-send,
-            // which are a different operational problem from a slow upstream.
-            Ok(Err(error)) if error.is_connect() => Err(UpstreamError::Connect(error)),
-            Ok(Err(error)) => Err(UpstreamError::Transport(error)),
+            Ok(Err(error)) => Err(
+                match FailureClass::of(error.is_connect(), error.is_timeout()) {
+                    FailureClass::ConnectTimeout => UpstreamError::ConnectTimeout(error),
+                    FailureClass::Connect => UpstreamError::Connect(error),
+                    FailureClass::Transport => UpstreamError::Transport(error),
+                },
+            ),
             Err(_) => Err(UpstreamError::Timeout(self.header_timeout)),
+        }
+    }
+}
+
+/// How a client error before response headers is classified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureClass {
+    /// The connect deadline expired: a timeout, answered `504`.
+    ConnectTimeout,
+    /// Refused, unresolved, or reset before send: answered `502`.
+    Connect,
+    /// Any other failure before response headers: answered `502`.
+    Transport,
+}
+
+impl FailureClass {
+    /// A connect timeout is both a connect error and a timeout. The timeout
+    /// must win: the error model maps every timeout before response headers,
+    /// "including connect timeout", to `504`.
+    fn of(is_connect: bool, is_timeout: bool) -> Self {
+        match (is_connect, is_timeout) {
+            (true, true) => Self::ConnectTimeout,
+            (true, false) => Self::Connect,
+            (false, _) => Self::Transport,
         }
     }
 }
@@ -442,7 +472,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::{
-        ForwardContext, Upstream, UpstreamError, build_client, build_upstream_uri,
+        FailureClass, ForwardContext, Upstream, UpstreamError, build_client, build_upstream_uri,
         filter_response_headers, stream_body,
     };
     use http::{
@@ -567,6 +597,16 @@ mod tests {
             Err(UpstreamError::Connect(_)) => {}
             other => panic!("expected a connect error, got {other:?}"),
         }
+    }
+
+    /// Regression for #201: a connect timeout was classified as a connect
+    /// failure and answered `502`.
+    #[test]
+    fn a_connect_timeout_is_a_timeout_not_a_connect_failure() {
+        assert_eq!(FailureClass::of(true, true), FailureClass::ConnectTimeout);
+        assert_eq!(FailureClass::of(true, false), FailureClass::Connect);
+        assert_eq!(FailureClass::of(false, true), FailureClass::Transport);
+        assert_eq!(FailureClass::of(false, false), FailureClass::Transport);
     }
 
     // ---------- target construction ----------

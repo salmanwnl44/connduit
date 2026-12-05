@@ -86,7 +86,7 @@ A request produces one `request completed` event:
 | `request_id` | also returned as `X-Request-Id` |
 | `route_id` | matched route, or `-` |
 | `method`, `status`, `duration_ms` | what happened |
-| `outcome` | `forwarded`, `forwarded_after_retry`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented` |
+| `outcome` | `forwarded`, `forwarded_after_retry`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_connect_timeout`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented` |
 
 Paths, queries, headers, and bodies are never logged. Credentials, cookies, and
 query values cannot leak through a line
@@ -214,7 +214,7 @@ without `allow_remote = true`, or a duplicate id.
 
 ### 7.7 Upstream outage
 
-`upstream_connect` / `upstream_timeout` dominate.
+`upstream_connect` / `upstream_connect_timeout` / `upstream_timeout` dominate.
 
 1. Confirm the target URL and resolution (`upstream_connect` includes DNS).
 2. Check `timeouts.upstream_connect` and `timeouts.upstream_ttfb`.

@@ -113,10 +113,11 @@ The full rule set is in
 | 501 | `not_implemented` | The request asks for a protocol upgrade |
 | 502 | `upstream_error` | The upstream failed before sending headers |
 | 503 | `capacity_exceeded` | The gateway is at capacity; `Retry-After` says when to retry |
-| 504 | `upstream_timeout` | The upstream missed the response-header deadline |
+| 504 | `upstream_timeout` | The upstream connection or its response headers missed the deadline |
 
 A `502` covers both a refused connection and a transport failure after connect;
-the log `outcome` distinguishes `upstream_connect` from `upstream_error` while
+the log `outcome` distinguishes `upstream_connect` from `upstream_error` (and
+`upstream_connect_timeout` from `upstream_timeout` for a `504`) while
 the client-visible code stays stable. Hostnames in upstream URLs are resolved by
 the system resolver at connect time, not at startup.
 
