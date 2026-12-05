@@ -12,15 +12,36 @@ import { constants } from "node:os";
 const here = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
 
-/** Platform package names from DISTRIBUTION.md. Windows is deliberately absent. */
+/** Platform package names. Windows x64 is Tier 1 from v0.2.0 (ADR-0018). */
 const PLATFORM_PACKAGES = {
   "linux-x64": "@connduit/linux-x64-gnu",
   "linux-x64-musl": "@connduit/linux-x64-musl",
   "linux-arm64": "@connduit/linux-arm64-gnu",
   "darwin-arm64": "@connduit/darwin-arm64",
+  "win32-x64": "@connduit/win32-x64-msvc",
 };
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+
+/** Console events Windows delivers to every process attached to the console. */
+const WINDOWS_CONSOLE_SIGNALS = ["SIGINT", "SIGBREAK"];
+
+/**
+ * What the launcher does with signals on a platform.
+ *
+ * On Unix it forwards them, so a container stop drains the gateway instead of
+ * killing the shim and orphaning it.
+ *
+ * On Windows it must not: `child.kill()` there is TerminateProcess, which would
+ * end the gateway without a drain. The console already delivers Ctrl+C and
+ * Ctrl+Break to the gateway itself, so the launcher only has to stay alive
+ * until the child exits. `hold` lists the events it swallows for that.
+ */
+export function signalPlan(platform = process.platform) {
+  return platform === "win32"
+    ? { forward: [], hold: WINDOWS_CONSOLE_SIGNALS }
+    : { forward: SIGNALS, hold: [] };
+}
 
 /** Stable key for the current (or supplied) platform and architecture. */
 export function platformKey(platform = process.platform, arch = process.arch) {
@@ -92,12 +113,19 @@ export function packageVersion() {
 }
 
 /** Forwards the terminating signals so the child shuts down, not just the shim. */
-export function forwardSignals(child, signals = SIGNALS) {
+export function forwardSignals(child, signals = signalPlan().forward) {
   for (const signal of signals) {
     if (!constants.signals || constants.signals[signal] === undefined) {
       continue;
     }
     process.on(signal, () => child.kill(signal));
+  }
+}
+
+/** Keeps the launcher alive through events the child handles by itself. */
+export function holdSignals(signals = signalPlan().hold) {
+  for (const signal of signals) {
+    process.on(signal, () => {});
   }
 }
 
@@ -141,6 +169,7 @@ async function main() {
 
   const child = spawn(binary, process.argv.slice(2), { stdio: "inherit" });
   forwardSignals(child);
+  holdSignals();
 
   child.on("exit", (code, signal) => {
     if (signal) {
