@@ -43,6 +43,15 @@ the HTTP layer resolves it first. ADR-0014 records why that is the contract, and
 `tests/framing_tests.rs` asserts it in both header orders, so a library upgrade
 that changes it fails CI.
 
+## A body on `GET` or `HEAD`
+
+A request body is forwarded whatever the method. A `GET` with
+`Content-Length: 5` reaches the upstream as a `GET` with the same length and
+the same five bytes (ADR-0015). The gateway does not judge whether a method
+"should" have a body; it only refuses to change the message silently.
+`tests/request_body_tests.rs::a_get_request_body_is_forwarded_not_dropped`
+pins this.
+
 ## Parser-level rejections have no JSON body
 
 A request rejected before the handler runs receives the library's own error or a

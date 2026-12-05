@@ -210,3 +210,31 @@ async fn a_head_response_keeps_its_declared_length() {
     assert!(head.contains("content-length: 5"), "got: {head}");
     assert_eq!(body, "", "a HEAD response has no body");
 }
+
+/// Regression for #204: a body on a `GET` was dropped without an error and the
+/// request still answered `200`. It is forwarded with its declared length.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_get_request_body_is_forwarded_not_dropped() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let mut config = config(&upstream.url());
+    config.routes[0].methods = vec![Method::GET];
+    let address = start(config).await;
+
+    let response = exchange(
+        address,
+        b"GET /api/users HTTP/1.1\r\nHost: test\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+            .to_vec(),
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 200"), "got: {response}");
+
+    let forwarded = upstream_request(&upstream);
+    let (head, body) = forwarded
+        .split_once("\r\n\r\n")
+        .expect("the recorded request has a head");
+    let head = head.to_ascii_lowercase();
+
+    assert!(head.starts_with("get /api/users"), "got: {head}");
+    assert!(head.contains("content-length: 5"), "got: {head}");
+    assert_eq!(body, "hello");
+}
