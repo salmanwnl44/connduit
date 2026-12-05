@@ -59,9 +59,43 @@ Optional but recommended for staged files: `cargo deny check`, `cargo audit`, an
 | Secret scan | GitHub secret scanning + push protection (or `gitleaks` locally) | Yes | No credentials |
 | Coverage (advisory) | `cargo llvm-cov` | No, until baseline | Reported, not used as a target |
 | Benchmarks (advisory) | `cargo bench` comparison | No, until baseline | Required for `perf/` changes |
-| Fuzzing (nightly) | `cargo fuzz` | No, until pre-release | Required before v0.1 |
+| Fuzzing | `cargo fuzz`, bounded corpus runs | Yes | Four targets, 2000 runs each |
 
-### 3.2 Human checks
+### 3.2 CI jobs and required status checks
+
+Every job in `.github/workflows/ci.yml` is listed here. "Required" means the
+job is a required status check in the branch protection of `main`, so a pull
+request cannot merge while it fails. This table is the source of truth; branch
+protection must match it. Only the maintainer changes branch protection
+(`AGENTS.md` rule 23).
+
+| CI job (check name) | Required | Guards |
+|---|---|---|
+| `Format` | Yes | formatting |
+| `Clippy` | Yes | lints as errors |
+| `Test (ubuntu-latest)`, `Test (windows-latest)`, `Test (macos-latest)` | Yes | the test suite on three platforms |
+| `MSRV (1.85)` | Yes | the minimum supported Rust version |
+| `Docs` | Yes | rustdoc with warnings as errors |
+| `Dependency policy` | Yes | `cargo deny` |
+| `Security audit` | Yes | RustSec advisories |
+| `Fuzz` | Yes | fuzz targets build and survive bounded runs |
+| `Container` | Yes | the image builds, runs non-root, answers health checks, drains |
+| `SBOM` | Yes | the CycloneDX document generates and matches the manifest |
+| `Build aarch64-unknown-linux-gnu`, `Build x86_64-unknown-linux-musl`, `Build aarch64-apple-darwin` | Yes | every release target compiles |
+| `npm shim (linux)` | Yes | the npm launcher: signals, exit codes, platform selection |
+
+A job added to the workflow is added to this table and to branch protection in
+the same change, or the pull request states why it is advisory.
+
+To apply the list (maintainer):
+
+```bash
+gh api --method PATCH repos/salmanwnl44/connduit/branches/main/protection/required_status_checks --input - <<'JSON'
+{"strict": true, "contexts": ["Format", "Clippy", "Test (ubuntu-latest)", "Test (windows-latest)", "Test (macos-latest)", "MSRV (1.85)", "Docs", "Dependency policy", "Security audit", "Fuzz", "Container", "SBOM", "Build aarch64-unknown-linux-gnu", "Build x86_64-unknown-linux-musl", "Build aarch64-apple-darwin", "npm shim (linux)"]}
+JSON
+```
+
+### 3.3 Human checks
 
 | Check | Blocking |
 |---|---|
@@ -75,7 +109,7 @@ Optional but recommended for staged files: `cargo deny check`, `cargo audit`, an
 | Diff reviewed line by line | Yes |
 | AI assistance disclosed | Yes |
 
-### 3.3 Review requirement
+### 3.4 Review requirement
 
 - At least one approving review from a code owner.
 - Security-sensitive changes: second reviewer or 24-hour cooling-off for a solo maintainer.
