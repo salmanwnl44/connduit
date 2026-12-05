@@ -41,4 +41,5 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         # `./` keeps npm from parsing `npm/connduit` as a GitHub shorthand.
-        run: npm publish ./npm/connduit --access public
+        # `latest` is the policy for releases (ADR-0016).
+        run: npm publish ./npm/connduit --access public --tag latest

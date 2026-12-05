@@ -256,9 +256,19 @@ jobs:
       - name: Publish platform packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        # A version already on the registry is skipped, so a release that
+        # failed part-way can be re-run. Packages go to the `latest` dist-tag
+        # on purpose (ADR-0016).
         run: |
+          set -euo pipefail
           for dir in npm/platforms/*/; do
-            npm publish "$dir" --access public
+            name="$(jq -r '.name' "$dir/package.json")"
+            version="$(jq -r '.version' "$dir/package.json")"
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already published; skipping"
+              continue
+            fi
+            npm publish "$dir" --access public --tag latest
           done
 
       - name: Publish the launcher
@@ -266,4 +276,12 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         # The leading `./` matters: `npm publish npm/connduit` is parsed as the
         # GitHub shorthand github:npm/connduit, not as a directory.
-        run: npm publish ./npm/connduit --access public
+        run: |
+          set -euo pipefail
+          name="$(jq -r '.name' npm/connduit/package.json)"
+          version="$(jq -r '.version' npm/connduit/package.json)"
+          if npm view "$name@$version" version >/dev/null 2>&1; then
+            echo "$name@$version is already published; skipping"
+            exit 0
+          fi
+          npm publish ./npm/connduit --access public --tag latest

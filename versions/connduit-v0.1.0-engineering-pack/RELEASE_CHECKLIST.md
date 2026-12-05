@@ -4,7 +4,7 @@
 - [ ] Confirm product/package naming and check registry/trademark confusion.
 - [x] Licence confirmed as MIT (ADR-0007); declared in `LICENSE` and `Cargo.toml`.
 - [ ] Add a verified security contact and disclosure process.
-- [ ] Confirm the exact release version and `next` npm dist-tag policy.
+- [x] npm dist-tag policy confirmed: `latest` for releases, `next` for pre-releases (ADR-0016).
 
 ## Implementation
 - [ ] All v0.1.0 scope items are implemented.
