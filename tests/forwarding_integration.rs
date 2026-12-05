@@ -152,9 +152,7 @@ fn config_with(users: &SocketAddr, catalog: &SocketAddr) -> ValidatedConfig {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 /// Starts the proxy in front of the two backends and returns its base URL.
@@ -180,7 +178,10 @@ async fn each_route_reaches_its_own_backend() {
     let state = AppState::new(config_with(&users.address, &catalog.address), client());
     let (base, server) = start_proxy(state).await;
 
-    let users_response = reqwest::get(format!("{base}/api/users"))
+    let users_response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/api/users"))
+        .send()
         .await
         .expect("the proxy answers");
     assert_eq!(users_response.status(), StatusCode::OK);
@@ -190,7 +191,10 @@ async fn each_route_reaches_its_own_backend() {
         "the users route must reach the users backend"
     );
 
-    let catalog_response = reqwest::get(format!("{base}/api/catalog/42"))
+    let catalog_response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/api/catalog/42"))
+        .send()
         .await
         .expect("the proxy answers");
     assert_eq!(
@@ -245,7 +249,10 @@ async fn the_query_string_is_preserved() {
     let state = AppState::new(config_with(&users.address, &catalog.address), client());
     let (base, server) = start_proxy(state).await;
 
-    let response = reqwest::get(format!("{base}/api/users?active=1&sort=name"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/api/users?active=1&sort=name"))
+        .send()
         .await
         .expect("the proxy answers");
     assert_eq!(response.status(), StatusCode::OK);
@@ -381,7 +388,10 @@ async fn error_requests_log_their_outcome() {
     let state = AppState::new(config_with(&users.address, &catalog.address), client());
     let (base, server) = start_proxy(state).await;
 
-    let response = reqwest::get(format!("{base}/definitely-not-a-route"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/definitely-not-a-route"))
+        .send()
         .await
         .expect("the proxy answers");
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -435,7 +445,10 @@ async fn an_unknown_length_response_is_relayed() {
     let state = AppState::new(config, client());
     let (base, server) = start_proxy(state).await;
 
-    let response = reqwest::get(format!("{base}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/api/users"))
+        .send()
         .await
         .expect("the proxy answers");
 
@@ -467,7 +480,10 @@ async fn a_large_body_is_relayed_without_truncation() {
     let state = AppState::new(config, client());
     let (base, server) = start_proxy(state).await;
 
-    let response = reqwest::get(format!("{base}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/api/users"))
+        .send()
         .await
         .expect("the proxy answers");
 
@@ -522,7 +538,10 @@ async fn a_stream_error_after_headers_does_not_become_a_json_error() {
     let state = AppState::new(config_with(&backend, &backend), client());
     let (base, server) = start_proxy(state).await;
 
-    let response = reqwest::get(format!("{base}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/api/users"))
+        .send()
         .await
         .expect("headers arrive before the failure");
 
@@ -575,7 +594,10 @@ async fn a_client_disconnect_does_not_break_the_proxy() {
     let (base, server) = start_proxy(state).await;
 
     // Read one chunk, then disconnect by dropping the response.
-    let mut first = reqwest::get(format!("{base}/api/users"))
+    let mut first = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/api/users"))
+        .send()
         .await
         .expect("the proxy answers");
     let chunk = first.chunk().await.expect("a chunk arrives");
@@ -583,7 +605,10 @@ async fn a_client_disconnect_does_not_break_the_proxy() {
     drop(first);
 
     // A second, independent request must still succeed.
-    let second = reqwest::get(format!("{base}/api/users"))
+    let second = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/api/users"))
+        .send()
         .await
         .expect("the proxy is still healthy");
 

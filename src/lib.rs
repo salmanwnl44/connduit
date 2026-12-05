@@ -30,6 +30,7 @@ pub mod forwarding;
 pub mod listener;
 pub mod routing;
 pub mod telemetry;
+pub mod tls;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -185,7 +186,7 @@ pub enum StartupError {
     },
     /// The upstream HTTP client could not be built.
     #[error("failed to build the upstream HTTP client: {0}")]
-    Client(#[from] reqwest::Error),
+    Client(#[from] forwarding::ClientError),
     /// The listener could not bind the configured address.
     ///
     /// The usual cause is another process holding the port.
@@ -1204,9 +1205,7 @@ path = "/api/users"
     }
 
     fn client() -> reqwest::Client {
-        reqwest::Client::builder()
-            .build()
-            .expect("the test client builds")
+        crate::forwarding::build_client().expect("the test client builds")
     }
 
     #[test]

@@ -33,7 +33,10 @@ async fn start_admin(readiness: Readiness) -> (SocketAddr, tokio::sync::watch::S
 }
 
 async fn status(address: SocketAddr, path: &str) -> (u16, String) {
-    let response = reqwest::get(format!("http://{address}{path}"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}{path}"))
+        .send()
         .await
         .expect("the admin listener answers");
     let status = response.status().as_u16();
@@ -102,14 +105,15 @@ async fn the_admin_routes_are_not_on_the_public_listener() {
         .await
         .expect("bind a public port");
     let address = listener.local_addr().expect("read the address");
-    let client = reqwest::Client::builder()
-        .build()
-        .expect("the test client builds");
+    let client = connduit::forwarding::build_client().expect("the test client builds");
     tokio::spawn(connduit::serve(listener, AppState::new(config(), client)));
 
     // The proxy answers with its own 404 body, not the admin endpoints.
     for path in ["/livez", "/readyz", "/stats"] {
-        let response = reqwest::get(format!("http://{address}{path}"))
+        let response = connduit::forwarding::build_client()
+            .expect("the test client builds")
+            .get(format!("http://{address}{path}"))
+            .send()
             .await
             .expect("the proxy answers");
         assert_eq!(response.status(), 404, "{path} must not be proxied");

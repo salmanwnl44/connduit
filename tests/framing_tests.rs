@@ -47,9 +47,7 @@ fn config() -> ValidatedConfig {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 /// Starts the gateway and returns its address.
