@@ -155,6 +155,7 @@ mod tests {
             preserve_host: false,
             max_in_flight: limit,
             queue_wait: wait,
+            ca: None,
         }
     }
 

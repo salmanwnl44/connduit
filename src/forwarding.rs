@@ -31,6 +31,10 @@ pub enum UpstreamError {
     /// The upstream did not produce response headers before the deadline.
     #[error("upstream did not return response headers within {0:?}")]
     Timeout(Duration),
+    /// The TLS handshake with the upstream failed: its certificate was not
+    /// trusted, was expired, was for another name, or the handshake broke.
+    #[error("the TLS handshake with the upstream failed: {0}")]
+    Tls(#[source] reqwest::Error),
     /// The connection was not established within `upstream_connect`.
     #[error("connecting to the upstream timed out: {0}")]
     ConnectTimeout(#[source] reqwest::Error),
@@ -77,6 +81,17 @@ impl Upstream {
         }
     }
 
+    /// The same executor with another client: the deadline and the retry
+    /// counter are shared, the trust configuration is the client's own.
+    #[must_use]
+    pub fn with_client(&self, client: Client) -> Self {
+        Self {
+            client,
+            header_timeout: self.header_timeout,
+            retries: Arc::clone(&self.retries),
+        }
+    }
+
     /// Returns the shared client.
     #[must_use]
     pub fn client(&self) -> &Client {
@@ -109,8 +124,13 @@ impl Upstream {
         match tokio::time::timeout(self.header_timeout, self.client.execute(request)).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(error)) => Err(
-                match FailureClass::of(error.is_connect(), error.is_timeout()) {
+                match FailureClass::of(
+                    error.is_connect(),
+                    error.is_timeout(),
+                    crate::tls::is_tls_failure(&error),
+                ) {
                     FailureClass::ConnectTimeout => UpstreamError::ConnectTimeout(error),
+                    FailureClass::Tls => UpstreamError::Tls(error),
                     FailureClass::Connect => UpstreamError::Connect(error),
                     FailureClass::Transport => UpstreamError::Transport(error),
                 },
@@ -125,6 +145,8 @@ impl Upstream {
 enum FailureClass {
     /// The connect deadline expired: a timeout, answered `504`.
     ConnectTimeout,
+    /// The TLS handshake failed: answered `502`, never retried.
+    Tls,
     /// Refused, unresolved, or reset before send: answered `502`.
     Connect,
     /// Any other failure before response headers: answered `502`.
@@ -135,11 +157,16 @@ impl FailureClass {
     /// A connect timeout is both a connect error and a timeout. The timeout
     /// must win: the error model maps every timeout before response headers,
     /// "including connect timeout", to `504`.
-    fn of(is_connect: bool, is_timeout: bool) -> Self {
-        match (is_connect, is_timeout) {
-            (true, true) => Self::ConnectTimeout,
-            (true, false) => Self::Connect,
-            (false, _) => Self::Transport,
+    ///
+    /// A TLS failure is its own class, so a bad certificate is not mistaken
+    /// for an unreachable upstream. A handshake that runs out of time is still
+    /// a timeout.
+    fn of(is_connect: bool, is_timeout: bool, is_tls: bool) -> Self {
+        match (is_connect, is_timeout, is_tls) {
+            (true, true, _) => Self::ConnectTimeout,
+            (_, _, true) => Self::Tls,
+            (true, false, false) => Self::Connect,
+            (false, _, false) => Self::Transport,
         }
     }
 }
@@ -202,11 +229,49 @@ pub fn build_client() -> Result<Client, ClientError> {
 /// Returns [`ClientError`] when the TLS configuration or the client cannot be
 /// built.
 pub fn build_client_with_connect_timeout(connect_timeout: Duration) -> Result<Client, ClientError> {
+    build_client_with_roots(connect_timeout, None)
+}
+
+/// Builds a client that also trusts `roots`, for an upstream with a `ca_file`.
+///
+/// # Errors
+///
+/// Returns [`ClientError`] when the TLS configuration or the client cannot be
+/// built.
+pub fn build_client_with_roots(
+    connect_timeout: Duration,
+    roots: Option<&crate::tls::TrustRoots>,
+) -> Result<Client, ClientError> {
     Ok(Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)
-        .use_preconfigured_tls(crate::tls::client_config()?)
+        .use_preconfigured_tls(crate::tls::client_config_with(roots)?)
         .build()?)
+}
+
+/// Builds one client for every upstream that has its own trust roots.
+///
+/// An upstream's `ca_file` must be trusted for that upstream only, so it
+/// cannot share the default client. Upstreams without one are absent from the
+/// map and use the default client.
+///
+/// # Errors
+///
+/// Returns [`ClientError`] when a client cannot be built.
+pub fn clients_for_upstreams(
+    upstreams: &[crate::config::ValidatedUpstream],
+    connect_timeout: Duration,
+) -> Result<std::collections::HashMap<String, Client>, ClientError> {
+    upstreams
+        .iter()
+        .filter_map(|upstream| Some((upstream, upstream.ca.as_ref()?)))
+        .map(|(upstream, roots)| {
+            Ok((
+                upstream.id.clone(),
+                build_client_with_roots(connect_timeout, Some(roots))?,
+            ))
+        })
+        .collect()
 }
 
 /// Combines a configured origin with a normalized request path and query.
@@ -653,10 +718,28 @@ mod tests {
     /// failure and answered `502`.
     #[test]
     fn a_connect_timeout_is_a_timeout_not_a_connect_failure() {
-        assert_eq!(FailureClass::of(true, true), FailureClass::ConnectTimeout);
-        assert_eq!(FailureClass::of(true, false), FailureClass::Connect);
-        assert_eq!(FailureClass::of(false, true), FailureClass::Transport);
-        assert_eq!(FailureClass::of(false, false), FailureClass::Transport);
+        assert_eq!(
+            FailureClass::of(true, true, false),
+            FailureClass::ConnectTimeout
+        );
+        assert_eq!(FailureClass::of(true, false, false), FailureClass::Connect);
+        assert_eq!(
+            FailureClass::of(false, true, false),
+            FailureClass::Transport
+        );
+        assert_eq!(
+            FailureClass::of(false, false, false),
+            FailureClass::Transport
+        );
+
+        // A TLS failure is its own class; a handshake that timed out is still
+        // a timeout.
+        assert_eq!(FailureClass::of(true, false, true), FailureClass::Tls);
+        assert_eq!(FailureClass::of(false, false, true), FailureClass::Tls);
+        assert_eq!(
+            FailureClass::of(true, true, true),
+            FailureClass::ConnectTimeout
+        );
     }
 
     // ---------- target construction ----------

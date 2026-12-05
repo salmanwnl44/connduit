@@ -35,6 +35,7 @@ fn config(upstream: &str, trusted: &[&str], preserve_host: bool) -> ValidatedCon
             preserve_host,
             max_in_flight: None,
             queue_wait: std::time::Duration::ZERO,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

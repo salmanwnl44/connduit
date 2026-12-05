@@ -53,10 +53,15 @@ id = "users"
 # Keep the inbound Host instead of rewriting it to the target authority.
 # Defaults to false: the configured target wins.
 # preserve_host = true
-# Exactly one target in v0.1.0. Origin only: scheme and authority, no path,
-# query, credentials, or fragment.
+# Exactly one target. Origin only: scheme and authority, no path, query,
+# credentials, or fragment. The scheme is `http` or `https`.
 [[upstreams.targets]]
 url = "http://127.0.0.1:3001"
+# For an `https` target the certificate is always verified against the
+# operating system's trust store and the URL's host name. `ca_file` adds a PEM
+# bundle that is trusted for this upstream only, for a private CA.
+# url = "https://users.internal:8443"
+# ca_file = "/etc/connduit/ca/internal.pem"
 
 [[upstreams]]
 id = "catalog"

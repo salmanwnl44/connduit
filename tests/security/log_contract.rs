@@ -88,6 +88,7 @@ fn config(upstream: &str) -> ValidatedConfig {
             preserve_host: false,
             max_in_flight: None,
             queue_wait: Duration::ZERO,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

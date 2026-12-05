@@ -150,8 +150,12 @@ pub struct UpstreamConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetConfig {
-    /// Origin-only `http://` URL.
+    /// Origin-only `http://` or `https://` URL.
     pub url: String,
+    /// PEM bundle of extra certificate authorities trusted for this target.
+    /// Only valid with an `https` URL.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
 }
 
 /// One `[[routes]]` entry.

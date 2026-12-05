@@ -36,20 +36,95 @@ fn native_roots() -> &'static [CertificateDer<'static>] {
     ROOTS.get_or_init(|| rustls_native_certs::load_native_certs().certs)
 }
 
+/// Extra certificate authorities trusted for one upstream (`ca_file`).
+///
+/// `Debug` prints only how many there are.
+#[derive(Clone)]
+pub struct TrustRoots(Arc<Vec<CertificateDer<'static>>>);
+
+impl std::fmt::Debug for TrustRoots {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "TrustRoots({} certificates)", self.0.len())
+    }
+}
+
+/// Loads a PEM bundle of certificate authorities.
+///
+/// Every certificate in the file must be usable as a trust anchor: a bundle
+/// that is partly ignored would be trusted differently from how it reads.
+///
+/// # Errors
+///
+/// Returns a message naming the file when it cannot be read, holds no
+/// certificate, or holds one that cannot be a trust anchor.
+pub fn load_roots(path: &std::path::Path) -> Result<TrustRoots, String> {
+    use rustls::pki_types::pem::PemObject;
+
+    let certificates: Vec<CertificateDer<'static>> =
+        CertificateDer::pem_slice_iter(&read_pem(path)?)
+            .collect::<Result<_, _>>()
+            .map_err(|_| format!("`{}` is not a valid PEM certificate bundle", path.display()))?;
+
+    if certificates.is_empty() {
+        return Err(format!("`{}` contains no certificate", path.display()));
+    }
+
+    let mut store = rustls::RootCertStore::empty();
+    for certificate in &certificates {
+        store.add(certificate.clone()).map_err(|error| {
+            format!(
+                "`{}` contains a certificate that cannot be a trust anchor: {error}",
+                path.display()
+            )
+        })?;
+    }
+
+    Ok(TrustRoots(Arc::new(certificates)))
+}
+
+/// Returns `true` when `error`, or anything it wraps, is a TLS failure: a
+/// rejected certificate, a failed handshake, a protocol violation.
+///
+/// The TLS layer reports through `std::io::Error`, and layers above wrap that
+/// in further I/O errors. An I/O error's `source()` skips the error it wraps,
+/// so the wrapped error is followed explicitly as well as the source chain.
+#[must_use]
+pub fn is_tls_failure(error: &(dyn std::error::Error + 'static)) -> bool {
+    if error.is::<rustls::Error>() {
+        return true;
+    }
+
+    if let Some(inner) = error
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::get_ref)
+    {
+        if is_tls_failure(inner) {
+            return true;
+        }
+    }
+
+    error.source().is_some_and(is_tls_failure)
+}
+
 /// Builds the client-side TLS configuration for upstream connections.
 ///
-/// Verification is always on: the upstream's chain must lead to one of the
-/// operating system's roots, be within its validity period, and match the
-/// target's host name. TLS 1.2 is the floor and TLS 1.3 is preferred.
+/// Verification is always on: the upstream's chain must lead to a trusted
+/// root, be within its validity period, and match the target's host name. The
+/// trusted roots are the operating system's, plus `extra` for an upstream with
+/// a `ca_file`. TLS 1.2 is the floor and TLS 1.3 is preferred.
 ///
 /// # Errors
 ///
 /// Returns [`TlsError::Protocol`] when the provider cannot offer the default
 /// protocol versions.
-pub fn client_config() -> Result<rustls::ClientConfig, TlsError> {
+pub fn client_config_with(extra: Option<&TrustRoots>) -> Result<rustls::ClientConfig, TlsError> {
     let mut roots = rustls::RootCertStore::empty();
     // Unparsable certificates are counted and skipped by the library.
     let _ = roots.add_parsable_certificates(native_roots().iter().cloned());
+    if let Some(extra) = extra {
+        // Already checked one by one in `load_roots`.
+        let _ = roots.add_parsable_certificates(extra.0.iter().cloned());
+    }
 
     let config = rustls::ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
@@ -58,6 +133,15 @@ pub fn client_config() -> Result<rustls::ClientConfig, TlsError> {
         .with_no_client_auth();
 
     Ok(config)
+}
+
+/// The client configuration that trusts only the operating system's roots.
+///
+/// # Errors
+///
+/// As [`client_config_with`].
+pub fn client_config() -> Result<rustls::ClientConfig, TlsError> {
+    client_config_with(None)
 }
 
 /// The largest certificate or key file the gateway will read.
@@ -280,6 +364,21 @@ mod tests {
     fn the_client_configuration_builds_without_a_process_default_provider() {
         // No provider has been installed process-wide in this test binary.
         assert!(client_config().is_ok());
+    }
+
+    #[test]
+    fn a_tls_error_is_found_under_nested_io_errors() {
+        use std::io::{Error, ErrorKind};
+
+        // The shape the HTTP client reports: an I/O error wrapping an I/O
+        // error wrapping the TLS error.
+        let tls = rustls::Error::General("handshake failed".to_owned());
+        let nested = Error::other(Error::new(ErrorKind::InvalidData, tls));
+        assert!(super::is_tls_failure(&nested));
+
+        let plain = Error::new(ErrorKind::ConnectionRefused, "refused");
+        assert!(!super::is_tls_failure(&plain));
+        assert!(!super::is_tls_failure(&Error::other(plain)));
     }
 
     #[test]

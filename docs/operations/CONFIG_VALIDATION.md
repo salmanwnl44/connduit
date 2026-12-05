@@ -56,7 +56,8 @@ reports its line.
 | Upstream count | none | `upstreams` |
 | Upstream id | empty or duplicated | `upstreams[i].id` |
 | Targets | not exactly one | `upstreams[i].targets` |
-| Target URL | scheme not `http`, missing host, credentials, path, query, or fragment | `upstreams[i].targets[0].url` |
+| Target URL | scheme not `http` or `https`, missing host, credentials, path, query, or fragment | `upstreams[i].targets[0].url` |
+| Target CA bundle | set on a target whose URL is not `https`; file missing, not a regular file, over 1 MiB, holding no PEM certificate, or holding one that cannot be a trust anchor | `upstreams[i].targets[0].ca_file` |
 | Route count | none | `routes` |
 | Route id | empty or duplicated | `routes[i].id` |
 | Route path | no leading `/`; query or fragment; trailing `/` (except root); empty segment; backslash; control character; `%2F`, `%5C`, or `%00`; `.` or `..` segment; duplicate `(path_type, path)` | `routes[i].match.path` |
@@ -69,6 +70,8 @@ An exact route and a prefix route may share a path: precedence is deterministic
 (exact first), so they are different matches rather than duplicates.
 
 ## TLS files
+
+An upstream target may name a `ca_file`; it is read and checked the same way.
 
 `[listeners.tls]` is optional. When present, `connduit validate` and every
 start read both files and build the listener's TLS identity from them, so a

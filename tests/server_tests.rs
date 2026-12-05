@@ -94,6 +94,7 @@ fn validated_with(upstream: &str) -> ValidatedConfig {
             preserve_host: false,
             max_in_flight: None,
             queue_wait: std::time::Duration::ZERO,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
