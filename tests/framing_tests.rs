@@ -108,7 +108,7 @@ async fn duplicate_host_headers_are_rejected() {
     .await;
 
     assert!(
-        status.contains("400") || status.is_empty(),
+        status.contains("400"),
         "duplicate Host must be refused, got: {status}"
     );
 }
@@ -124,7 +124,7 @@ async fn conflicting_content_lengths_are_rejected() {
     .await;
 
     assert!(
-        status.contains("400") || status.is_empty(),
+        status.contains("400"),
         "conflicting Content-Length must be refused, got: {status}"
     );
 }
@@ -236,7 +236,7 @@ async fn obsolete_line_folding_is_rejected() {
     .await;
 
     assert!(
-        status.contains("400") || status.is_empty(),
+        status.contains("400"),
         "obsolete line folding must be refused, got: {status}"
     );
 }
@@ -245,10 +245,9 @@ async fn obsolete_line_folding_is_rejected() {
 async fn an_oversized_header_block_is_rejected() {
     let address = start().await;
 
-    // A single very large header value. The HTTP layer bounds its read buffer.
-    let mut request = Vec::from(&b"GET /api/users HTTP/1.1\r\nHost: t\r\nX-Big: "[..]);
-    request.extend(std::iter::repeat_n(b'a', 1024 * 1024));
-    request.extend_from_slice(b"\r\nConnection: close\r\n\r\n");
+    // A head that fills the default cap without ever ending. See
+    // `head_filling`: the size is exact so the refusal is a clean close.
+    let request = head_filling(connduit::config::Limits::default().max_header_bytes);
 
     let status = tokio::task::spawn_blocking(move || {
         let mut socket = std::net::TcpStream::connect(address).expect("connect");
@@ -265,7 +264,7 @@ async fn an_oversized_header_block_is_rejected() {
     .expect("the blocking client completes");
 
     assert!(
-        status.contains("431") || status.contains("400") || status.is_empty(),
+        status.contains("431"),
         "an oversized header block must be refused, got: {status}"
     );
 }
@@ -281,7 +280,7 @@ async fn an_unsupported_method_token_is_rejected() {
     .await;
 
     assert!(
-        status.contains("400") || status.is_empty(),
+        status.contains("400"),
         "a malformed method must be refused, got: {status}"
     );
 }
@@ -345,6 +344,20 @@ async fn the_configured_header_count_is_enforced() {
     );
 }
 
+/// An unfinished request head of exactly `size` bytes.
+///
+/// The HTTP layer refuses a head once its buffer holds `size` bytes. Sending
+/// exactly that many means it has read everything the client sent when it
+/// answers `431` and closes. A larger request would leave unread bytes in the
+/// socket, the close would become a reset, and the client could lose the
+/// response it is trying to read.
+fn head_filling(size: usize) -> Vec<u8> {
+    let mut request = Vec::from(&b"GET /nope HTTP/1.1\r\nHost: t\r\nX-Big: "[..]);
+    let padding = size - request.len();
+    request.extend(std::iter::repeat_n(b'a', padding));
+    request
+}
+
 /// Regression for #198: the configured size was validated but never applied.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_configured_header_size_is_enforced() {
@@ -360,10 +373,7 @@ async fn the_configured_header_size_is_enforced() {
         "a head inside the cap must reach routing, got: {status}"
     );
 
-    let mut over = Vec::from(&b"GET /nope HTTP/1.1\r\nHost: t\r\nConnection: close\r\nX-Big: "[..]);
-    over.extend(std::iter::repeat_n(b'a', 16_384));
-    over.extend_from_slice(b"\r\n\r\n");
-    let status = raw_owned(address, over).await;
+    let status = raw_owned(address, head_filling(8192)).await;
     assert!(
         status.contains("431"),
         "a head over the cap must be refused with 431, got: {status}"

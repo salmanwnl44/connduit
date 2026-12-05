@@ -229,7 +229,7 @@ async fn the_startup_event_has_the_operator_fields() {
             Instant::now() < deadline,
             "the startup event never appeared"
         );
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::task::yield_now().await;
     }
 
     server.abort();
