@@ -2,7 +2,7 @@
 
 **Status:** Proposed. Dates are intentionally omitted; phases exit on evidence, not on a calendar.
 **Owner:** Maintainer
-**Released:** `v0.1.0` on 2026-12-02. The phases below record the gates that led to it, and Phase 5 states what the release required. The next milestone is not yet scoped.
+**Released:** `v0.1.0` on 2026-12-02. The phases below record the gates that led to it, and Phase 5 states what the release required. The next milestone is `v0.2.0`: the audit corrections, Windows x64 as a Tier 1 platform, and TLS on both sides. Its scope is [`versions/connduit-v0.2.0-engineering-pack/VERSION_SCOPE.md`](versions/connduit-v0.2.0-engineering-pack/VERSION_SCOPE.md) and its work breakdown is [`docs/implementation/v0.2.0/WORK_BREAKDOWN.md`](docs/implementation/v0.2.0/WORK_BREAKDOWN.md).
 
 The roadmap is a sequence of **risk-reduction gates**. A phase is complete only when its exit criteria are demonstrated and recorded. Features do not start while a blocking gate is open.
 
