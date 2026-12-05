@@ -4,6 +4,10 @@
 //! before forwarding, and a streaming body is cut off the moment it exceeds the
 //! cap. The second case surfaces as a body-stream error, which aborts the
 //! upstream request instead of buffering more bytes.
+//!
+//! A body that fails on the client side is also an error here, never an end of
+//! stream. Ending the stream would make the outbound request well formed, and
+//! the upstream would process a partial upload as if it were complete.
 
 use std::fmt;
 use std::pin::Pin;
@@ -11,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
+use axum::BoxError;
 use axum::body::{Body, Bytes};
 use futures_core::Stream;
 
@@ -26,6 +31,18 @@ impl fmt::Display for BodyTooLarge {
 
 impl std::error::Error for BodyTooLarge {}
 
+/// The client's request body failed before it was complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyAborted;
+
+impl fmt::Display for BodyAborted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("the request body ended before it was complete")
+    }
+}
+
+impl std::error::Error for BodyAborted {}
+
 /// Wraps `body` so it fails once more than `max` bytes have been produced.
 ///
 /// Every byte passed on is added to `forwarded`, for the access event.
@@ -38,7 +55,8 @@ pub fn limit_body(body: Body, max: u64, forwarded: Arc<AtomicU64>) -> Body {
     })
 }
 
-/// A stream that yields at most `max` bytes, then one error.
+/// A stream that yields at most `max` bytes, and one error if the body is too
+/// large or was cut short.
 #[derive(Debug)]
 struct LimitedBody<S> {
     inner: Pin<Box<S>>,
@@ -54,7 +72,7 @@ impl<S> Stream for LimitedBody<S>
 where
     S: Stream<Item = Result<Bytes, axum::Error>>,
 {
-    type Item = Result<Bytes, BodyTooLarge>;
+    type Item = Result<Bytes, BoxError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
@@ -67,7 +85,7 @@ where
             Poll::Ready(Some(Ok(chunk))) => {
                 if u64::try_from(chunk.len()).unwrap_or(u64::MAX) > this.remaining {
                     this.finished = true;
-                    return Poll::Ready(Some(Err(BodyTooLarge)));
+                    return Poll::Ready(Some(Err(BodyTooLarge.into())));
                 }
 
                 let length = u64::try_from(chunk.len()).unwrap_or(0);
@@ -75,13 +93,102 @@ where
                 this.forwarded.fetch_add(length, Ordering::Relaxed);
                 Poll::Ready(Some(Ok(chunk)))
             }
-            // An inner failure is already a failed request; the cap adds no
-            // information, so end the stream without inventing a second error.
-            Poll::Ready(Some(Err(_))) | Poll::Ready(None) => {
+            // The client went away or sent a malformed body. This must stay an
+            // error: a clean end would complete the upstream request.
+            Poll::Ready(Some(Err(_))) => {
+                this.finished = true;
+                Poll::Ready(Some(Err(BodyAborted.into())))
+            }
+            Poll::Ready(None) => {
                 this.finished = true;
                 Poll::Ready(None)
             }
             Poll::Pending => Poll::Pending,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+    use std::task::{Context, Poll};
+
+    use axum::body::Bytes;
+    use futures_core::Stream;
+
+    use super::{BodyAborted, BodyTooLarge, LimitedBody};
+
+    struct Items(VecDeque<Result<&'static str, ()>>);
+
+    impl Stream for Items {
+        type Item = Result<Bytes, axum::Error>;
+
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Ready(self.0.pop_front().map(|item| {
+                item.map(Bytes::from_static_str)
+                    .map_err(|()| axum::Error::new(std::io::Error::other("client reset")))
+            }))
+        }
+    }
+
+    trait FromStaticStr {
+        fn from_static_str(text: &'static str) -> Self;
+    }
+
+    impl FromStaticStr for Bytes {
+        fn from_static_str(text: &'static str) -> Self {
+            Bytes::from_static(text.as_bytes())
+        }
+    }
+
+    fn limited(items: &[Result<&'static str, ()>], max: u64) -> LimitedBody<Items> {
+        LimitedBody {
+            inner: Box::pin(Items(items.iter().copied().collect())),
+            remaining: max,
+            finished: false,
+            forwarded: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    async fn next<S: Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+        std::future::poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
+    }
+
+    #[tokio::test]
+    async fn a_complete_body_ends_cleanly() {
+        let mut body = limited(&[Ok("ab"), Ok("cd")], 10);
+
+        assert!(matches!(next(&mut body).await, Some(Ok(_))));
+        assert!(matches!(next(&mut body).await, Some(Ok(_))));
+        assert!(next(&mut body).await.is_none());
+    }
+
+    /// A body cut short on the client side must not look complete.
+    #[tokio::test]
+    async fn a_client_failure_is_an_error_not_an_end_of_stream() {
+        let mut body = limited(&[Ok("ab"), Err(())], 10);
+
+        assert!(matches!(next(&mut body).await, Some(Ok(_))));
+        let error = next(&mut body)
+            .await
+            .expect("the failure is an item, not the end")
+            .expect_err("the failure is an error");
+        assert!(error.downcast_ref::<BodyAborted>().is_some());
+        assert!(next(&mut body).await.is_none(), "the stream is fused");
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_cap_is_too_large() {
+        let mut body = limited(&[Ok("ab"), Ok("cd")], 3);
+
+        assert!(matches!(next(&mut body).await, Some(Ok(_))));
+        let error = next(&mut body)
+            .await
+            .expect("the overflow is an item")
+            .expect_err("the overflow is an error");
+        assert!(error.downcast_ref::<BodyTooLarge>().is_some());
     }
 }

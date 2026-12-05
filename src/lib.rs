@@ -799,6 +799,21 @@ fn caused_by_body_limit(error: &reqwest::Error) -> bool {
     false
 }
 
+/// Returns `true` when the upstream request failed because the client's own
+/// body did: the client is gone, so this is not an upstream failure.
+fn caused_by_client_abort(error: &reqwest::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+
+    while let Some(current) = source {
+        if current.downcast_ref::<body::BodyAborted>().is_some() {
+            return true;
+        }
+        source = current.source();
+    }
+
+    false
+}
+
 /// True when the request carries no body, so it can be rebuilt for a retry.
 fn is_bodyless(headers: &axum::http::HeaderMap) -> bool {
     if headers.contains_key(axum::http::header::TRANSFER_ENCODING) {
@@ -1009,6 +1024,11 @@ async fn forward(
         Err(forwarding::UpstreamError::Transport(error)) if caused_by_body_limit(&error) => (
             GatewayError::PayloadTooLarge.response(request_id),
             "payload_too_large",
+        ),
+        // The response is unlikely to be read; the outcome is what matters.
+        Err(forwarding::UpstreamError::Transport(error)) if caused_by_client_abort(&error) => (
+            GatewayError::BadRequest.response(request_id),
+            "client_abort",
         ),
         Err(forwarding::UpstreamError::Connect(_)) => (
             GatewayError::Upstream.response(request_id),

@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - Percent-encoded dot segments (`%2E%2E`) are resolved like `..` before routing. Previously the route was chosen on the encoded path while the upstream received the resolved one, so a request could reach paths outside its route's prefix.
+- An upload the client abandons is aborted towards the upstream. Previously the gateway ended the upstream request cleanly, so the upstream processed a partial body as if it were complete.
 
 ### Fixed
 
