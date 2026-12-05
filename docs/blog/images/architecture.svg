@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="640" viewBox="0 0 1200 640" role="img" aria-labelledby="title desc">
+  <title id="title">Connduit request path</title>
+  <desc id="desc">A client reaches the public listener, which normalizes the path, selects a route, rewrites headers and forwards to one origin-only upstream. A separate loopback admin listener serves liveness, readiness and counters.</desc>
+
+  <rect width="1200" height="640" fill="#ffffff"/>
+
+  <text x="40" y="48" font-family="ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif" font-size="24" font-weight="700" fill="#0f172a">Connduit v0.1.0 — request path</text>
+  <text x="40" y="74" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" fill="#475569">One public HTTP/1.1 listener, one loopback admin listener, one origin-only upstream per route.</text>
+
+  <!-- Client -->
+  <rect x="40" y="270" width="170" height="80" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2"/>
+  <text x="125" y="305" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#0f172a">Client</text>
+  <text x="125" y="328" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#475569">HTTP/1.1</text>
+
+  <!-- Public listener -->
+  <rect x="270" y="170" width="330" height="290" rx="12" fill="#ecfeff" stroke="#0f766e" stroke-width="2"/>
+  <text x="290" y="200" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#0f766e">Public listener</text>
+  <text x="290" y="220" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#0f766e">127.0.0.1:8080</text>
+
+  <rect x="292" y="236" width="286" height="40" rx="6" fill="#ffffff" stroke="#5eead4"/>
+  <text x="435" y="261" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#0f172a">framing checks · request ID</text>
+
+  <rect x="292" y="286" width="286" height="40" rx="6" fill="#ffffff" stroke="#5eead4"/>
+  <text x="435" y="311" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#0f172a">normalize path once · exact, then longest prefix</text>
+
+  <rect x="292" y="336" width="286" height="40" rx="6" fill="#ffffff" stroke="#5eead4"/>
+  <text x="435" y="361" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#0f172a">header policy · Host rewrite · X-Forwarded-*</text>
+
+  <rect x="292" y="386" width="286" height="40" rx="6" fill="#ffffff" stroke="#5eead4"/>
+  <text x="435" y="411" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#0f172a">capacity permit · body cap · stream</text>
+
+  <!-- Upstream -->
+  <rect x="680" y="270" width="200" height="80" rx="10" fill="#fffbeb" stroke="#b45309" stroke-width="2"/>
+  <text x="780" y="303" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="600" fill="#0f172a">Upstream</text>
+  <text x="780" y="326" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#92400e">http:// only</text>
+
+  <!-- Admin listener -->
+  <rect x="270" y="500" width="330" height="110" rx="12" fill="#f5f3ff" stroke="#6d28d9" stroke-width="2"/>
+  <text x="290" y="528" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#5b21b6">Admin listener (loopback)</text>
+  <text x="290" y="548" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#5b21b6">127.0.0.1:9901</text>
+  <text x="290" y="576" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="13" fill="#0f172a">/livez   /readyz   /stats</text>
+  <text x="290" y="598" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#475569">read-only · no authentication · remote needs allow_remote = true</text>
+
+  <!-- Counters -->
+  <rect x="680" y="500" width="200" height="80" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2"/>
+  <text x="780" y="530" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#0f172a">Bounded counters</text>
+  <text x="780" y="552" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#475569">requests · outcomes · retries</text>
+
+  <!-- Arrows -->
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#334155"/>
+    </marker>
+  </defs>
+
+  <line x1="210" y1="310" x2="266" y2="310" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="600" y1="310" x2="676" y2="310" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="780" y1="350" x2="780" y2="496" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="676" y1="540" x2="600" y2="540" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>
