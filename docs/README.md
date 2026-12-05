@@ -93,6 +93,12 @@ This directory is the operating system for the project: how decisions are made, 
 | [`docs/implementation/v0.1.0/WORK_BREAKDOWN.md`](implementation/v0.1.0/WORK_BREAKDOWN.md) | The v0.1.0 work packages |
 | [`docs/implementation/`](implementation/README.md) | The v0.0.1 planning set, kept as a record |
 
+### Blog and outreach
+
+| Document | Purpose |
+|---|---|
+| [`docs/blog/CONNDUIT_BLOG_RESOURCE.md`](blog/CONNDUIT_BLOG_RESOURCE.md) | Verified facts, release-pipeline walkthrough, incident stories, and post structures for writing about the project |
+
 ---
 
 ## Document status legend
