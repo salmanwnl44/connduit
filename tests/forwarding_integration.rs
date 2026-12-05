@@ -322,18 +322,36 @@ async fn request_logs_carry_the_required_fields_and_no_secrets() {
 
     assert_eq!(response.status(), StatusCode::OK);
 
-    let captured =
-        String::from_utf8_lossy(&logs.lock().expect("the log buffer is not poisoned")).to_string();
+    // Other tests log concurrently into the same buffer, so the line is
+    // selected by this request's own ID. The event is written when the
+    // response body has been relayed, so read the body, then wait for it.
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("every response carries the request ID")
+        .to_owned();
+    let _ = response.bytes().await.expect("the body arrives");
 
-    // Other tests log concurrently into the same buffer, so select the line by
-    // route *and* method rather than by route alone.
+    let needle = format!("request_id={request_id}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let captured = loop {
+        let captured =
+            String::from_utf8_lossy(&logs.lock().expect("the log buffer is not poisoned"))
+                .to_string();
+        if captured.contains(&needle) {
+            break captured;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the request never produced a log line"
+        );
+        tokio::task::yield_now().await;
+    };
+
     let line = captured
         .lines()
-        .find(|line| {
-            line.contains("request completed")
-                && line.contains("route_id=users-api")
-                && line.contains("method=GET")
-        })
+        .find(|line| line.contains("request completed") && line.contains(&needle))
         .expect("the request produced a log line");
 
     // Required fields.
