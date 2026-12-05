@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+The audit corrections to v0.1.0, Windows x64 as a supported platform, and TLS
+on the listener and towards upstreams. Upgrading from v0.1.0:
+`docs/operations/migration-v0.1.0-to-v0.2.0.md`.
+
 ### Added
 
 - A migration guide from v0.1.0: `docs/operations/migration-v0.1.0-to-v0.2.0.md` lists every configuration that no longer validates and every behaviour change (#267).
@@ -125,6 +131,7 @@ excluded features.
   clients, or rate limit.
 
 
-[Unreleased]: https://github.com/salmanwnl44/connduit/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/salmanwnl44/connduit/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/salmanwnl44/connduit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/salmanwnl44/connduit/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/salmanwnl44/connduit/releases/tag/v0.0.1
