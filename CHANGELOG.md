@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The release workflow runs the full gate (format, lints, tests, dependency policy, launcher tests) and requires the tag to be on `main` before it builds or publishes anything; CI runs on `main` are no longer cancelled by a later push (#208).
 - A declared `Content-Length` is forwarded in both directions when it is unambiguous, instead of re-framing every body as chunked. `HEAD` responses keep their length, fixed-length uploads reach origins that do not accept chunked bodies, and a `GET` request with a body is forwarded with it (ADR-0015, #203).
 
 ### Fixed

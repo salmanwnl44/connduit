@@ -42,9 +42,48 @@ jobs:
             fi
           done
 
+  # Branch protection does not apply to tags, so the release runs the gate
+  # itself. Nothing is built or published from a commit that fails it, or from
+  # a commit that is not on `main`.
+  gate:
+    name: Quality gate
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: The tag must point at a commit on main
+        run: |
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not reachable from main"
+            exit 1
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --all-features --locked
+
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: npm launcher tests
+        run: node --test
+        working-directory: npm/connduit
+
   build:
     name: Build ${{ matrix.target }}
-    needs: verify
+    needs: [verify, gate]
     strategy:
       fail-fast: false
       matrix:

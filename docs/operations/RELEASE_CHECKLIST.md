@@ -54,8 +54,8 @@ Windows produces **no** artefact (ADR-0006).
    git push origin v0.1.0
    ```
 
-4. Watch the `Release` workflow: `verify`, `build` (4), `publish`, `crate`,
-   `npm`.
+4. Watch the `Release` workflow: `verify`, `gate`, `build` (4), `publish`,
+   `crate`, `npm`. Nothing is built unless `gate` passes.
 5. If `npm` fails for a missing secret, stop; do not retry blindly. Configure
    `NPM_TOKEN` and re-run the job. `crate` is skipped with a warning when
    `CARGO_REGISTRY_TOKEN` is absent, so an unset crates.io secret does not fail

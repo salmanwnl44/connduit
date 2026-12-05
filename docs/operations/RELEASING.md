@@ -13,6 +13,22 @@
 
 The workflow's `verify` job fails if the tag and crate version differ.
 
+## The release gate
+
+Branch protection covers `main`, not tags, so the workflow does not rely on
+"CI was green". After `verify`, the `gate` job must pass before anything is
+built or published:
+
+| Check | Why |
+|---|---|
+| The tagged commit is reachable from `main` | a tag on a side branch cannot ship |
+| `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test --all-features --locked` | the same gate as a pull request |
+| `cargo deny check` | advisories, licences, and sources at release time |
+| `node --test` in `npm/connduit` | the launcher that is about to be published |
+
+`build`, `publish`, `crate`, and `npm` all depend on it. CI runs on `main` are
+not cancelled by a later push, so each merged commit also keeps its own result.
+
 ## Artefacts
 
 | Target | Archive |
@@ -122,6 +138,8 @@ it instead of publishing the directory.
 | Symptom | Cause |
 |---|---|
 | `tag does not match crate version` | bump `Cargo.toml` before tagging |
+| `is not reachable from main` | the tag was created on a commit that was never merged |
+| `Quality gate` fails | the tagged commit does not pass the gate; fix on `main` and tag the fixed commit |
 | An attestation step fails | missing `id-token`/`attestations` permission; both are declared at the top of the workflow |
 | A build fails only on ARM | the cross linker package or `--config` linker path |
 | `fail_on_unmatched_files` | an archive was not produced; read the build job |
