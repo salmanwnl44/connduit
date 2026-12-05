@@ -10,6 +10,10 @@ on:
         description: Git ref to publish; defaults to the caller's ref
         required: false
         type: string
+    secrets:
+      CARGO_REGISTRY_TOKEN:
+        description: crates.io API token; the publish step is skipped without it
+        required: false
   workflow_dispatch:
     inputs:
       ref:
@@ -30,11 +34,13 @@ jobs:
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.ref || github.ref }}
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
 
       - name: Warn when the token is absent
         if: env.CARGO_REGISTRY_TOKEN == ''

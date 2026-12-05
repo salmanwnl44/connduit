@@ -16,8 +16,17 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
-    # `dtolnay/rust-toolchain` uses the ref as the *toolchain version*, not the
-    # action version. The MSRV job pins 1.85.0 on purpose, so bumping it would
-    # silently stop testing the minimum supported Rust version.
+    # Every action is pinned to a commit SHA with its tag in a comment;
+    # dependabot updates both. `dtolnay/rust-toolchain` is the one exception:
+    # it is pinned to a commit of its default branch and has no version tags,
+    # and the toolchain it installs is chosen by the `toolchain` input (the
+    # MSRV job pins 1.85.0 on purpose). Its SHA is reviewed and bumped by hand.
     ignore:
       - dependency-name: "dtolnay/rust-toolchain"
+
+  # The Dockerfile's base images are pinned by digest.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5

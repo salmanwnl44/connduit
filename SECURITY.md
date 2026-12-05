@@ -128,6 +128,9 @@ Before exposing Connduit to untrusted traffic:
 
 - `Cargo.lock` is committed for the binary.
 - The toolchain is pinned in `rust-toolchain.toml`; CI uses the same channel.
+- Every third-party GitHub Action is pinned to a full commit SHA, with its tag in a comment. A workflow must not reference an action by a tag or a branch.
+- Workflows default to `contents: read`. A job that needs to write, or to mint an identity token, declares that permission itself, and a called workflow receives only the secrets it names.
+- Container base images are pinned by digest.
 - GitHub secret scanning and push protection are enabled in repository settings.
 - Dependencies are fetched only from crates.io; unknown registries and git sources are denied.
 - Licenses are enforced by `deny.toml`.
