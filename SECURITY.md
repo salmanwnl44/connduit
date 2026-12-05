@@ -8,8 +8,8 @@ Connduit is network-facing infrastructure. Security defects are treated as relea
 
 | Version | Supported | Notes |
 |---|---|---|
-| `0.1.x` | Yes | Pre-release; security fixes land on `main` |
-| `< 0.1` | No | No public release |
+| `0.1.x` | Yes | Developer preview; security fixes land on `main` and ship in the next patch release |
+| `0.0.1` | No | Superseded by `0.1.0`; upgrade |
 
 Until `1.0`, only the latest `0.1.x` tag receives security fixes. Operators should track the latest patch release.
 
@@ -25,7 +25,7 @@ Use GitHub's private vulnerability reporting:
 2. Select **Report a vulnerability**.
 3. Provide the details below.
 
-If private reporting is unavailable, contact the maintainer (`@salmanwnl44`) through a private channel and clearly mark the message as a security report.
+Private vulnerability reporting is enabled on this repository. If you cannot use it, email the maintainer at the address in the `authors` field of [`Cargo.toml`](Cargo.toml), with a subject beginning `[connduit security]`. Do not include exploit details in a public issue, discussion, or pull request.
 
 ### What to include
 
@@ -134,7 +134,7 @@ Before exposing Connduit to untrusted traffic:
 - GitHub secret scanning and push protection are enabled in repository settings.
 - Dependencies are fetched only from crates.io; unknown registries and git sources are denied.
 - Licenses are enforced by `deny.toml`.
-- Releases should include an SBOM and, once the pipeline supports it, build provenance and signatures.
+- Every release attaches `SHA256SUMS` and build provenance attestations; from the release after `0.1.0` it also attaches a CycloneDX SBOM (ADR-0013). Artefacts are not otherwise signed.
 - Build scripts and procedural macros receive additional scrutiny because they execute at build time.
 
 ---
@@ -155,7 +155,7 @@ Severity follows CVSS v4.0, adjusted for exploitability and exposure. A remotely
 
 ## 9. Contact
 
-- Security reports: GitHub private vulnerability reporting (preferred).
+- Security reports: GitHub private vulnerability reporting (preferred); otherwise the maintainer's email address in `Cargo.toml`.
 - Maintainer: `@salmanwnl44`.
 - General security questions: open a discussion **without** sensitive details.
 
