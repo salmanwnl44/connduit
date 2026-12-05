@@ -25,6 +25,8 @@ pub struct ValidatedConfig {
     ///
     /// Empty means none: inbound identifiers are always replaced.
     pub trusted_proxies: Vec<units::Cidr>,
+    /// The listener's TLS identity. `None` means the listener is plaintext.
+    pub tls: Option<crate::tls::ServerTls>,
     /// Parsed deadlines from `[timeouts]`.
     pub timeouts: Timeouts,
     /// Parsed capacity limits from `[limits]`.
@@ -217,7 +219,7 @@ fn validate_with_budget(
 
     validate_version(&config, &mut errors);
 
-    let (listener, trusted_proxies) = validate_listeners(&config, &mut errors);
+    let (listener, trusted_proxies, tls) = validate_listeners(&config, &mut errors);
     let admin = validate_admin(&config, &mut errors);
 
     // Two listeners cannot share a port. A wildcard address conflicts with any
@@ -270,6 +272,7 @@ fn validate_with_budget(
     Ok(ValidatedConfig {
         address,
         trusted_proxies,
+        tls,
         timeouts,
         limits,
         admin_address,
@@ -300,13 +303,17 @@ fn validate_version(config: &AppConfig, errors: &mut Vec<ValidationError>) {
 fn validate_listeners(
     config: &AppConfig,
     errors: &mut Vec<ValidationError>,
-) -> (Option<SocketAddr>, Vec<units::Cidr>) {
+) -> (
+    Option<SocketAddr>,
+    Vec<units::Cidr>,
+    Option<crate::tls::ServerTls>,
+) {
     if config.listeners.is_empty() {
         errors.push(ValidationError::new(
             "listeners",
             "at least one listener is required",
         ));
-        return (None, Vec::new());
+        return (None, Vec::new(), None);
     }
 
     if config.listeners.len() > 1 {
@@ -319,6 +326,7 @@ fn validate_listeners(
     let mut names: Vec<&str> = Vec::new();
     let mut first_address = None;
     let mut trusted_proxies = Vec::new();
+    let mut first_tls = None;
 
     for (index, listener) in config.listeners.iter().enumerate() {
         let name = listener.name.trim();
@@ -335,6 +343,24 @@ fn validate_listeners(
             ));
         } else {
             names.push(name);
+        }
+
+        // The certificate and key are read and checked against each other
+        // now, so a bad file is a validation error and not a startup surprise.
+        if let Some(tls) = &listener.tls {
+            match crate::tls::load_server(&tls.certificate, &tls.private_key) {
+                Ok(loaded) => {
+                    if index == 0 {
+                        first_tls = Some(loaded);
+                    }
+                }
+                Err(crate::tls::ServerTlsError::Certificate(message)) => errors.push(
+                    ValidationError::new(format!("listeners[{index}].tls.certificate"), message),
+                ),
+                Err(crate::tls::ServerTlsError::PrivateKey(message)) => errors.push(
+                    ValidationError::new(format!("listeners[{index}].tls.private_key"), message),
+                ),
+            }
         }
 
         for (proxy_index, proxy) in listener.trusted_proxies.iter().enumerate() {
@@ -363,7 +389,7 @@ fn validate_listeners(
         }
     }
 
-    (first_address, trusted_proxies)
+    (first_address, trusted_proxies, first_tls)
 }
 
 fn validate_admin(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {
@@ -962,6 +988,7 @@ path = "/api/catalog"
             name: "second".to_owned(),
             address: "127.0.0.1:8081".to_owned(),
             trusted_proxies: Vec::new(),
+            tls: None,
         };
         config.listeners.push(extra);
         assert!(has_field(&errors_of(config), "listeners"));
@@ -974,6 +1001,7 @@ path = "/api/catalog"
             name: "public".to_owned(),
             address: "127.0.0.1:8081".to_owned(),
             trusted_proxies: Vec::new(),
+            tls: None,
         };
         config.listeners.push(extra);
         assert!(has_field(&errors_of(config), "listeners[1].name"));

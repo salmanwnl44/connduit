@@ -28,6 +28,7 @@ fn config() -> ValidatedConfig {
             .expect("the test admin address parses"),
         limits: Limits::default(),
         trusted_proxies: Vec::new(),
+        tls: None,
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),

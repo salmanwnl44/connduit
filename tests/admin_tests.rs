@@ -78,6 +78,7 @@ fn config() -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         trusted_proxies: Vec::new(),
+        tls: None,
         timeouts: Timeouts::default(),
         limits: Limits::default(),
         admin_address: "127.0.0.1:0".parse().expect("the admin address parses"),

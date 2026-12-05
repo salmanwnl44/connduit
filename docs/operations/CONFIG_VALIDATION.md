@@ -42,6 +42,8 @@ reports its line.
 | Listener count | none, or more than one in v0.1.0 | `listeners` |
 | Listener name | empty or duplicated | `listeners[i].name` |
 | Listener address | not `host:port` | `listeners[i].address` |
+| Listener certificate | file missing, not a regular file, over 1 MiB, or holding no PEM certificate | `listeners[i].tls.certificate` |
+| Listener private key | file missing, not a regular file, over 1 MiB, holding no PEM private key, or not belonging to the certificate | `listeners[i].tls.private_key` |
 | Admin address | not `host:port` | `admin.address` |
 | Admin exposure | non-loopback without `admin.allow_remote = true` | `admin.address` |
 | Address conflict | same port and equal or wildcard address | `admin.address` |
@@ -65,6 +67,18 @@ reports its line.
 
 An exact route and a prefix route may share a path: precedence is deterministic
 (exact first), so they are different matches rather than duplicates.
+
+## TLS files
+
+`[listeners.tls]` is optional. When present, `connduit validate` and every
+start read both files and build the listener's TLS identity from them, so a
+wrong path, a truncated file, or a key that belongs to another certificate is a
+validation error with a field path, not a failure at the first handshake.
+
+- Relative paths are resolved against the process's working directory.
+- Diagnostics name the file and the problem. They never contain file contents.
+- On Windows, write paths as TOML literal strings (`'C:\tls\key.pem'`) so
+  backslashes are not read as escapes.
 
 ## File-descriptor budget
 

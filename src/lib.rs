@@ -248,6 +248,15 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     // One client for the process lifetime, shared through the application state.
     let client =
         forwarding::build_client_with_connect_timeout(validated.timeouts.upstream_connect)?;
+    // The configuration can already describe listener TLS, but the listener
+    // does not terminate it yet (#258). Starting in plaintext on a listener the
+    // operator declared as TLS would be worse than not starting.
+    if validated.tls.is_some() {
+        return Err(StartupError::Serve(std::io::Error::other(
+            "this build validates [listeners.tls] but cannot serve it yet",
+        )));
+    }
+
     let admin_address = validated.admin_address;
     let state = AppState::new(validated, client);
 
@@ -1186,6 +1195,7 @@ path = "/api/users"
                 .expect("the test admin address parses"),
             limits: Limits::default(),
             trusted_proxies: Vec::new(),
+            tls: None,
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
                 url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),

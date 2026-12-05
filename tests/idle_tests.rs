@@ -18,6 +18,7 @@ fn config(upstream: &str, read_idle: Duration, write_idle: Duration) -> Validate
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         trusted_proxies: Vec::new(),
+        tls: None,
         timeouts: Timeouts {
             read_idle,
             write_idle,

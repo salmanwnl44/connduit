@@ -60,6 +60,132 @@ pub fn client_config() -> Result<rustls::ClientConfig, TlsError> {
     Ok(config)
 }
 
+/// The largest certificate or key file the gateway will read.
+///
+/// A real chain is a few kilobytes. The cap keeps a path that points at
+/// something else (a device, a huge file) from being read into memory.
+const MAX_PEM_BYTES: u64 = 1024 * 1024;
+
+/// The TLS identity of a listener: its certificate chain and private key,
+/// already checked against each other.
+///
+/// `Debug` prints no key material.
+#[derive(Clone)]
+pub struct ServerTls(Arc<rustls::ServerConfig>);
+
+impl std::fmt::Debug for ServerTls {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ServerTls(..)")
+    }
+}
+
+impl ServerTls {
+    /// The server configuration, for building an acceptor.
+    #[must_use]
+    pub fn config(&self) -> Arc<rustls::ServerConfig> {
+        Arc::clone(&self.0)
+    }
+}
+
+/// Why a listener's TLS material was refused, and which file is at fault.
+///
+/// The messages name the problem and the path. They never contain file
+/// contents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerTlsError {
+    /// The certificate file is missing, unreadable, or holds no usable chain.
+    Certificate(String),
+    /// The private-key file is missing, unreadable, holds no usable key, or
+    /// does not belong to the certificate.
+    PrivateKey(String),
+}
+
+/// Reads at most [`MAX_PEM_BYTES`] of a regular file.
+fn read_pem(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("`{}` is not a regular file", path.display()));
+    }
+    if metadata.len() > MAX_PEM_BYTES {
+        return Err(format!(
+            "`{}` is larger than {MAX_PEM_BYTES} bytes",
+            path.display()
+        ));
+    }
+
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PEM_BYTES)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+
+    Ok(bytes)
+}
+
+/// Loads a listener's certificate chain and private key and checks that they
+/// belong together.
+///
+/// The resulting configuration offers TLS 1.3 and TLS 1.2, requests no client
+/// certificate, and advertises only `http/1.1` through ALPN (`TLS.md`).
+///
+/// # Errors
+///
+/// Returns [`ServerTlsError`] naming the file at fault.
+pub fn load_server(
+    certificate: &std::path::Path,
+    private_key: &std::path::Path,
+) -> Result<ServerTls, ServerTlsError> {
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::pki_types::pem::PemObject;
+
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(
+        &read_pem(certificate).map_err(ServerTlsError::Certificate)?,
+    )
+    .collect::<Result<_, _>>()
+    .map_err(|_| {
+        ServerTlsError::Certificate(format!(
+            "`{}` is not a valid PEM certificate chain",
+            certificate.display()
+        ))
+    })?;
+
+    if chain.is_empty() {
+        return Err(ServerTlsError::Certificate(format!(
+            "`{}` contains no certificate",
+            certificate.display()
+        )));
+    }
+
+    let key =
+        PrivateKeyDer::from_pem_slice(&read_pem(private_key).map_err(ServerTlsError::PrivateKey)?)
+            .map_err(|_| {
+                ServerTlsError::PrivateKey(format!(
+                    "`{}` contains no usable PEM private key",
+                    private_key.display()
+                ))
+            })?;
+
+    let mut config = rustls::ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|error| ServerTlsError::Certificate(error.to_string()))?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .map_err(|error| {
+            // The library's message describes the mismatch, never the key.
+            ServerTlsError::PrivateKey(format!(
+                "`{}` cannot be used with the certificate: {error}",
+                private_key.display()
+            ))
+        })?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+
+    Ok(ServerTls(Arc::new(config)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{client_config, provider};
