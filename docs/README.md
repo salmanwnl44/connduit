@@ -77,6 +77,7 @@ This directory is the operating system for the project: how decisions are made, 
 | [`docs/operations/CONFIG_VALIDATION.md`](operations/CONFIG_VALIDATION.md) | Configuration rules and the diagnostics they produce |
 | [`docs/operations/PATH_NORMALIZATION.md`](operations/PATH_NORMALIZATION.md) | Path normalization and the refusals it guarantees |
 | [`docs/operations/migration-v0.0.1-to-v0.1.0.md`](operations/migration-v0.0.1-to-v0.1.0.md) | Manual migration from schema `version = 1` to `version = 2` |
+| [`docs/operations/migration-v0.1.0-to-v0.2.0.md`](operations/migration-v0.1.0-to-v0.2.0.md) | Manual migration from schema `version = 1` to `version = 2` |
 
 ### Security
 
