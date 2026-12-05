@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1.7
 
-# Build with the pinned toolchain, then ship only the binary. Both base images
+# Build with the stable toolchain, the same channel the release archives use,
+# then ship only the binary. Both base images
 # are pinned by digest; dependabot proposes the updates.
-FROM rust:1.85-slim@sha256:9f841bbe9e7d8e37ceb96ed907265a3a0df7f44e3737d0b100e7907a679acb36 AS builder
+FROM rust:1-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
 WORKDIR /build
 
 # Copy the manifests first so a source-only change reuses the dependency layer.
@@ -16,8 +17,8 @@ FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57
 
 COPY --from=builder /build/target/release/connduit /usr/local/bin/connduit
 
-# Public and admin listeners. The admin port is loopback by default; a
-# container that needs it exposed must set admin.allow_remote explicitly.
-EXPOSE 8080 9901
+# The public listener. The admin listener is loopback by default, so its port is
+# not advertised; exposing it takes a deliberate admin.allow_remote = true.
+EXPOSE 8080
 
 ENTRYPOINT ["/usr/local/bin/connduit"]

@@ -119,9 +119,16 @@ jobs:
             0|0:0|root|root:root) echo "the image runs as root"; exit 1 ;;
           esac
           docker run --rm connduit:ci --version
-      - name: Smoke start, health, and drain
+      - name: Smoke start, health, proxy, and drain
         run: |
           set -euo pipefail
+          # A real upstream on the port the smoke configuration targets, so the
+          # container is proven to forward traffic, not only to answer 404.
+          mkdir -p "$RUNNER_TEMP/upstream/api"
+          echo "container-smoke" > "$RUNNER_TEMP/upstream/api/users"
+          python3 -m http.server 3001 --bind 127.0.0.1 \
+            --directory "$RUNNER_TEMP/upstream" >/dev/null 2>&1 &
+
           # Host networking keeps the admin listener on loopback while letting
           # the runner reach it; no published-port guesswork.
           docker run --detach --name gateway --network host \
@@ -143,6 +150,15 @@ jobs:
 
           status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/nope)
           test "$status" = "404"
+
+          # One request through the container to the upstream and back.
+          body=$(curl -fsS --retry 5 --retry-connrefused --retry-delay 1 \
+            http://127.0.0.1:8080/api/users)
+          if [ "$body" != "container-smoke" ]; then
+            echo "unexpected proxied body: $body"
+            docker logs gateway
+            exit 1
+          fi
 
           # SIGTERM must drain and exit 0 inside the container.
           docker stop --time 15 gateway

@@ -1,7 +1,12 @@
 # Container image
 
-The image is a multi-stage build: `rust:1.85-slim` compiles the binary, and
-`gcr.io/distroless/cc-debian12:nonroot` runs it.
+**No image is published.** The repository ships a `Dockerfile`; build the image
+yourself. Publishing a versioned image is not part of the release workflow yet.
+
+The image is a multi-stage build: `rust:1-slim` (the stable toolchain, the same
+channel the release archives are built with) compiles the binary, and
+`gcr.io/distroless/cc-debian12:nonroot` runs it. Both base images are pinned by
+digest.
 
 - **No shell, no package manager.** Distroless gives an operator nothing to
   exec into, which is deliberate.
@@ -43,8 +48,8 @@ opening the port.
 ## Health and drain
 
 ```bash
-curl -fsS http://127.0.0.1:19901/livez
-curl -fsS http://127.0.0.1:19901/readyz
+curl -fsS http://127.0.0.1:9901/livez
+curl -fsS http://127.0.0.1:9901/readyz
 ```
 
 `docker stop` sends `SIGTERM`; the process stops accepting, drains within the
@@ -60,7 +65,9 @@ curl -fsS http://127.0.0.1:19901/readyz
 4. `/livez` and `/readyz` answer on the loopback admin port through host
    networking;
 5. an unmatched path returns `404` on the public port;
-6. `SIGTERM` drains and the container exits 0.
+6. a request to `/api/users` is forwarded to an upstream on the runner and its
+   body comes back unchanged;
+7. `SIGTERM` drains and the container exits 0.
 
 The smoke test uses `deploy/container-smoke.toml` and `--network host`, so the
 loopback admin port is reachable from the runner without being published.

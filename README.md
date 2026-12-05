@@ -17,6 +17,7 @@ A small, configurable HTTP reverse proxy, written in Rust.
 | [crates.io](https://crates.io/crates/connduit) | `cargo install connduit` | builds from source; needs a linker |
 | [npm](https://www.npmjs.com/package/@connduit/connduit) | `npm install --global @connduit/connduit` | downloads a prebuilt binary; the command is still `connduit` |
 | [GitHub releases](https://github.com/salmanwnl44/connduit/releases) | download an archive | Linux x64 (glibc, musl), Linux ARM64, macOS ARM64 |
+| Container | `docker build --tag connduit .` | builds from the [`Dockerfile`](deploy/README.md); no image is published |
 
 `cargo install` needs `build-essential` on Linux, the MSVC build tools on
 Windows, and the Xcode command line tools on macOS. Platform support and the
