@@ -785,6 +785,13 @@ fn validate_methods(
 
     for token in tokens {
         match Method::from_bytes(token.as_bytes()) {
+            // The gateway answers these itself with 405; a route cannot opt in.
+            Ok(method) if method == Method::CONNECT || method == Method::TRACE => {
+                errors.push(ValidationError::new(
+                    format!("routes[{index}].methods"),
+                    format!("method \"{token}\" is not supported"),
+                ));
+            }
             Ok(method) => methods.push(method),
             Err(_) => errors.push(ValidationError::new(
                 format!("routes[{index}].methods"),
@@ -1099,6 +1106,18 @@ path = "/api/catalog"
             capacity.upstream_available("users"),
             Some(super::MAX_IN_FLIGHT)
         );
+    }
+
+    #[test]
+    fn rejects_connect_and_trace_as_route_methods() {
+        for method in ["CONNECT", "TRACE"] {
+            let mut config = valid_config();
+            config.routes[0].methods = vec!["GET".to_owned(), method.to_owned()];
+            assert!(
+                has_field(&errors_of(config), "routes[0].methods"),
+                "{method} must be rejected"
+            );
+        }
     }
 
     #[test]

@@ -369,3 +369,54 @@ async fn the_configured_header_size_is_enforced() {
         "a head over the cap must be refused with 431, got: {status}"
     );
 }
+
+/// Sends a request and returns the lower-cased response head.
+async fn response_head(address: SocketAddr, request: &'static [u8]) -> String {
+    tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        socket.write_all(request).expect("write the request");
+
+        let mut response = String::new();
+        let _ = socket.read_to_string(&mut response);
+        response
+            .split("\r\n\r\n")
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+    })
+    .await
+    .expect("the blocking client completes")
+}
+
+/// Regression for #202: `CONNECT` was answered `400`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connect_is_answered_405() {
+    let address = start().await;
+
+    let head = response_head(
+        address,
+        b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+
+    assert!(head.starts_with("http/1.1 405"), "got: {head}");
+    assert!(head.contains("\r\nallow:"), "405 carries Allow: {head}");
+}
+
+/// Regression for #202: `TRACE` on a path without a route was answered `404`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trace_is_answered_405_whether_or_not_a_route_matches() {
+    let address = start().await;
+
+    for request in [
+        &b"TRACE /nope HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"[..],
+        &b"TRACE /api/users HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n"[..],
+    ] {
+        let head = response_head(address, request).await;
+        assert!(head.starts_with("http/1.1 405"), "got: {head}");
+        assert!(head.contains("\r\nallow:"), "405 carries Allow: {head}");
+    }
+}
