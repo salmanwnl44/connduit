@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Breaking
 
 - `limits.max_header_bytes` below `8192` is rejected by validation: the HTTP layer cannot use a smaller request-head buffer (#198).
+- Validation enforces ceilings: in-flight limits at most `1000000`, `max_header_bytes` at most 16 MiB, `max_header_count` at most `10000`, and timeouts and `queue_wait` at most `24h`. A larger in-flight limit used to pass `validate` and then panic at startup (#199).
 
 ## [0.1.0] - 2026-12-02
 

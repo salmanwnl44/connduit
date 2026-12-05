@@ -74,6 +74,18 @@ impl Default for Timeouts {
     }
 }
 
+/// The largest in-flight limit accepted, globally or for one upstream.
+pub const MAX_IN_FLIGHT: usize = 1_000_000;
+
+/// The largest request-head cap accepted, in bytes.
+pub const MAX_HEADER_BYTES: usize = 16 * 1024 * 1024;
+
+/// The largest header count accepted.
+pub const MAX_HEADER_COUNT: usize = 10_000;
+
+/// The longest timeout or queue wait accepted.
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// The smallest request-head cap the HTTP layer supports.
 pub const MIN_HEADER_BYTES: usize = 8192;
 
@@ -408,6 +420,30 @@ fn validate_limits(
         }
     }
 
+    // Ceilings keep a typo from becoming a startup panic or an allocation the
+    // process cannot make. `max_connections` is bounded by the descriptor
+    // budget below.
+    for (field, value, ceiling) in [
+        ("max_in_flight", limits.max_in_flight, MAX_IN_FLIGHT),
+        (
+            "max_header_bytes",
+            limits.max_header_bytes,
+            MAX_HEADER_BYTES,
+        ),
+        (
+            "max_header_count",
+            limits.max_header_count,
+            MAX_HEADER_COUNT,
+        ),
+    ] {
+        if value > ceiling {
+            errors.push(ValidationError::new(
+                format!("limits.{field}"),
+                format!("must be at most {ceiling}"),
+            ));
+        }
+    }
+
     // The HTTP layer cannot run with a read buffer below this size, so a
     // smaller cap could not be honoured.
     if limits.max_header_bytes != 0 && limits.max_header_bytes < MIN_HEADER_BYTES {
@@ -471,6 +507,10 @@ fn parse_duration_field(
     errors: &mut Vec<ValidationError>,
 ) -> Option<Duration> {
     match units::parse_duration(value) {
+        Ok(duration) if duration > MAX_TIMEOUT => {
+            errors.push(ValidationError::new(field, "must be at most 24h"));
+            None
+        }
         Ok(duration) => Some(duration),
         Err(message) => {
             errors.push(ValidationError::new(field, message));
@@ -522,8 +562,25 @@ fn validate_upstreams(
             ));
         }
 
+        if upstream
+            .max_in_flight
+            .is_some_and(|limit| limit > MAX_IN_FLIGHT)
+        {
+            errors.push(ValidationError::new(
+                format!("upstreams[{index}].max_in_flight"),
+                format!("must be at most {MAX_IN_FLIGHT}"),
+            ));
+        }
+
         let queue_wait = match &upstream.queue_wait {
             Some(value) => match units::parse_duration_allow_zero(value) {
+                Ok(duration) if duration > MAX_TIMEOUT => {
+                    errors.push(ValidationError::new(
+                        format!("upstreams[{index}].queue_wait"),
+                        "must be at most 24h",
+                    ));
+                    Duration::ZERO
+                }
                 Ok(duration) => duration,
                 Err(message) => {
                     errors.push(ValidationError::new(
@@ -986,6 +1043,62 @@ path = "/api/catalog"
         let mut config = valid_config();
         config.limits.max_header_bytes = super::MIN_HEADER_BYTES;
         assert!(validate_config(config).is_ok());
+    }
+
+    /// Regression for #199: this value validated, then panicked in
+    /// `Semaphore::new` at startup.
+    #[test]
+    fn rejects_an_in_flight_limit_above_the_ceiling() {
+        let mut config = valid_config();
+        config.limits.max_in_flight = 9_223_372_036_854_775_807;
+        config.upstreams[0].max_in_flight = Some(super::MAX_IN_FLIGHT + 1);
+
+        let errors = errors_of(config);
+        assert!(has_field(&errors, "limits.max_in_flight"));
+        assert!(has_field(&errors, "upstreams[0].max_in_flight"));
+    }
+
+    #[test]
+    fn rejects_header_limits_above_their_ceilings() {
+        let mut config = valid_config();
+        config.limits.max_header_bytes = super::MAX_HEADER_BYTES + 1;
+        config.limits.max_header_count = super::MAX_HEADER_COUNT + 1;
+
+        let errors = errors_of(config);
+        assert!(has_field(&errors, "limits.max_header_bytes"));
+        assert!(has_field(&errors, "limits.max_header_count"));
+    }
+
+    #[test]
+    fn rejects_a_timeout_or_queue_wait_above_one_day() {
+        let mut config = valid_config();
+        config.timeouts.read_idle = "25h".to_owned();
+        config.upstreams[0].queue_wait = Some("86401s".to_owned());
+
+        let errors = errors_of(config);
+        assert!(has_field(&errors, "timeouts.read_idle"));
+        assert!(has_field(&errors, "upstreams[0].queue_wait"));
+    }
+
+    /// Every ceiling at once still builds the runtime state without panicking.
+    #[test]
+    fn a_configuration_at_every_ceiling_builds_the_capacity_budgets() {
+        let mut config = valid_config();
+        config.limits.max_in_flight = super::MAX_IN_FLIGHT;
+        config.limits.max_header_bytes = super::MAX_HEADER_BYTES;
+        config.limits.max_header_count = super::MAX_HEADER_COUNT;
+        config.timeouts.write_idle = "24h".to_owned();
+        config.upstreams[0].max_in_flight = Some(super::MAX_IN_FLIGHT);
+        config.upstreams[0].queue_wait = Some("24h".to_owned());
+
+        let validated = validate_config(config).expect("the ceilings themselves are valid");
+        let capacity = crate::capacity::Capacity::new(&validated.limits, &validated.upstreams);
+
+        assert_eq!(capacity.global_available(), super::MAX_IN_FLIGHT);
+        assert_eq!(
+            capacity.upstream_available("users"),
+            Some(super::MAX_IN_FLIGHT)
+        );
     }
 
     #[test]
