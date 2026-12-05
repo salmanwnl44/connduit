@@ -243,3 +243,63 @@ fn the_shipped_example_configuration_is_valid() {
     assert_eq!(validated.upstreams.len(), 2);
     assert_eq!(validated.routes.len(), 2);
 }
+
+/// The reference example with Windows line endings.
+fn example_with_crlf() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/connduit.example.toml");
+    let text = std::fs::read_to_string(path).expect("read the example configuration");
+
+    // Normalise first, so the result is CRLF however the checkout stored it.
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// A configuration saved by a Windows editor has CRLF line endings. It must
+/// load exactly like the same file with LF.
+#[test]
+fn a_crlf_configuration_validates() {
+    let text = example_with_crlf();
+    assert!(text.contains("\r\n"), "the test input really is CRLF");
+
+    let validated = connduit::config::parse_and_validate(&text, Path::new("crlf.toml"))
+        .expect("a CRLF file is valid");
+
+    assert_eq!(validated.routes.len(), 2);
+}
+
+/// Diagnostics for a CRLF file report the same line as for an LF file.
+#[test]
+fn a_crlf_configuration_reports_the_right_line() {
+    let crlf = example_with_crlf().replace(r#"client_header = "10s""#, r#"client_header = "soon""#);
+    let lf = crlf.replace("\r\n", "\n");
+
+    let line_of = |text: &str| {
+        let failure = connduit::config::parse_and_validate(text, Path::new("bad.toml"))
+            .expect_err("the timeout is invalid");
+        match failure {
+            ConfigFailure::Invalid { errors, .. } => errors
+                .iter()
+                .find(|error| error.field == "timeouts.client_header")
+                .expect("client_header is reported")
+                .line
+                .expect("the key appears once, so its line is known"),
+            other => panic!("expected a semantic failure, got: {other}"),
+        }
+    };
+
+    assert_eq!(line_of(&crlf), line_of(&lf));
+}
+
+/// A Windows path is printed as it was given, drive and backslashes included.
+#[test]
+fn a_diagnostic_prints_a_windows_path_unchanged() {
+    let path = Path::new(r"C:\ProgramData\connduit\connduit.toml");
+    let failure = connduit::config::parse_and_validate("version = 1", path)
+        .expect_err("version 1 is rejected");
+
+    assert!(
+        failure
+            .to_string()
+            .contains(r"C:\ProgramData\connduit\connduit.toml"),
+        "got: {failure}"
+    );
+}

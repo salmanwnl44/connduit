@@ -2,8 +2,9 @@
 //!
 //! `CONFIGURATION.md` requires rejecting a connection limit that exceeds the
 //! validated file-descriptor budget. On Linux the soft `RLIMIT_NOFILE` is read
-//! from `/proc/self/limits`; elsewhere the detected limit is unknown and only
-//! the floor applies.
+//! from `/proc/self/limits`. On Windows there is no such limit: sockets are
+//! kernel handles, bounded only by memory, so a fixed ceiling applies instead.
+//! Elsewhere the detected limit is unknown and only the floor applies.
 //!
 //! The floor exists because the limit that matters is the one the process runs
 //! under, not the one the validating shell had. Rejecting a 1,000-connection
@@ -60,7 +61,20 @@ fn detected_soft_limit() -> Option<u64> {
     None
 }
 
-#[cfg(not(target_os = "linux"))]
+/// The connection ceiling on Windows, where no descriptor limit exists.
+///
+/// It matches the in-flight ceiling: a configuration cannot usefully accept
+/// more connections than it can have requests in flight.
+#[cfg(windows)]
+pub const WINDOWS_CONNECTION_CEILING: u64 = 1_000_000;
+
+#[cfg(windows)]
+fn detected_soft_limit() -> Option<u64> {
+    // Reported so that `fd_budget` yields exactly the ceiling.
+    Some(WINDOWS_CONNECTION_CEILING + RESERVED_DESCRIPTORS)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn detected_soft_limit() -> Option<u64> {
     None
 }
@@ -80,6 +94,15 @@ mod tests {
         let message = check(65, 64).expect_err("65 does not fit in 64");
         assert!(message.contains("65"), "got: {message}");
         assert!(message.contains("64"), "got: {message}");
+    }
+
+    /// Windows has no descriptor limit, so the Unix floor must not cap it.
+    #[cfg(windows)]
+    #[test]
+    fn the_windows_budget_is_the_documented_ceiling() {
+        assert_eq!(fd_budget(), super::WINDOWS_CONNECTION_CEILING);
+        assert!(check(100_000, fd_budget()).is_ok());
+        assert!(check(1_000_001, fd_budget()).is_err());
     }
 
     #[test]

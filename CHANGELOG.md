@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Windows: the connection limit is checked against a fixed ceiling of `1000000` instead of the Unix descriptor floor, because Windows has no `RLIMIT_NOFILE`. CRLF configuration files and Windows paths in diagnostics are covered by tests (#253).
 - Windows: `CTRL_BREAK`, console close, and system shutdown start the same bounded drain as Ctrl+C. `CTRL_BREAK` is the event a supervisor sends to a process group, so it stands in for `SIGTERM` (ADR-0018, #251).
 - Releases attach a CycloneDX 1.6 SBOM (`connduit-<tag>.cdx.json`), covered by `SHA256SUMS` and build provenance; CI generates and validates it on every pull request (ADR-0013).
 - ADR-0014: a request with both `Content-Length` and `Transfer-Encoding` is processed by `Transfer-Encoding` alone, never forwarded with both, and its connection is closed. The contract previously said "rejected", which the gateway never did (#200).
