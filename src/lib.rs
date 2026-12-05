@@ -663,15 +663,8 @@ async fn decide(
             "bad_request",
         );
     }
-    if headers.contains_key(axum::http::header::CONTENT_LENGTH)
-        && headers.contains_key(axum::http::header::TRANSFER_ENCODING)
-    {
-        return (
-            GatewayError::BadRequest.into_response(),
-            "-".to_owned(),
-            "bad_request",
-        );
-    }
+    // `Content-Length` together with `Transfer-Encoding` cannot be observed
+    // here: the HTTP layer resolves it first (ADR-0014).
 
     // A declared length lets the cap be enforced before any byte is forwarded.
     if let Some(length) = headers

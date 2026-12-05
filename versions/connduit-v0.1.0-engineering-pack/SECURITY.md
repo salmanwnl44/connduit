@@ -4,7 +4,7 @@ This document records engineering requirements; it is not a vulnerability disclo
 
 ## Request and proxy safety
 
-- Strictly validate HTTP framing; reject ambiguous `Content-Length`/`Transfer-Encoding` combinations.
+- Strictly validate HTTP framing; never forward ambiguous `Content-Length`/`Transfer-Encoding` combinations (ADR-0014).
 - Reject duplicate Host, invalid percent encoding, NUL, encoded slash, and encoded backslash.
 - Strip hop-by-hop headers and headers nominated by `Connection`.
 - Do not trust inbound `Forwarded`, `X-Forwarded-*`, or request-ID values unless the immediate peer is configured as trusted.

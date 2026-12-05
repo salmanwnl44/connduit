@@ -362,9 +362,10 @@ tests before the routing behavior is considered supported.
 
 ### 5.1 Request framing
 
--   Reject a request containing both `Content-Length` and
-    `Transfer-Encoding`.
--   Reject conflicting or duplicate `Content-Length` values.
+-   A request containing both `Content-Length` and
+    `Transfer-Encoding` is resolved as ADR-0014 records, never forwarded
+    with both.
+-   Reject conflicting `Content-Length` values.
 -   Reject duplicate `Host` headers.
 -   Reject NUL bytes and obsolete line folding.
 -   Reject unsupported transfer codings.

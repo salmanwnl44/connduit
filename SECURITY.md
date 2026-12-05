@@ -80,7 +80,7 @@ Every change must satisfy the following:
 
 1. **Threat-model impact.** State whether the change affects a trust boundary in `docs/security/THREAT_MODEL.md`.
 2. **Untrusted input.** Treat every request byte as hostile. No panics, unbounded allocation, or unchecked arithmetic on request data.
-3. **Header handling.** Never forward hop-by-hop headers. Reject ambiguous `Content-Length`/`Transfer-Encoding` combinations. Never synthesize headers from untrusted input without validation.
+3. **Header handling.** Never forward hop-by-hop headers. Never forward ambiguous `Content-Length`/`Transfer-Encoding` framing: such a request is processed by `Transfer-Encoding` alone and its connection is closed (ADR-0014). Never synthesize headers from untrusted input without validation.
 4. **Normalization.** Normalize exactly once, before routing. Do not decode twice. Do not let encoded separators change route selection.
 5. **Retries.** Retry only idempotent requests, only on a stale reused connection, and at most once. Never retry non-idempotent requests implicitly.
 6. **Resource limits.** Every queue, buffer, and pool has a bound. Every wait has a timeout.

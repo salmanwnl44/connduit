@@ -17,7 +17,7 @@ is a request-smuggling vector.
 | Case | Who rejects | Observed | Contract met |
 |---|---|---|---|
 | Duplicate `Host` | **The handler** | `400 bad_request` | Yes, after the check added in #97 |
-| `Content-Length` with `Transfer-Encoding` | The HTTP layer | Request is parsed, `Content-Length` is dropped, `Transfer-Encoding` wins | Yes — the upstream never sees both |
+| `Content-Length` with `Transfer-Encoding` | The HTTP layer | `Transfer-Encoding` wins, `Content-Length` is removed, the connection is closed after the response | Yes, as amended by ADR-0014 |
 | Conflicting `Content-Length` values | The HTTP layer | `400` at parse time | Yes |
 | Obsolete line folding | The HTTP layer | `400` at parse time | Yes |
 | Header block over the read buffer | The HTTP layer | `431`/`400`, connection closed | Yes |
@@ -38,9 +38,10 @@ if headers.get_all(HOST).iter().count() > 1 {
 }
 ```
 
-It also rejects a message carrying both framing headers, defensively — even though
-the HTTP layer currently resolves that case by dropping `Content-Length`. If a
-future version changes that behaviour, the handler still refuses the request.
+A message carrying both framing headers never reaches the handler with both:
+the HTTP layer resolves it first. ADR-0014 records why that is the contract, and
+`tests/framing_tests.rs` asserts it in both header orders, so a library upgrade
+that changes it fails CI.
 
 ## Parser-level rejections have no JSON body
 

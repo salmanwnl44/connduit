@@ -24,8 +24,8 @@
 
 ## Request framing and headers
 
-- Reject requests containing both `Content-Length` and `Transfer-Encoding`.
-- Reject conflicting or duplicate `Content-Length` values and duplicate `Host` headers.
+- A request containing both `Content-Length` and `Transfer-Encoding` is processed by `Transfer-Encoding` alone: `Content-Length` is removed, the upstream never receives both, and the client connection is closed after the response (ADR-0014, RFC 9112 section 6.3).
+- Reject conflicting `Content-Length` values and duplicate `Host` headers. Repeated `Content-Length` headers with the same value count as one (ADR-0014).
 - Reject NUL bytes, obsolete line folding, and unsupported transfer codings.
 - Do not blindly forward inbound framing headers after the message changes.
 - Remove hop-by-hop headers and every header nominated by `Connection`.
