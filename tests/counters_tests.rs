@@ -75,15 +75,17 @@ async fn outcomes_are_counted_through_the_handler() {
     let upstream = MockUpstream::builder().body("ok").start();
     let (address, state) = start(config(&upstream.url())).await;
 
-    assert_eq!(
-        client()
-            .get(format!("http://{address}/api/users"))
-            .send()
-            .await
-            .expect("the gateway answers")
-            .status(),
-        200
-    );
+    // A forwarded request is counted when its body has been relayed, so the
+    // body is read and the count awaited rather than assumed.
+    let forwarded = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+    assert_eq!(forwarded.status(), 200);
+    let _ = forwarded.bytes().await.expect("the body arrives");
+    wait_for(&state, "forwarded").await;
+
     assert_eq!(
         client()
             .get(format!("http://{address}/nope"))
