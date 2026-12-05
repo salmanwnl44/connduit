@@ -46,10 +46,11 @@ reports its line.
 | Admin exposure | non-loopback without `admin.allow_remote = true` | `admin.address` |
 | Address conflict | same port and equal or wildcard address | `admin.address` |
 | Limits | any cap is `0` | `limits.*` |
+| Limit ceilings | `max_in_flight` above `1000000`, `max_header_bytes` above 16 MiB, `max_header_count` above `10000` | `limits.*`, `upstreams[i].max_in_flight` |
 | Header cap | below `8192`, the smallest request head the HTTP layer supports | `limits.max_header_bytes` |
 | Body size | not `<n>B`/`KiB`/`MiB`/`GiB`, or zero | `limits.max_request_body` |
 | Descriptor budget | connections above the budget (below) | `limits.max_connections` |
-| Timeouts | not `<n>ms`/`s`/`m`/`h`, or zero | `timeouts.*` |
+| Timeouts | not `<n>ms`/`s`/`m`/`h`, zero, or above `24h` | `timeouts.*`, `upstreams[i].queue_wait` (zero allowed) |
 | Upstream count | none | `upstreams` |
 | Upstream id | empty or duplicated | `upstreams[i].id` |
 | Targets | not exactly one | `upstreams[i].targets` |
