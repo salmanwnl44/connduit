@@ -137,13 +137,25 @@ async fn the_request_event_has_every_required_field() {
         .expect("the id is visible ASCII")
         .to_owned();
 
-    let contents = capture.contents();
+    // The event is written when the exchange ends, so read the body and wait
+    // for the line rather than assuming it is already there.
+    let _ = response.bytes().await.expect("the body arrives");
+    let needle = format!("\"request_id\":\"{id}\"");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let contents = loop {
+        let contents = capture.contents();
+        if contents.contains(&needle) {
+            break contents;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the request event never appeared"
+        );
+        tokio::task::yield_now().await;
+    };
     let line = contents
         .lines()
-        .find(|line| {
-            line.contains("\"message\":\"request completed\"")
-                && line.contains(&format!("\"request_id\":\"{id}\""))
-        })
+        .find(|line| line.contains("\"message\":\"request completed\"") && line.contains(&needle))
         .expect("the request event was captured");
 
     for field in [
