@@ -100,9 +100,7 @@ fn config(upstream: &str) -> ValidatedConfig {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 async fn start(config: ValidatedConfig) -> SocketAddr {

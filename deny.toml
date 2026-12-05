@@ -4,7 +4,12 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = []
+ignore = [
+    # `time` stack exhaustion. Reachable only through the dev-dependency
+    # `rcgen`, on certificates the tests generate themselves. The fix needs
+    # Rust 1.88, above the MSRV. See ADR-0019; mirrored in `.cargo/audit.toml`.
+    { id = "RUSTSEC-2026-0009", reason = "dev-dependency only; fixed version needs Rust 1.88 (ADR-0019)" },
+]
 
 [licenses]
 version = 2

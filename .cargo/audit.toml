@@ -1,0 +1,9 @@
+# Advisory exceptions for `cargo audit`. Each one must also be in `deny.toml`
+# and must be justified in an ADR.
+[advisories]
+ignore = [
+    # `time` stack exhaustion. Reachable only through the dev-dependency
+    # `rcgen`, on certificates the tests generate themselves. The fix needs
+    # Rust 1.88, above the MSRV. See ADR-0019.
+    "RUSTSEC-2026-0009",
+]

@@ -161,6 +161,17 @@ pub enum ForwardError {
     InvalidUri(#[from] http::uri::InvalidUri),
 }
 
+/// A failure while building the upstream client.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    /// The TLS configuration could not be prepared.
+    #[error(transparent)]
+    Tls(#[from] crate::tls::TlsError),
+    /// The HTTP client rejected its configuration.
+    #[error(transparent)]
+    Http(#[from] reqwest::Error),
+}
+
 /// Builds the one client used for every upstream request.
 ///
 /// # Configuration
@@ -169,15 +180,18 @@ pub enum ForwardError {
 ///   `3xx` from the upstream is a response, not an instruction.
 /// - **No total timeout.** Reqwest's total timeout covers body consumption and
 ///   would truncate a long stream. The response-header deadline is applied
-///   around the request dispatch instead (M04-05).
+///   around the request dispatch instead.
 /// - **Pooling left at its defaults**, which keep idle connections alive and
 ///   reuse them. Creating a client per request would discard that.
+/// - **TLS from [`crate::tls`].** The client receives a complete TLS
+///   configuration with an explicit provider and the operating system's
+///   roots, so it depends on no process-wide TLS state (ADR-0019).
 ///
 /// # Errors
 ///
-/// Returns the builder error when the client cannot be constructed, for example
-/// when the platform TLS backend fails to initialise.
-pub fn build_client() -> Result<Client, reqwest::Error> {
+/// Returns [`ClientError`] when the TLS configuration or the client cannot be
+/// built.
+pub fn build_client() -> Result<Client, ClientError> {
     build_client_with_connect_timeout(DEFAULT_CONNECT_TIMEOUT)
 }
 
@@ -185,14 +199,14 @@ pub fn build_client() -> Result<Client, reqwest::Error> {
 ///
 /// # Errors
 ///
-/// Returns the builder error when the client cannot be constructed.
-pub fn build_client_with_connect_timeout(
-    connect_timeout: Duration,
-) -> Result<Client, reqwest::Error> {
-    Client::builder()
+/// Returns [`ClientError`] when the TLS configuration or the client cannot be
+/// built.
+pub fn build_client_with_connect_timeout(connect_timeout: Duration) -> Result<Client, ClientError> {
+    Ok(Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)
-        .build()
+        .use_preconfigured_tls(crate::tls::client_config()?)
+        .build()?)
 }
 
 /// Combines a configured origin with a normalized request path and query.

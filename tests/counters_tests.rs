@@ -41,9 +41,7 @@ fn config(upstream: &str) -> ValidatedConfig {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 async fn start(config: ValidatedConfig) -> (SocketAddr, AppState) {
@@ -130,7 +128,12 @@ async fn a_capacity_refusal_is_counted() {
     config.limits.max_in_flight = 1;
     let (address, state) = start(config).await;
 
-    let first = tokio::spawn(reqwest::get(format!("http://{address}/api/users")));
+    let first = tokio::spawn(
+        connduit::forwarding::build_client()
+            .expect("the test client builds")
+            .get(format!("http://{address}/api/users"))
+            .send(),
+    );
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while upstream.connections() == 0 {
         assert!(

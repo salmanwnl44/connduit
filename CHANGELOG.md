@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The TLS stack is chosen: rustls with the aws-lc-rs provider and the operating system's trust roots (ADR-0019). No TLS feature is exposed yet. **Library API:** `forwarding::build_client` and `build_client_with_connect_timeout` return `forwarding::ClientError` instead of `reqwest::Error`, and `StartupError::Client` carries it.
 - Windows x64 is a Tier 1 platform from this version (ADR-0018). Windows is a release target again; v0.1.0 had none.
 - The `Dockerfile` builds with the stable toolchain, like the release archives, and no longer advertises the admin port. The documents state that no container image is published; the CI smoke test now forwards a request through the container (#212).
 - The release workflow runs the full gate (format, lints, tests, dependency policy, launcher tests) and requires the tag to be on `main` before it builds or publishes anything; CI runs on `main` are no longer cancelled by a later push (#208).
