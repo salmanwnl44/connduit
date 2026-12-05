@@ -18,7 +18,8 @@ use http::header::{
 use http::{HeaderMap, HeaderName, HeaderValue};
 use std::time::Duration;
 
-/// The production deadline: from dispatch until upstream response headers.
+/// The response-header deadline [`Upstream::new`] uses when the caller has no
+/// configuration. The binary takes the deadline from `timeouts.upstream_ttfb`.
 pub const UPSTREAM_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The connect deadline used when no configuration is supplied.
@@ -56,7 +57,7 @@ pub struct Upstream {
 }
 
 impl Upstream {
-    /// Uses the production deadline.
+    /// Uses [`UPSTREAM_HEADER_TIMEOUT`], for callers without a configuration.
     #[must_use]
     pub fn new(client: Client) -> Self {
         Self {
@@ -66,7 +67,7 @@ impl Upstream {
         }
     }
 
-    /// Uses a custom deadline, for tests that must not wait ten seconds.
+    /// Uses the given deadline; the gateway passes `timeouts.upstream_ttfb`.
     #[must_use]
     pub fn with_header_timeout(client: Client, header_timeout: Duration) -> Self {
         Self {

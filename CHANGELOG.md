@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Log lines still queued at shutdown are written before the process exits, so the last request events of a drain are no longer lost (#216).
 - `read_idle` is enforced on the upstream response body: a gap longer than the bound between chunks aborts the exchange, releases its in-flight permits, and is recorded as `upstream_abort` (#206).
 - The request event and its counter are recorded when the exchange ends, not when upstream headers arrive. A response that fails or is abandoned mid-stream is now `upstream_abort` or `client_abort` instead of `forwarded`, `duration_ms` covers the whole exchange, and the event gains `upstream_id`, `upstream_ttfb_ms`, `bytes_in`, and `bytes_out` (#207).
 - Gateway error bodies include `request_id`, equal to the `X-Request-Id` header (#205).

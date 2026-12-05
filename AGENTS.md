@@ -50,7 +50,7 @@ If two sources conflict materially, **stop and report the conflict**. Do not cho
 | AI-assisted work | `docs/llmops/AI_ASSISTED_DEVELOPMENT.md` |
 | Security-sensitive area | `docs/security/THREAT_MODEL.md` |
 
-`DESIGN.md` is the normative specification. At the time of writing it is empty in the repository (see `docs/engineering/BOOTSTRAP_AUDIT.md`). **Do not invent behavior to fill the gap.** Restore the specification first or escalate.
+`DESIGN.md` is the normative specification. It points at the released pack in `versions/`. Where it is silent, **do not invent behavior to fill the gap**: escalate. `docs/engineering/BOOTSTRAP_AUDIT.md` describes the repository at bootstrap, not today.
 
 ---
 
@@ -58,18 +58,25 @@ If two sources conflict materially, **stop and report the conflict**. Do not cho
 
 | Path | Responsibility | Notes |
 |---|---|---|
-| `src/config.rs` | Configuration loading and validation | Immutable, validated at startup |
-| `src/routing.rs` | Path normalization, route matching, method selection | Deterministic; no fallthrough |
-| `src/forwarding.rs` | Upstream forwarding, pooling, retries, streaming | RFC 9110/9112 semantics |
-| `src/error.rs` | Error taxonomy and HTTP mapping | No internal detail leaks |
-| `src/lib.rs` | Public library surface | Stable API; documented |
+| `src/config/` | Configuration model, units, validation, descriptor budget | Immutable, validated at startup |
+| `src/routing/` | Path normalization, route matching, method selection | Deterministic; no fallthrough |
+| `src/forwarding.rs` | Upstream client, target construction, header policy | RFC 9110/9112 semantics |
+| `src/idle.rs` | Idle deadlines on the client connection and the upstream stream | Run only while an operation is stalled |
+| `src/body.rs` | Request-body cap | Enforced before forwarding and while streaming |
+| `src/capacity.rs` | Global and per-upstream in-flight permits | RAII; released on every exit path |
+| `src/listener/` | Accept loop with the connection limit | Permit before accept |
+| `src/errors/` | Error taxonomy and HTTP mapping | No internal detail leaks |
+| `src/admin/` | Liveness, readiness, statistics | Separate listener, read-only |
+| `src/telemetry/` | Bounded JSON logging, counters, the access event | Never blocks a request |
+| `src/lib.rs` | Public library surface, request handler | Documented; breaking changes in the changelog |
 | `src/main.rs` | Binary, runtime wiring, signals | Composition root only |
 | `docs/` | Standards, decisions, operations | This contract lives here |
-| `tests/` | Integration, property, and contract tests | Created with the first behavior |
-| `benches/` | Performance regression benchmarks | Required before perf claims |
-| `fuzz/` | Parser and normalization fuzz targets | Required before v0.1 |
+| `tests/` | Integration, property, and contract tests | `tests/support` is the mock upstream |
+| `fuzz/` | Config, path, router, and header fuzz targets | Run bounded in CI |
+| `npm/` | The launcher and platform package manifests | No install scripts |
+| `versions/` | The specification packs | Amended only through an ADR |
 
-Source files are empty placeholders at bootstrap. Do not assume an API exists because a file exists.
+There is no `benches/` directory yet; add one with the first benchmark, and before any performance claim.
 
 ---
 
