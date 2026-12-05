@@ -87,15 +87,18 @@ async fn a_slow_upstream_is_not_cut_by_write_idle() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flowing_response_outlives_read_idle() {
-    // Six chunks 100 ms apart: the stream lasts three times the read-idle
-    // bound, and the client sends nothing after its request head.
+    // Fifteen chunks 100 ms apart: the stream lasts longer than the one-second
+    // read-idle bound, and the client sends nothing after its request head.
+    // The bound is ten times the gap, so a slow runner that stretches a gap
+    // does not turn it into a genuine idle period.
+    let chunks = ["x"; 15];
     let upstream = MockUpstream::builder()
-        .chunked(&["a", "b", "c", "d", "e", "f"])
+        .chunked(&chunks)
         .delay_between_chunks(Duration::from_millis(100))
         .start();
     let address = start(config(
         &upstream.url(),
-        Duration::from_millis(200),
+        Duration::from_secs(1),
         Duration::from_secs(30),
     ))
     .await;
@@ -108,6 +111,6 @@ async fn a_flowing_response_outlives_read_idle() {
 
     assert_eq!(
         response.text().await.expect("the stream ends cleanly"),
-        "abcdef"
+        "x".repeat(15)
     );
 }
