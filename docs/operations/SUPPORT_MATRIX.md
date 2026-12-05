@@ -60,6 +60,8 @@ detection. Unsupported platforms get a non-zero exit and the supported list.
 | Global and per-upstream in-flight capacity | yes |
 | Request-body cap | yes |
 | One stale-connection retry | yes |
+| Listener TLS (operator certificate, TLS 1.2 and 1.3, HTTP/1.1 only) | on `main`; ships in v0.2.0 |
+| Upstream TLS (`https` targets, verification always on, per-upstream `ca_file`) | on `main`; ships in v0.2.0 |
 | Admin listener: `/livez`, `/readyz`, `/stats` | yes |
 | Bounded counters | yes |
 | JSON logs with request correlation | yes |
@@ -68,7 +70,7 @@ detection. Unsupported platforms get a non-zero exit and the supported list.
 
 ## Not supported in v0.1.0
 
-TLS termination, upstream TLS, authentication, authorisation, rate limiting,
+Authentication, authorisation, rate limiting,
 load balancing across targets, caching, WebSocket/Upgrade, CONNECT, HTTP/2,
 HTTP/3, gRPC, hot reload, metrics export (Prometheus/OTLP), traces, and
 multi-listener configurations.

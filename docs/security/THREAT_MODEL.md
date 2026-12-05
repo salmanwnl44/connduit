@@ -338,7 +338,23 @@ flowchart TB
 - Verify upstream certificates; no "insecure skip verify" default.
 - Rotate certificates before expiry; alert at 14 days.
 
-**Verification:** TLS configuration tests; certificate-expiry alert.
+**As implemented from v0.2.0 (ADR-0019):**
+
+| Control | Listener (TB1) | Upstream (TB3) |
+|---|---|---|
+| Protocol versions | TLS 1.3 and 1.2 only; not configurable | same |
+| Application protocol | ALPN advertises `http/1.1` only | `http/1.1` |
+| Peer verification | none: no client certificates | always on: chain to the operating system's roots or the upstream's own `ca_file`, validity period, and host name. There is no option to disable it |
+| Trust scope | the operator's certificate and key, checked against each other at validation | a `ca_file` is trusted for its own upstream only; it never joins the default trust |
+| Handshake abuse | bounded by `timeouts.client_header`; a stalled or failed handshake releases its connection permit | bounded by `timeouts.upstream_connect` |
+| Key material | read once at startup from operator-protected files; never logged, printed, or served | none held |
+
+Not implemented, and so a residual risk the operator owns: certificate
+rotation without a restart, expiry alerting, OCSP, and mutual TLS. The gateway
+does not warn about a certificate that is close to expiry.
+
+**Verification:** `tests/tls_listener_tests.rs`, `tests/tls_upstream_tests.rs`,
+`tests/tls_config_tests.rs`, and spike S8.
 
 ---
 
@@ -430,7 +446,7 @@ flowchart TB
 ## 7. Assumptions
 
 - The operator deploys behind a network boundary that absorbs volumetric DDoS.
-- TLS is terminated by the gateway or a trusted front proxy; the chosen mode is documented.
+- TLS is terminated by the gateway (`[listeners.tls]`, from v0.2.0) or by a trusted front proxy. With a front proxy, the hop to the gateway is plaintext and must be on a trusted network.
 - Upstreams are operated by the same organization or a trusted partner.
 - The host OS and runtime are patched.
 - Secrets are provided by the environment or a secret manager, not committed.

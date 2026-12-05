@@ -26,7 +26,10 @@ exact artefacts are in the
 
 ## What it does
 
-- One public HTTP/1.1 listener, plus a separate read-only admin listener.
+- One public HTTP/1.1 listener, plaintext or TLS with your own certificate,
+  plus a separate read-only admin listener.
+- `http` and `https` upstreams; an `https` upstream's certificate is always
+  verified.
 - TOML configuration, schema version 2, validated at startup with field-level
   diagnostics.
 - Paths normalized exactly once, then routed: an exact match wins, otherwise the
@@ -149,7 +152,7 @@ with `400`. See
 
 ## Not in this version
 
-TLS termination and upstream TLS, authentication and authorization, rate
+Mutual TLS, certificate reload without a restart, authentication and authorization, rate
 limiting, load balancing across upstream targets, general retries (only the
 single stale-connection replay exists), circuit breakers, upstream health
 checks, caching, request or response transformation, WebSockets, `CONNECT`,

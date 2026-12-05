@@ -156,6 +156,26 @@ bytes (`src/idle.rs`):
 An upstream that stops reading a request body is covered by the last row until
 it answers, and by the response rows afterwards.
 
+### TLS
+
+A listener with a `[listeners.tls]` table terminates TLS; see
+`docs/operations/CONFIG_VALIDATION.md` for the files.
+
+| Situation | What happens | Where it shows |
+|---|---|---|
+| Certificate or key file wrong at start | exit 3 with the field path | stderr |
+| Client fails the handshake, or sends plaintext | the connection is closed | nowhere: there is no request, so no event and no counter |
+| Client stalls mid-handshake | closed after `timeouts.client_header` | nowhere |
+| Certificate rotation | replace the files, then restart | `/readyz` during the drain |
+| Certificate about to expire | nothing: the gateway does not check | monitor it externally |
+
+Handshake failures on the listener are not logged or counted in v0.2.0. A
+sudden drop in `requests_total` with no errors is the symptom of a listener
+certificate problem; test with `openssl s_client -connect host:port`.
+
+For `https` upstreams, a certificate or handshake problem is the
+`upstream_tls` outcome; see section 7.7.
+
 ---
 
 ## 6. Counters and alerting
