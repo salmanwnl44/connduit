@@ -46,6 +46,7 @@ reports its line.
 | Admin exposure | non-loopback without `admin.allow_remote = true` | `admin.address` |
 | Address conflict | same port and equal or wildcard address | `admin.address` |
 | Limits | any cap is `0` | `limits.*` |
+| Header cap | below `8192`, the smallest request head the HTTP layer supports | `limits.max_header_bytes` |
 | Body size | not `<n>B`/`KiB`/`MiB`/`GiB`, or zero | `limits.max_request_body` |
 | Descriptor budget | connections above the budget (below) | `limits.max_connections` |
 | Timeouts | not `<n>ms`/`s`/`m`/`h`, or zero | `timeouts.*` |

@@ -14,6 +14,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - `read_idle` and `write_idle` run only while a read or write is stalled. Previously they ran from the last successful I/O, so an upstream slower than `write_idle`, a keep-alive connection reused after `write_idle`, and any response longer than `read_idle` were aborted (#197). An idle keep-alive connection is now closed after `read_idle`.
+- `limits.max_header_count` and `limits.max_header_bytes` are enforced; a request over either limit is answered `431`. They were validated but never applied (#198).
+
+### Breaking
+
+- `limits.max_header_bytes` below `8192` is rejected by validation: the HTTP layer cannot use a smaller request-head buffer (#198).
 
 ## [0.1.0] - 2026-12-02
 

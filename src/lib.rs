@@ -418,6 +418,14 @@ where
     let header_timeout = state.config().timeouts.client_header;
     let read_idle = state.config().timeouts.read_idle;
     let write_idle = state.config().timeouts.write_idle;
+    // Validation enforces the minimum; the clamp only protects a configuration
+    // built in code, because Hyper panics below it.
+    let max_header_bytes = state
+        .config()
+        .limits
+        .max_header_bytes
+        .max(config::MIN_HEADER_BYTES);
+    let max_header_count = state.config().limits.max_header_count;
     let router = Router::new().fallback(handle).with_state(state);
 
     let (close, _) = tokio::sync::watch::channel(false);
@@ -461,7 +469,9 @@ where
                     let mut builder = hyper::server::conn::http1::Builder::new();
                     builder
                         .timer(hyper_util::rt::TokioTimer::new())
-                        .header_read_timeout(header_timeout);
+                        .header_read_timeout(header_timeout)
+                        .max_buf_size(max_header_bytes)
+                        .max_headers(max_header_count);
 
                     let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate);
                     let connection = builder.serve_connection(
