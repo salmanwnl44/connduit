@@ -1,0 +1,708 @@
+{
+  "version": "0.2.0",
+  "labels": [
+    {
+      "name": "v02:m00",
+      "color": "1D76DB",
+      "description": "v0.2.0 M00 scope and decisions"
+    },
+    {
+      "name": "v02:m01",
+      "color": "0E8A16",
+      "description": "v0.2.0 M01 windows support"
+    },
+    {
+      "name": "v02:m02",
+      "color": "5319E7",
+      "description": "v0.2.0 M02 listener tls"
+    },
+    {
+      "name": "v02:m03",
+      "color": "B60205",
+      "description": "v0.2.0 M03 upstream tls"
+    },
+    {
+      "name": "v02:m04",
+      "color": "FBCA04",
+      "description": "v0.2.0 M04 operations and documentation"
+    },
+    {
+      "name": "v02:m05",
+      "color": "D93F0B",
+      "description": "v0.2.0 M05 release"
+    }
+  ],
+  "modules": [
+    {
+      "id": "M00",
+      "name": "Scope and decisions",
+      "goal": "Fix the v0.2.0 boundary and record the decisions that the other modules depend on.",
+      "exit": "The scope is published; ADRs for Windows Tier 1 and the TLS stack are accepted; the TLS stack builds on every Tier 1 target."
+    },
+    {
+      "id": "M01",
+      "name": "Windows support",
+      "goal": "Make Windows x64 a supported platform: shutdown, validation, release archive, npm package, documentation.",
+      "exit": "A process test starts, proxies, drains, and exits 0 on Windows; the release workflow produces a Windows archive; the launcher runs it."
+    },
+    {
+      "id": "M02",
+      "name": "Listener TLS",
+      "goal": "Terminate TLS on the public listener with operator-supplied certificates.",
+      "exit": "A TLS client completes a request end to end; a stalled handshake is bounded; plaintext on a TLS listener is refused."
+    },
+    {
+      "id": "M03",
+      "name": "Upstream TLS",
+      "goal": "Forward to https upstreams with certificate verification on by default.",
+      "exit": "A request reaches a TLS upstream verified against a configured CA; a bad certificate is a 502 with its own outcome."
+    },
+    {
+      "id": "M04",
+      "name": "Operations and documentation",
+      "goal": "Document what changed for operators and how to move from v0.1.0.",
+      "exit": "The runbook, threat model, and migration guide describe v0.2.0 as released."
+    },
+    {
+      "id": "M05",
+      "name": "Release",
+      "goal": "Ship v0.2.0 through the gated release workflow and publish the pending advisories.",
+      "exit": "Versions agree everywhere; the release checklist is walked with evidence; the maintainer tags."
+    }
+  ],
+  "tasks": [
+    {
+      "id": "M00-01",
+      "module": "M00",
+      "type": "docs",
+      "priority": "P0",
+      "area": "release",
+      "title": "Publish the v0.2.0 scope and implementation plan",
+      "depends": [],
+      "files": [
+        "versions/connduit-v0.2.0-engineering-pack/",
+        "docs/implementation/v0.2.0/",
+        "DESIGN.md",
+        "ROADMAP.md"
+      ],
+      "scope": [
+        "Write the v0.2.0 pack: scope, Windows contract, TLS contract, release checklist.",
+        "Write the module map, work breakdown, and machine-readable issue list.",
+        "Point DESIGN.md and ROADMAP.md at the planned version."
+      ],
+      "acceptance": [
+        "Every v0.2.0 task has an ID, a module, dependencies, and acceptance criteria.",
+        "Items deferred to a later version are named."
+      ],
+      "tests": [
+        "Documentation review"
+      ],
+      "refs": [
+        "v0.1.0 design section 15"
+      ]
+    },
+    {
+      "id": "M00-02",
+      "module": "M00",
+      "type": "docs",
+      "priority": "P0",
+      "area": "foundation",
+      "title": "ADR: promote Windows x64 to a Tier 1 target",
+      "depends": [
+        "M00-01"
+      ],
+      "files": [
+        "docs/architecture/adr/"
+      ],
+      "scope": [
+        "Supersede ADR-0006 for v0.2.0.",
+        "State what Tier 1 means on Windows and what is excluded (service integration, ARM64)."
+      ],
+      "acceptance": [
+        "The ADR names the target triple, the artefact, the shutdown events, and the exclusions."
+      ],
+      "tests": [
+        "Documentation review"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/WINDOWS.md"
+      ]
+    },
+    {
+      "id": "M00-03",
+      "module": "M00",
+      "type": "chore",
+      "priority": "P0",
+      "area": "foundation",
+      "title": "ADR and build spike: the TLS stack and crypto provider",
+      "depends": [
+        "M00-01"
+      ],
+      "files": [
+        "docs/architecture/adr/",
+        "Cargo.toml",
+        "deny.toml",
+        ".github/workflows/ci.yml"
+      ],
+      "scope": [
+        "Choose the TLS library and crypto provider; answer every question in AGENTS.md section 9.",
+        "Prove the choice compiles for all five Tier 1 targets in CI, including Windows and the cross builds.",
+        "Confirm licences against deny.toml and the MSRV."
+      ],
+      "acceptance": [
+        "The ADR is accepted with licence, MSRV, binary-size, and security-surface analysis.",
+        "CI builds every Tier 1 target with the dependency enabled.",
+        "cargo deny check passes."
+      ],
+      "tests": [
+        "cargo deny check",
+        "Tier 1 build jobs"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/TLS.md",
+        "AGENTS.md section 9"
+      ]
+    },
+    {
+      "id": "M01-01",
+      "module": "M01",
+      "type": "feature",
+      "priority": "P0",
+      "area": "server",
+      "title": "Shut down gracefully on Ctrl+C, Ctrl+Break, and console close on Windows",
+      "depends": [
+        "M00-02"
+      ],
+      "files": [
+        "src/lib.rs"
+      ],
+      "scope": [
+        "Handle CTRL_C, CTRL_BREAK, CTRL_CLOSE, and CTRL_SHUTDOWN as the drain signal on Windows.",
+        "Keep the Unix behaviour (SIGINT, SIGTERM) unchanged."
+      ],
+      "acceptance": [
+        "Each event flips readiness, stops accepting, drains within the bound, and exits 0.",
+        "A handler that cannot be installed does not panic."
+      ],
+      "tests": [
+        "Unit test of the signal selection; process test in M01-02"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/WINDOWS.md"
+      ]
+    },
+    {
+      "id": "M01-02",
+      "module": "M01",
+      "type": "test",
+      "priority": "P0",
+      "area": "server",
+      "title": "Prove start, proxy, drain, and exit codes on Windows with a process test",
+      "depends": [
+        "M01-01"
+      ],
+      "files": [
+        "tests/"
+      ],
+      "scope": [
+        "Start the built binary on Windows, forward a request, send a console control event, and assert a drained exit 0.",
+        "Assert the documented exit codes for usage, invalid configuration, and bind failure on Windows."
+      ],
+      "acceptance": [
+        "The test runs in the required Windows CI job and fails if the process is killed instead of drained."
+      ],
+      "tests": [
+        "Windows process test in CI"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/WINDOWS.md"
+      ]
+    },
+    {
+      "id": "M01-03",
+      "module": "M01",
+      "type": "feature",
+      "priority": "P1",
+      "area": "config",
+      "title": "Validate configuration on Windows: CRLF files, paths, and the descriptor budget",
+      "depends": [
+        "M00-02"
+      ],
+      "files": [
+        "src/config/",
+        "docs/operations/CONFIG_VALIDATION.md"
+      ],
+      "scope": [
+        "Confirm a CRLF configuration file loads and diagnostics report the right line.",
+        "State and test the connection-limit budget on Windows, where there is no RLIMIT_NOFILE.",
+        "Diagnostics print Windows paths without mangling."
+      ],
+      "acceptance": [
+        "A CRLF fixture validates and a CRLF fixture with an error reports its line.",
+        "The budget rule on Windows is documented and tested."
+      ],
+      "tests": [
+        "Unit and fixture tests on the Windows CI job"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/WINDOWS.md"
+      ]
+    },
+    {
+      "id": "M01-04",
+      "module": "M01",
+      "type": "chore",
+      "priority": "P0",
+      "area": "release",
+      "title": "Build and release the Windows x64 archive",
+      "depends": [
+        "M01-02"
+      ],
+      "files": [
+        ".github/workflows/release.yml",
+        ".github/workflows/ci.yml",
+        "docs/operations/RELEASING.md"
+      ],
+      "scope": [
+        "Add x86_64-pc-windows-msvc to the release build matrix as a .zip with connduit.exe.",
+        "Cover it with SHA256SUMS and build provenance like the other archives."
+      ],
+      "acceptance": [
+        "The release workflow produces connduit-<tag>-x86_64-pc-windows-msvc.zip.",
+        "The archive is attested and listed in SHA256SUMS."
+      ],
+      "tests": [
+        "Workflow review; exercised by the next tag"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/WINDOWS.md"
+      ]
+    },
+    {
+      "id": "M01-05",
+      "module": "M01",
+      "type": "chore",
+      "priority": "P1",
+      "area": "release",
+      "title": "Ship the Windows npm platform package and launcher support",
+      "depends": [
+        "M01-04"
+      ],
+      "files": [
+        "npm/"
+      ],
+      "scope": [
+        "Add @connduit/win32-x64-msvc with connduit.exe.",
+        "Map win32-x64 in the launcher and document that signals are not forwarded on Windows: the console delivers Ctrl+C to the whole process group.",
+        "Publish it from the release workflow with the other platform packages."
+      ],
+      "acceptance": [
+        "The launcher resolves the Windows package and runs the binary.",
+        "Launcher tests cover win32-x64 selection and the version check.",
+        "Package versions stay in lockstep in the release verify job."
+      ],
+      "tests": [
+        "node --test on Windows and Linux"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/WINDOWS.md"
+      ]
+    },
+    {
+      "id": "M01-06",
+      "module": "M01",
+      "type": "docs",
+      "priority": "P1",
+      "area": "release",
+      "title": "Document Windows support: matrix, install, and runbook",
+      "depends": [
+        "M01-04",
+        "M01-05"
+      ],
+      "files": [
+        "docs/operations/SUPPORT_MATRIX.md",
+        "README.md",
+        "docs/operations/RUNBOOK.md"
+      ],
+      "scope": [
+        "List Windows x64 as supported with its artefact and CI evidence.",
+        "Document how to stop the process on Windows and what is not supported (running as a service)."
+      ],
+      "acceptance": [
+        "The support matrix lists only what CI verifies."
+      ],
+      "tests": [
+        "Documentation review"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/WINDOWS.md"
+      ]
+    },
+    {
+      "id": "M02-01",
+      "module": "M02",
+      "type": "feature",
+      "priority": "P0",
+      "area": "config",
+      "title": "Configuration for listener TLS: certificate and key, validated at startup",
+      "depends": [
+        "M00-03"
+      ],
+      "files": [
+        "src/config/",
+        "config/connduit.example.toml",
+        "docs/operations/CONFIG_VALIDATION.md"
+      ],
+      "scope": [
+        "Add an optional [listeners.tls] table with certificate and private-key paths.",
+        "Load and parse both at validation time; reject a missing file, an unparsable PEM, and a key that does not match.",
+        "connduit validate reports TLS problems with field paths; it never prints key material."
+      ],
+      "acceptance": [
+        "Every rejection has a fixture and a field-level diagnostic.",
+        "A configuration without the table behaves exactly as v0.1.0."
+      ],
+      "tests": [
+        "Validation unit tests and fixtures"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/TLS.md"
+      ]
+    },
+    {
+      "id": "M02-02",
+      "module": "M02",
+      "type": "feature",
+      "priority": "P0",
+      "area": "server",
+      "title": "Terminate TLS on the public listener",
+      "depends": [
+        "M02-01"
+      ],
+      "files": [
+        "src/listener/",
+        "src/lib.rs"
+      ],
+      "scope": [
+        "Accept TLS when the listener has a tls table; advertise only http/1.1 through ALPN.",
+        "Keep idle deadlines, the connection limit, and graceful drain working over TLS."
+      ],
+      "acceptance": [
+        "A TLS client completes a proxied request.",
+        "The connection permit is released on every TLS exit path.",
+        "Plaintext sent to a TLS listener is refused without a panic."
+      ],
+      "tests": [
+        "Integration tests with a generated certificate"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/TLS.md"
+      ]
+    },
+    {
+      "id": "M02-03",
+      "module": "M02",
+      "type": "feature",
+      "priority": "P0",
+      "area": "limits",
+      "title": "Bound the TLS handshake",
+      "depends": [
+        "M02-02"
+      ],
+      "files": [
+        "src/listener/"
+      ],
+      "scope": [
+        "Apply the client-header deadline to the handshake, so a client that stalls mid-handshake cannot hold a connection."
+      ],
+      "acceptance": [
+        "A stalled handshake is closed at the deadline and its permit released."
+      ],
+      "tests": [
+        "Paused-time or bounded real-time test"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/TLS.md"
+      ]
+    },
+    {
+      "id": "M02-04",
+      "module": "M02",
+      "type": "feature",
+      "priority": "P1",
+      "area": "forwarding",
+      "title": "Report the real scheme in forwarding metadata",
+      "depends": [
+        "M02-02"
+      ],
+      "files": [
+        "src/forwarding.rs"
+      ],
+      "scope": [
+        "Set X-Forwarded-Proto to https for requests accepted over TLS; trusted-proxy rules are unchanged."
+      ],
+      "acceptance": [
+        "An untrusted client cannot claim a scheme; the gateway reports the one it observed."
+      ],
+      "tests": [
+        "Header contract tests over TLS and plaintext"
+      ],
+      "refs": [
+        "HTTP_CONTRACT.md request framing and headers"
+      ]
+    },
+    {
+      "id": "M02-05",
+      "module": "M02",
+      "type": "test",
+      "priority": "P0",
+      "area": "server",
+      "title": "Listener TLS failure tests",
+      "depends": [
+        "M02-02"
+      ],
+      "files": [
+        "tests/"
+      ],
+      "scope": [
+        "Cover an untrusted certificate from the client's view, a protocol below the floor, and a truncated handshake."
+      ],
+      "acceptance": [
+        "Each case has one asserted outcome and leaves no permit held."
+      ],
+      "tests": [
+        "Integration tests"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/TLS.md"
+      ]
+    },
+    {
+      "id": "M03-01",
+      "module": "M03",
+      "type": "feature",
+      "priority": "P0",
+      "area": "forwarding",
+      "title": "Accept https upstream URLs with verification on by default",
+      "depends": [
+        "M00-03"
+      ],
+      "files": [
+        "src/config/",
+        "src/forwarding.rs"
+      ],
+      "scope": [
+        "Allow the https scheme for upstream targets; verify against the roots chosen in the ADR.",
+        "No option to disable verification in v0.2.0."
+      ],
+      "acceptance": [
+        "A request reaches a TLS upstream whose certificate chains to a trusted root.",
+        "An http upstream behaves exactly as v0.1.0."
+      ],
+      "tests": [
+        "Integration tests with a local TLS upstream"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/TLS.md"
+      ]
+    },
+    {
+      "id": "M03-02",
+      "module": "M03",
+      "type": "feature",
+      "priority": "P1",
+      "area": "config",
+      "title": "Custom CA bundle per upstream",
+      "depends": [
+        "M03-01"
+      ],
+      "files": [
+        "src/config/",
+        "src/forwarding.rs"
+      ],
+      "scope": [
+        "Add an optional ca_file to a target; validate it at startup; trust it for that upstream only."
+      ],
+      "acceptance": [
+        "A private CA works for the upstream that names it and for no other."
+      ],
+      "tests": [
+        "Integration tests with two upstreams"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/TLS.md"
+      ]
+    },
+    {
+      "id": "M03-03",
+      "module": "M03",
+      "type": "feature",
+      "priority": "P1",
+      "area": "errors",
+      "title": "Classify upstream TLS failures",
+      "depends": [
+        "M03-01"
+      ],
+      "files": [
+        "src/forwarding.rs",
+        "src/telemetry/"
+      ],
+      "scope": [
+        "Map handshake and certificate failures to 502 with a distinct log outcome; never retry them."
+      ],
+      "acceptance": [
+        "A certificate failure is distinguishable from a refused connection in logs and counters."
+      ],
+      "tests": [
+        "Integration tests with an untrusted and an expired certificate"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/TLS.md"
+      ]
+    },
+    {
+      "id": "M03-04",
+      "module": "M03",
+      "type": "test",
+      "priority": "P0",
+      "area": "forwarding",
+      "title": "Upstream TLS test harness",
+      "depends": [
+        "M03-01"
+      ],
+      "files": [
+        "tests/support/"
+      ],
+      "scope": [
+        "Extend the mock upstream with a TLS mode using certificates generated in the test."
+      ],
+      "acceptance": [
+        "No certificate or key is committed to the repository."
+      ],
+      "tests": [
+        "Harness self-tests"
+      ],
+      "refs": [
+        "TESTING_STRATEGY.md"
+      ]
+    },
+    {
+      "id": "M04-01",
+      "module": "M04",
+      "type": "docs",
+      "priority": "P1",
+      "area": "observability",
+      "title": "Runbook, threat model, and operator hardening for TLS and Windows",
+      "depends": [
+        "M02-05",
+        "M03-03",
+        "M01-06"
+      ],
+      "files": [
+        "docs/operations/RUNBOOK.md",
+        "docs/security/THREAT_MODEL.md",
+        "SECURITY.md"
+      ],
+      "scope": [
+        "Document certificate rotation (restart), TLS outcomes, and the new failure playbooks.",
+        "Update the threat model for the TLS trust boundaries."
+      ],
+      "acceptance": [
+        "Every new outcome has a runbook entry."
+      ],
+      "tests": [
+        "Documentation review"
+      ],
+      "refs": [
+        "versions/connduit-v0.2.0-engineering-pack/TLS.md"
+      ]
+    },
+    {
+      "id": "M04-02",
+      "module": "M04",
+      "type": "docs",
+      "priority": "P0",
+      "area": "release",
+      "title": "Migration guide from v0.1.0 to v0.2.0",
+      "depends": [
+        "M00-01"
+      ],
+      "files": [
+        "docs/operations/"
+      ],
+      "scope": [
+        "List every breaking change since v0.1.0: validation ceilings and minimums, CONNECT/TRACE in routes, error body, outcomes, framing changes, retry scope."
+      ],
+      "acceptance": [
+        "An operator can tell from the guide alone whether a v0.1.0 configuration still loads."
+      ],
+      "tests": [
+        "The example configuration validates"
+      ],
+      "refs": [
+        "CHANGELOG.md"
+      ]
+    },
+    {
+      "id": "M05-01",
+      "module": "M05",
+      "type": "chore",
+      "priority": "P0",
+      "area": "release",
+      "title": "Set the version to 0.2.0 everywhere",
+      "depends": [
+        "M01-05",
+        "M02-05",
+        "M03-04",
+        "M04-02"
+      ],
+      "files": [
+        "Cargo.toml",
+        "Cargo.lock",
+        "npm/",
+        "CHANGELOG.md"
+      ],
+      "scope": [
+        "Bump the crate and every npm manifest; move the changelog's Unreleased section under 0.2.0."
+      ],
+      "acceptance": [
+        "The release verify job's version comparison passes for a v0.2.0 tag."
+      ],
+      "tests": [
+        "cargo build --locked; node --test"
+      ],
+      "refs": [
+        "docs/operations/RELEASING.md"
+      ]
+    },
+    {
+      "id": "M05-02",
+      "module": "M05",
+      "type": "chore",
+      "priority": "P0",
+      "area": "release",
+      "title": "Release checklist for v0.2.0 and advisory publication",
+      "depends": [
+        "M05-01",
+        "M04-01"
+      ],
+      "files": [
+        "docs/operations/RELEASE_CHECKLIST.md"
+      ],
+      "scope": [
+        "Prepare the checklist for v0.2.0, including the Windows archive and package.",
+        "Record that the three draft advisories are published with 0.2.0 as the patched version.",
+        "The maintainer creates the tag; an agent does not."
+      ],
+      "acceptance": [
+        "The checklist names every artefact and its evidence."
+      ],
+      "tests": [
+        "Release workflow run"
+      ],
+      "refs": [
+        "AGENTS.md section 13"
+      ]
+    }
+  ]
+}

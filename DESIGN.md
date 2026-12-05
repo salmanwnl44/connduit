@@ -38,6 +38,23 @@ Distribution: GitHub release archives with checksums and build provenance, the
 `connduit` crate on crates.io. See
 [`docs/operations/SUPPORT_MATRIX.md`](docs/operations/SUPPORT_MATRIX.md).
 
+## Planned: v0.2.0
+
+Not released. The scope and contracts are in
+[`versions/connduit-v0.2.0-engineering-pack/`](versions/connduit-v0.2.0-engineering-pack/),
+and the work is tracked in
+[`docs/implementation/v0.2.0/`](docs/implementation/v0.2.0/).
+
+| Document | Contents |
+|---|---|
+| [`VERSION_SCOPE.md`](versions/connduit-v0.2.0-engineering-pack/VERSION_SCOPE.md) | What v0.2.0 includes, excludes, and defers to v0.3.0 |
+| [`WINDOWS.md`](versions/connduit-v0.2.0-engineering-pack/WINDOWS.md) | Windows x64 as a Tier 1 platform |
+| [`TLS.md`](versions/connduit-v0.2.0-engineering-pack/TLS.md) | Listener and upstream TLS |
+
+v0.2.0 is v0.1.0 as corrected by the post-release audit (ADR-0014 to ADR-0017),
+plus Windows support and TLS on both sides. Until a behaviour is implemented,
+tested, and documented it is a plan, not a capability.
+
 ## Superseded: v0.0.1
 
 Kept for history; `v0.1.0` supersedes it. Its configuration schema (`version = 1`)
@@ -69,8 +86,9 @@ by a decision record rather than by a silent edit:
 
 ## Not defined
 
-Beyond v0.1.0 — TLS, HTTP/2, authentication, general retries, metrics export — is
-not specified. Do not infer it. See [`ROADMAP.md`](ROADMAP.md) for the intended
+Beyond the v0.2.0 pack — HTTP/2, authentication, general retries, multiple
+targets, health checks, reload, metrics export — is not specified. Do not infer
+it. See [`ROADMAP.md`](ROADMAP.md) for the intended
 sequence.
 
 Per `AGENTS.md` §2, this file ranks above `ARCHITECTURE.md` and below `SECURITY.md`.
