@@ -56,7 +56,7 @@ detection. Unsupported platforms get a non-zero exit and the supported list.
 | Admin listener: `/livez`, `/readyz`, `/stats` | yes |
 | Bounded counters | yes |
 | JSON logs with request correlation | yes |
-| Container image (distroless, non-root) | yes |
+| `Dockerfile` for a distroless, non-root image (build it yourself; no image is published) | yes |
 | npm launcher and platform packages | yes |
 
 ## Not supported in v0.1.0

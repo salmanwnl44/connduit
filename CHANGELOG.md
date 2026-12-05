@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The `Dockerfile` builds with the stable toolchain, like the release archives, and no longer advertises the admin port. The documents state that no container image is published; the CI smoke test now forwards a request through the container (#212).
 - The release workflow runs the full gate (format, lints, tests, dependency policy, launcher tests) and requires the tag to be on `main` before it builds or publishes anything; CI runs on `main` are no longer cancelled by a later push (#208).
 - A declared `Content-Length` is forwarded in both directions when it is unambiguous, instead of re-framing every body as chunked. `HEAD` responses keep their length, fixed-length uploads reach origins that do not accept chunked bodies, and a `GET` request with a body is forwarded with it (ADR-0015, #203).
 
@@ -52,7 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - One stale-connection retry for bodyless requests, counted (#116).
 - Admin listener with `/livez`, `/readyz`, `/stats`; readiness flips before drain (#117).
 - Bounded counters for requests, outcomes, retries, capacity refusals, and log drops (#118).
-- Distroless container image and container smoke test (#122).
+- `Dockerfile` for a distroless container image, and a container smoke test (#122). No image is published.
 - npm launcher (`@connduit/connduit`) and four Tier-1 platform packages (#124, #125).
 - Release artefacts for four targets with `SHA256SUMS` and build provenance (#123).
 - Published on crates.io: `cargo install connduit` builds the proxy from source.
