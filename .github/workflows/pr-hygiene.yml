@@ -1,0 +1,38 @@
+name: PR hygiene
+
+# Two rules from AGENTS.md that nothing enforced: a pull request names the
+# issue it belongs to (rule 26), and it discloses AI assistance (rule 21).
+# `edited` is included so fixing the description re-runs the check without a
+# new commit; this workflow is separate from CI so an edit does not rebuild
+# everything.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  description:
+    name: PR description
+    # Dependabot writes its own description and cannot follow the template.
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Linked issue and AI disclosure
+        env:
+          # Passed through the environment, never interpolated into the script.
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          fail=0
+
+          if ! printf '%s\n' "$BODY" | grep -Eiq '(closes|fixes|resolves|refs) #[0-9]+'; then
+            echo "::error::The description must link its issue: 'Closes #N', or 'Refs #N' when the pull request does not close it (AGENTS.md rule 26)."
+            fail=1
+          fi
+
+          if ! printf '%s\n' "$BODY" | grep -Eiq '^(Assisted-by: *[^ <].*|AI assistance: none)[[:space:]]*$'; then
+            echo "::error::The description must end with 'Assisted-by: <tool>/<model>' or 'AI assistance: none' on a line of its own (AGENTS.md rule 21)."
+            fail=1
+          fi
+
+          exit "$fail"

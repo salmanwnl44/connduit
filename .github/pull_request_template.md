@@ -4,6 +4,8 @@
 
 ## Linked issue
 
+<!-- `Closes #N`, or `Refs #N` when this pull request does not close the issue. The `PR description` check fails without one. -->
+
 Closes #
 
 ## Type of change
@@ -37,6 +39,8 @@ Closes #
 
 - **Risk:**
 - **Rollback:**
+- **Security-sensitive** (normalization, header parsing, framing, TLS, authentication, secrets; `AGENTS.md` rule 20): yes / no
+- **If yes, second reviewer or cooling-off ends at** (`SECURITY.md` 4.11):
 
 ## Checklist
 
@@ -52,3 +56,7 @@ Closes #
 ## Screenshots or logs
 
 <!-- Optional. Redact secrets, tokens, cookies, and personal data. -->
+
+<!-- Required, on a line of its own; the `PR description` check fails without it. Replace the whole line with `AI assistance: none` if no AI tool was used. -->
+
+Assisted-by: <tool>/<model>
