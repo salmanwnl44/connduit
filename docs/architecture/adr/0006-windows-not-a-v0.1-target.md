@@ -4,7 +4,7 @@
 - **Date:** 2026-11-30
 - **Deciders:** Maintainer
 - **Supersedes:** none
-- **Superseded by:** none
+- **Superseded by:** ADR-0018, for v0.2.0 and later
 - **Related:** `versions/connduit-v0.1.0-engineering-pack/SUPPORT_MATRIX.md`, `DISTRIBUTION.md`, `.github/workflows/release.yml`, issue M07-02
 
 ## Context
