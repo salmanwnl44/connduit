@@ -114,6 +114,7 @@ fn config_with(users: &SocketAddr, catalog: &SocketAddr) -> ValidatedConfig {
             .expect("the test admin address parses"),
         limits: Limits::default(),
         trusted_proxies: Vec::new(),
+        tls: None,
         upstreams: vec![
             ValidatedUpstream {
                 id: "users".to_owned(),

@@ -20,6 +20,13 @@ address = "127.0.0.1:8080"
 # none: forwarded headers are overwritten rather than appended.
 trusted_proxies = []
 
+# Optional. With this table the listener speaks TLS (HTTP/1.1 only); without
+# it, plaintext. Both files are PEM, are read at startup, and are checked
+# against each other by `connduit validate`. Rotation is a restart.
+# [listeners.tls]
+# certificate = "/etc/connduit/tls/fullchain.pem"
+# private_key = "/etc/connduit/tls/key.pem"
+
 [limits]
 max_connections = 1000
 max_in_flight = 800

@@ -24,6 +24,7 @@ fn config(upstream: &str, trusted: &[&str], preserve_host: bool) -> ValidatedCon
             .parse()
             .expect("the test admin address parses"),
         limits: Limits::default(),
+        tls: None,
         trusted_proxies: trusted
             .iter()
             .map(|cidr| parse_cidr(cidr).expect("the test CIDR parses"))
