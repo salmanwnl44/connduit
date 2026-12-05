@@ -104,6 +104,11 @@ jobs:
             target: aarch64-apple-darwin
             packages: ""
             linker: ""
+          # Windows x64 is Tier 1 from v0.2.0 (ADR-0018).
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            packages: ""
+            linker: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -121,8 +126,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ${{ matrix.packages }}
 
-      # Decision D2: Windows is not a v0.1.0 release target. CI still builds it
-      # as a portability signal, but no Windows artefact is published.
       - name: Build (cross linker)
         if: matrix.linker != ''
         shell: bash
@@ -133,12 +136,23 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Package
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           cd "target/${{ matrix.target }}/release"
           name="connduit-${GITHUB_REF_NAME}-${{ matrix.target }}"
           tar czf "$GITHUB_WORKSPACE/$name.tar.gz" connduit
           echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
+
+      # Windows users expect a .zip, and the binary is connduit.exe.
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cd "target/${{ matrix.target }}/release"
+          name="connduit-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          7z a -tzip "$GITHUB_WORKSPACE/$name.zip" connduit.exe
+          echo "ASSET=$name.zip" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -196,6 +210,7 @@ jobs:
         with:
           subject-path: |
             dist/*.tar.gz
+            dist/*.zip
             dist/*.cdx.json
             dist/SHA256SUMS
 

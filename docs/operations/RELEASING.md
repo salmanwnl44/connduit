@@ -2,7 +2,7 @@
 
 **Workflow:** `.github/workflows/release.yml`
 **Trigger:** a tag matching `v*`
-**Decision:** D2 — Windows is not a v0.1.0 release target (ADR-0006)
+**Targets:** five, including Windows x64 from v0.2.0 (ADR-0018)
 
 ## Preconditions
 
@@ -37,12 +37,13 @@ not cancelled by a later push, so each merged commit also keeps its own result.
 | `aarch64-unknown-linux-gnu` | `connduit-<tag>-aarch64-unknown-linux-gnu.tar.gz` |
 | `x86_64-unknown-linux-musl` | `connduit-<tag>-x86_64-unknown-linux-musl.tar.gz` |
 | `aarch64-apple-darwin` | `connduit-<tag>-aarch64-apple-darwin.tar.gz` |
+| `x86_64-pc-windows-msvc` | `connduit-<tag>-x86_64-pc-windows-msvc.zip` (contains `connduit.exe`) |
 
 Plus `SHA256SUMS`.
 
-Windows is deliberately absent. CI still builds `x86_64-pc-windows-msvc` on
-every pull request as a portability signal, but no Windows archive is attached
-to a release.
+Windows x64 is a Tier 1 target from v0.2.0 (ADR-0018). Its archive is a `.zip`,
+built on a Windows runner, and is covered by `SHA256SUMS` and by build
+provenance like the others.
 
 ## Registry metadata is per version
 
@@ -150,6 +151,7 @@ it instead of publishing the directory.
 | `is not reachable from main` | the tag was created on a commit that was never merged |
 | `Quality gate` fails | the tagged commit does not pass the gate; fix on `main` and tag the fixed commit |
 | An attestation step fails | missing `id-token`/`attestations` permission; both are declared on the `publish` job, the only one that needs them |
+| A build fails only on Windows | MSVC-specific code or the `7z` packaging step; the `Test (windows-latest)` CI job builds the same target |
 | A build fails only on ARM | the cross linker package or `--config` linker path |
 | `fail_on_unmatched_files` | an archive was not produced; read the build job |
 | `git ls-remote ssh://git@github.com/npm/...` during publish | the package path was parsed as a GitHub shorthand; prefix it with `./` |
