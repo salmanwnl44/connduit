@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Releases attach a CycloneDX 1.6 SBOM (`connduit-<tag>.cdx.json`), covered by `SHA256SUMS` and build provenance; CI generates and validates it on every pull request (ADR-0013).
+- ADR-0014: a request with both `Content-Length` and `Transfer-Encoding` is processed by `Transfer-Encoding` alone, never forwarded with both, and its connection is closed. The contract previously said "rejected", which the gateway never did (#200).
 - Property tests for the header filters: hop-by-hop removal, `Connection`-nominated headers, `Host` policy, and forwarding metadata against an untrusted peer.
 
 ### Fixed

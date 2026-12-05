@@ -129,59 +129,100 @@ async fn conflicting_content_lengths_are_rejected() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn content_length_with_transfer_encoding_never_reaches_the_upstream_ambiguously() {
-    // The HTTP layer resolves this before the handler runs: `Content-Length` is
-    // dropped when `Transfer-Encoding` is present. The property that matters is
-    // that the upstream never receives both, so this asserts the forwarded
-    // request rather than the status code.
-    let upstream = MockUpstream::builder().body("ok").connections(2).start();
+/// Sends one request with both framing headers and returns the gateway's raw
+/// response plus what the upstream received.
+///
+/// The request does **not** ask for `Connection: close`: the read only ends
+/// because the gateway closes the connection itself.
+async fn send_with_both_framing_headers(request: &'static [u8]) -> (String, String) {
+    let upstream = MockUpstream::builder().body("ok").start();
 
-    let config = ValidatedConfig {
-        address: "127.0.0.1:0".parse().expect("address"),
-        timeouts: Timeouts::default(),
-        admin_address: "127.0.0.1:9901"
-            .parse()
-            .expect("the test admin address parses"),
-        limits: Limits::default(),
-        trusted_proxies: Vec::new(),
-        upstreams: vec![ValidatedUpstream {
-            id: "users".to_owned(),
-            url: url::Url::parse(&upstream.url()).expect("upstream URL"),
-            preserve_host: false,
-            max_in_flight: None,
-            queue_wait: std::time::Duration::ZERO,
-        }],
-        routes: vec![ValidatedRoute {
-            id: "users-api".to_owned(),
-            path: "/api/users".to_owned(),
-            path_type: PathType::Prefix,
-            strip_prefix: false,
-            methods: vec![Method::GET],
-            upstream: "users".to_owned(),
-        }],
-    };
+    let mut config = config();
+    config.upstreams[0].url = url::Url::parse(&upstream.url()).expect("upstream URL");
+    config.routes[0].methods = vec![Method::POST];
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     tokio::spawn(serve(listener, AppState::new(config, client())));
 
-    let _status = raw(
-        address,
-        b"GET /api/users HTTP/1.1\r\nHost: t\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\n",
+    let response = tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        socket.write_all(request).expect("write the request");
+
+        let mut response = String::new();
+        socket
+            .read_to_string(&mut response)
+            .expect("the gateway must close the connection, not leave it open");
+        response
+    })
+    .await
+    .expect("the blocking client completes");
+
+    let forwarded = upstream
+        .requests()
+        .first()
+        .expect("the request is forwarded")
+        .to_ascii_lowercase();
+
+    (response.to_ascii_lowercase(), forwarded)
+}
+
+fn assert_resolved_by_transfer_encoding(response: &str, forwarded: &str) {
+    assert!(response.starts_with("http/1.1 200"), "got: {response}");
+    assert!(
+        response.contains("connection: close"),
+        "the connection must be closed after the response: {response}"
+    );
+    assert!(
+        forwarded.contains("transfer-encoding: chunked"),
+        "the upstream must see chunked framing: {forwarded}"
+    );
+    assert!(
+        !forwarded.contains("content-length:"),
+        "the upstream must never see both framing headers: {forwarded}"
+    );
+    assert!(
+        forwarded.ends_with("5\r\nhello\r\n0\r\n\r\n"),
+        "the body is the chunked one, not the declared length: {forwarded}"
+    );
+}
+
+/// ADR-0014: `Transfer-Encoding` wins, `Content-Length` is removed, and the
+/// connection is closed. Asserted in both header orders.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn content_length_then_transfer_encoding_is_resolved_and_the_connection_closed() {
+    let (response, forwarded) = send_with_both_framing_headers(
+        b"POST /api/users HTTP/1.1\r\nHost: t\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
     )
     .await;
 
-    let forwarded = upstream.requests();
-    let request = forwarded
-        .first()
-        .expect("the request was either rejected or forwarded")
-        .to_ascii_lowercase();
+    assert_resolved_by_transfer_encoding(&response, &forwarded);
+}
 
-    assert!(
-        !(request.contains("content-length:") && request.contains("transfer-encoding:")),
-        "the upstream must never see both framing headers, got: {request}"
-    );
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transfer_encoding_then_content_length_is_resolved_and_the_connection_closed() {
+    let (response, forwarded) = send_with_both_framing_headers(
+        b"POST /api/users HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+    )
+    .await;
+
+    assert_resolved_by_transfer_encoding(&response, &forwarded);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_encoding_that_does_not_end_in_chunked_is_rejected() {
+    let address = start().await;
+
+    let status = raw(
+        address,
+        b"POST /api/users HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: gzip\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+
+    assert!(status.contains("400"), "got: {status}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
