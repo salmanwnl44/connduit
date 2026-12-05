@@ -140,7 +140,7 @@ it instead of publishing the directory.
 | `tag does not match crate version` | bump `Cargo.toml` before tagging |
 | `is not reachable from main` | the tag was created on a commit that was never merged |
 | `Quality gate` fails | the tagged commit does not pass the gate; fix on `main` and tag the fixed commit |
-| An attestation step fails | missing `id-token`/`attestations` permission; both are declared at the top of the workflow |
+| An attestation step fails | missing `id-token`/`attestations` permission; both are declared on the `publish` job, the only one that needs them |
 | A build fails only on ARM | the cross linker package or `--config` linker path |
 | `fail_on_unmatched_files` | an archive was not produced; read the build job |
 | `git ls-remote ssh://git@github.com/npm/...` during publish | the package path was parsed as a GitHub shorthand; prefix it with `./` |
