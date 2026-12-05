@@ -127,14 +127,10 @@ async fn a_request_with_a_body_is_not_retried() {
 
 #[tokio::test]
 async fn a_refused_connection_is_not_retried() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a port");
-    let url = format!(
-        "http://{}/",
-        listener.local_addr().expect("read the address")
-    );
-    drop(listener);
-
-    let (address, state) = start(config(&url)).await;
+    // Port 1 is privileged, so no test can bind it and a connection to it is
+    // refused. Binding an ephemeral port and dropping the listener does not
+    // reserve the port: another test can be handed the same one and answer.
+    let (address, state) = start(config("http://127.0.0.1:1/")).await;
 
     let response = client()
         .get(format!("http://{address}/api/users"))
