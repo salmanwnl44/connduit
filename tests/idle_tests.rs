@@ -39,7 +39,7 @@ fn config(upstream: &str, read_idle: Duration, write_idle: Duration) -> Validate
             path: "/api".to_owned(),
             path_type: PathType::Prefix,
             strip_prefix: false,
-            methods: vec![Method::GET],
+            methods: vec![Method::GET, Method::POST],
             upstream: "users".to_owned(),
         }],
     }
@@ -113,4 +113,85 @@ async fn a_flowing_response_outlives_read_idle() {
         response.text().await.expect("the stream ends cleanly"),
         "x".repeat(15)
     );
+}
+
+/// Regression for #206: nothing bounded an upstream that stalled after its
+/// response headers, so its permits stayed held until the client gave up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upstream_that_stalls_mid_body_is_cut_and_its_permits_released() {
+    // The gap between chunks is ten times the read-idle bound.
+    let upstream = MockUpstream::builder()
+        .chunked(&["first", "second"])
+        .delay_between_chunks(Duration::from_secs(2))
+        .start();
+    let config = config(
+        &upstream.url(),
+        Duration::from_millis(200),
+        Duration::from_secs(30),
+    );
+    let in_flight = config.limits.max_in_flight;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the address");
+    let state = AppState::new(config, client());
+    tokio::spawn(serve(listener, state.clone()));
+
+    let response = client()
+        .get(format!("http://{address}/api/stream"))
+        .send()
+        .await
+        .expect("the headers arrive");
+    assert_eq!(response.status(), 200);
+    assert!(
+        response.bytes().await.is_err(),
+        "the stream must be truncated, not left hanging or completed"
+    );
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while state.capacity().global_available() != in_flight {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the in-flight permit was never released"
+        );
+        tokio::task::yield_now().await;
+    }
+
+    let aborted = state
+        .counters()
+        .snapshot()
+        .outcomes
+        .iter()
+        .find(|entry| entry.outcome == "upstream_abort")
+        .map_or(0, |entry| entry.count);
+    assert_eq!(aborted, 1, "the stall is the upstream's, not the client's");
+}
+
+/// An upstream that neither reads the request body nor answers is bounded by
+/// the response-header deadline, whatever the upload is doing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upstream_that_stops_reading_an_upload_is_bounded_by_the_header_deadline() {
+    let upstream = MockUpstream::builder().stall().start();
+    let config = config(
+        &upstream.url(),
+        Duration::from_secs(30),
+        Duration::from_secs(30),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the address");
+    let state = AppState::with_header_timeout(config, client(), Duration::from_millis(300));
+    tokio::spawn(serve(listener, state));
+
+    let response = client()
+        .post(format!("http://{address}/api/upload"))
+        .body(vec![b'x'; 4 * 1024 * 1024])
+        .send()
+        .await
+        .expect("the gateway answers instead of hanging");
+
+    assert_eq!(response.status(), 504);
 }

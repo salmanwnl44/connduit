@@ -7,17 +7,22 @@
 //! connection was quiet before it. Expiry surfaces as an I/O error, so the
 //! connection is aborted mid-stream.
 //!
-//! The read side needs two refinements, because Hyper keeps a read pending for
-//! the whole life of a connection in order to notice a disconnect:
+//! The read side needs a refinement, because Hyper keeps a read pending for
+//! the whole life of a connection in order to notice a disconnect. Once the
+//! request body has been fully received the client owes nothing until the
+//! exchange ends, so the client read deadline is suspended ([`ReadIdleGate`]).
+//! What bounds that period instead:
 //!
-//! - bytes written to the client count as activity, so a response that keeps
-//!   flowing is never cut by `read_idle`;
-//! - while the handler is waiting for the upstream and the request body has
-//!   been fully received, the client owes nothing and the read deadline is
-//!   suspended ([`ReadIdleGate`]). That wait is bounded by `upstream_ttfb`.
+//! - waiting for upstream response headers: `upstream_ttfb`;
+//! - a response body that stops arriving from the upstream: `read_idle`, on
+//!   the upstream stream itself ([`IdleStream`]);
+//! - a client that stops reading the response: `write_idle`, on the pending
+//!   write.
 //!
-//! Between requests the pending read is the keep-alive wait, so an idle
-//! connection is closed after `read_idle`.
+//! While a request body is still being uploaded the read deadline applies, and
+//! bytes written to the client count as activity for it. Between requests the
+//! pending read is the keep-alive wait, so an idle connection is closed after
+//! `read_idle`.
 
 use std::io;
 use std::pin::Pin;
@@ -26,7 +31,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use axum::BoxError;
 use axum::body::Bytes;
+use futures_core::Stream;
 use hyper::body::{Body, Frame, SizeHint};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep};
@@ -34,14 +41,14 @@ use tokio::time::{Instant, Sleep};
 /// Tells the stream whether the client currently owes the gateway bytes.
 ///
 /// One gate is shared by a connection's stream and its request service. The
-/// read deadline is suspended while a request is being handled **and** its body
-/// has been fully received.
+/// read deadline is suspended from the moment a request's body has been fully
+/// received until its response body has been written or abandoned.
 #[derive(Debug, Clone, Default)]
 pub struct ReadIdleGate(Arc<GateState>);
 
 #[derive(Debug, Default)]
 struct GateState {
-    awaiting_response: AtomicBool,
+    in_flight: AtomicBool,
     body_done: AtomicBool,
 }
 
@@ -55,7 +62,7 @@ impl ReadIdleGate {
     /// Marks the start of request handling.
     pub fn request_started(&self, body_done: bool) {
         self.0.body_done.store(body_done, Ordering::Release);
-        self.0.awaiting_response.store(true, Ordering::Release);
+        self.0.in_flight.store(true, Ordering::Release);
     }
 
     /// Marks that the request body ended, failed, or was dropped.
@@ -63,13 +70,13 @@ impl ReadIdleGate {
         self.0.body_done.store(true, Ordering::Release);
     }
 
-    /// Marks that the handler produced its response.
-    pub fn response_ready(&self) {
-        self.0.awaiting_response.store(false, Ordering::Release);
+    /// Marks that the response body was fully written or abandoned.
+    pub fn exchange_finished(&self) {
+        self.0.in_flight.store(false, Ordering::Release);
     }
 
     fn is_suspended(&self) -> bool {
-        self.0.awaiting_response.load(Ordering::Acquire) && self.0.body_done.load(Ordering::Acquire)
+        self.0.in_flight.load(Ordering::Acquire) && self.0.body_done.load(Ordering::Acquire)
     }
 }
 
@@ -121,6 +128,106 @@ where
 
     fn size_hint(&self) -> SizeHint {
         self.inner.size_hint()
+    }
+}
+
+/// A response body that tells a [`ReadIdleGate`] when the exchange is over.
+#[derive(Debug)]
+pub struct GatedResponse<B> {
+    inner: B,
+    gate: ReadIdleGate,
+}
+
+impl<B> GatedResponse<B> {
+    /// Wraps `inner` so `gate` learns when the body is dropped.
+    #[must_use]
+    pub fn new(inner: B, gate: ReadIdleGate) -> Self {
+        Self { inner, gate }
+    }
+}
+
+impl<B> Drop for GatedResponse<B> {
+    fn drop(&mut self) {
+        self.gate.exchange_finished();
+    }
+}
+
+impl<B> Body for GatedResponse<B>
+where
+    B: Body + Unpin,
+{
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.get_mut().inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// A body stream that fails when no item arrives for the idle bound.
+///
+/// This is `read_idle` for the upstream side: the gap between received
+/// response chunks. The error aborts the client connection mid-stream, as any
+/// other upstream body failure does.
+#[derive(Debug)]
+pub struct IdleStream<S> {
+    inner: Pin<Box<S>>,
+    timer: IdleTimer,
+    finished: bool,
+}
+
+impl<S> IdleStream<S> {
+    /// Wraps `inner` with the bound on the gap between items.
+    #[must_use]
+    pub fn new(inner: S, idle: Duration) -> Self {
+        Self {
+            inner: Box::pin(inner),
+            timer: IdleTimer::new(idle),
+            finished: false,
+        }
+    }
+}
+
+// The boxed stream is already pinned; the rest is plain state.
+impl<S> Unpin for IdleStream<S> {}
+
+impl<S, E> Stream for IdleStream<S>
+where
+    S: Stream<Item = Result<Bytes, E>>,
+    E: Into<BoxError>,
+{
+    type Item = Result<Bytes, BoxError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+
+        if this.finished {
+            return Poll::Ready(None);
+        }
+
+        match this.inner.as_mut().poll_next(cx) {
+            Poll::Ready(item) => {
+                this.timer.clear();
+                this.finished = !matches!(item, Some(Ok(_)));
+                Poll::Ready(item.map(|item| item.map_err(Into::into)))
+            }
+            Poll::Pending if this.timer.expired(cx) => {
+                this.finished = true;
+                Poll::Ready(Some(Err(timed_out("upstream read idle timeout").into())))
+            }
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 
@@ -297,7 +404,7 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
-    use super::{IdleTimeoutStream, ReadIdleGate};
+    use super::{IdleStream, IdleTimeoutStream, ReadIdleGate};
 
     const IDLE: Duration = Duration::from_secs(30);
     const LONG: Duration = Duration::from_secs(3600);
@@ -406,8 +513,8 @@ mod tests {
         let waited = tokio::time::timeout(IDLE * 4, stream.read(&mut buffer)).await;
         assert!(waited.is_err(), "a suspended read must keep waiting");
 
-        // The response is ready: the bound applies again, from now.
-        gate.response_ready();
+        // The exchange is over: the bound applies again, from now.
+        gate.exchange_finished();
         let started = tokio::time::Instant::now();
         let error = stream
             .read(&mut buffer)
@@ -432,6 +539,71 @@ mod tests {
             .read(&mut buffer)
             .await
             .expect_err("a stalled upload must fail");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// A stream that yields its items, then stays pending for ever.
+    struct ThenStall(std::collections::VecDeque<&'static str>);
+
+    impl futures_core::Stream for ThenStall {
+        type Item = Result<axum::body::Bytes, io::Error>;
+
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            match self.0.pop_front() {
+                Some(chunk) => std::task::Poll::Ready(Some(Ok(axum::body::Bytes::from(chunk)))),
+                None => std::task::Poll::Pending,
+            }
+        }
+    }
+
+    async fn next<S: futures_core::Stream + Unpin>(stream: &mut S) -> Option<S::Item> {
+        std::future::poll_fn(|cx| std::pin::Pin::new(&mut *stream).poll_next(cx)).await
+    }
+
+    /// Regression for #206: nothing bounded an upstream that sent headers, or
+    /// part of a body, and then stalled.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_upstream_stream_fails_at_the_idle_bound_then_ends() {
+        let mut stream = IdleStream::new(ThenStall(["a", "b"].into()), IDLE);
+
+        assert!(matches!(next(&mut stream).await, Some(Ok(_))));
+        assert!(matches!(next(&mut stream).await, Some(Ok(_))));
+
+        let started = tokio::time::Instant::now();
+        let error = next(&mut stream)
+            .await
+            .expect("the stall surfaces as an item")
+            .expect_err("a stalled stream must fail");
+        assert_eq!(started.elapsed(), IDLE);
+
+        let error = error
+            .downcast_ref::<io::Error>()
+            .expect("the idle error is an I/O error");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(next(&mut stream).await.is_none(), "the stream is fused");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_gate_stays_suspended_until_the_response_body_is_dropped() {
+        let (input, _peer) = duplex(64);
+        let gate = ReadIdleGate::new();
+        let mut stream = IdleTimeoutStream::new(input, IDLE, LONG, gate.clone());
+
+        gate.request_started(true);
+        let response = super::GatedResponse::new(axum::body::Body::empty(), gate.clone());
+
+        let mut buffer = [0u8; 1];
+        let waited = tokio::time::timeout(IDLE * 4, stream.read(&mut buffer)).await;
+        assert!(waited.is_err(), "a streaming response suspends the bound");
+
+        drop(response);
+        let error = stream
+            .read(&mut buffer)
+            .await
+            .expect_err("after the response the keep-alive wait is bounded");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
     }
 }

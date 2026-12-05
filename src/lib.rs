@@ -453,16 +453,17 @@ where
                             .extensions_mut()
                             .insert(ConnectInfo(listener::PeerAddr(remote)));
 
-                        // While the upstream is awaited and the body is in, the
-                        // client owes nothing: `read_idle` must not run.
+                        // Once the request body is in, the client owes nothing
+                        // until the response body is done: the client-side
+                        // `read_idle` must not run in between.
                         gate.request_started(hyper::body::Body::is_end_stream(request.body()));
                         let request = request
                             .map(|body| Body::new(idle::GatedBody::new(body, gate.clone())));
 
                         async move {
-                            let response = router.call(request).await;
-                            gate.response_ready();
-                            response
+                            router.call(request).await.map(|response| {
+                                response.map(|body| Body::new(idle::GatedResponse::new(body, gate)))
+                            })
                         }
                     });
 
@@ -953,7 +954,11 @@ async fn forward(
         Ok((response, retried)) => {
             let status = response.status();
             let headers = forwarding::filter_response_headers(response.headers());
-            let body = capacity::GuardedStream::new(response.bytes_stream(), guard);
+            // `read_idle` on the upstream side: a body that stops arriving is
+            // cut, which releases the permits the stream owns.
+            let body =
+                idle::IdleStream::new(response.bytes_stream(), state.config().timeouts.read_idle);
+            let body = capacity::GuardedStream::new(body, guard);
 
             // The exchange is final only when this body ends, so the record
             // travels with it (design section 6.5).

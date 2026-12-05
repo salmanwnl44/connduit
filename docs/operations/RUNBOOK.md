@@ -128,16 +128,19 @@ A load balancer should stop sending traffic when `/readyz` returns 503.
 
 ### Idle deadlines
 
-`read_idle` and `write_idle` run only while the gateway is actually waiting on
-the client socket (`src/idle.rs`):
+`read_idle` and `write_idle` run only while the gateway is actually waiting for
+bytes (`src/idle.rs`):
 
-| Situation | Bound |
-|---|---|
-| A write to the client makes no progress | `write_idle`, then the connection is aborted |
-| The client stalls while sending a request body | `read_idle` |
-| A response is streaming and no byte moves in either direction | `read_idle` |
-| A keep-alive connection waits for its next request | closed after `read_idle` |
-| The gateway waits for upstream response headers | `upstream_ttfb`; `read_idle` is suspended |
+| Situation | Bound | Log outcome |
+|---|---|---|
+| A write to the client makes no progress | `write_idle`, then the connection is aborted | `client_abort` |
+| The client stalls while sending a request body | `read_idle` | the request fails before a response |
+| The upstream stops sending a response body | `read_idle` between chunks, then the client connection is aborted | `upstream_abort` |
+| A keep-alive connection waits for its next request | closed after `read_idle` | none |
+| The gateway waits for upstream response headers | `upstream_ttfb` | `upstream_timeout` |
+
+An upstream that stops reading a request body is covered by the last row until
+it answers, and by the response rows afterwards.
 
 ---
 
