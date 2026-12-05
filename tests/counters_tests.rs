@@ -137,7 +137,7 @@ async fn a_capacity_refusal_is_counted() {
             std::time::Instant::now() < deadline,
             "the upstream never started"
         );
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
     }
 
     let refused = client()

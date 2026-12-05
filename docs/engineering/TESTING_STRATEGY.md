@@ -133,7 +133,21 @@ tests/
 
 ## 5. Determinism rules
 
-- **No `sleep`.** Use Tokio's paused time (`start_paused = true`) or explicit synchronization.
+- **No `sleep` in a test body.** Logic that depends only on timers uses Tokio's
+  paused time (`start_paused = true`) and asserts the exact elapsed bound. A
+  test that waits for something on another thread or a real socket polls a
+  condition under a deadline with `tokio::task::yield_now()`; it never guesses
+  a delay.
+- **Delays belong to the mock upstream.** A slow or stalled upstream is a fault
+  the test injects (`tests/support`: `delay_headers`, `delay_between_chunks`,
+  `stall`). Paused time cannot drive a real socket, so these tests use real
+  time: the injected delay must be at least five times any bound it is
+  compared with, in whichever direction makes a slow runner harmless.
+- **Assert one outcome.** A test that accepts "this status or a dropped
+  connection" also passes when the process crashes.
+- **Spike tests are evidence.** `tests/spike_s*.rs` back the spike records in
+  `docs/architecture/spikes/`; they pin the behaviour of dependencies that an
+  ADR relies on and stay in the suite for that reason.
 - **No public network.** Use a local upstream bound to `127.0.0.1:0`.
 - **No shared ports.** Let the OS assign a port and read it back.
 - **No shared files** without a unique temporary directory per test.

@@ -77,7 +77,7 @@ async fn wait_for_connection(upstream: &MockUpstream) {
 
     while upstream.connections() == 0 {
         assert!(Instant::now() < deadline, "the upstream never accepted");
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
     }
 }
 
@@ -87,7 +87,7 @@ async fn wait_until<F: Fn() -> bool>(condition: F, what: &str) {
 
     while !condition() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::task::yield_now().await;
     }
 }
 

@@ -108,7 +108,7 @@ async fn duplicate_host_headers_are_rejected() {
     .await;
 
     assert!(
-        status.contains("400") || status.is_empty(),
+        status.contains("400"),
         "duplicate Host must be refused, got: {status}"
     );
 }
@@ -124,7 +124,7 @@ async fn conflicting_content_lengths_are_rejected() {
     .await;
 
     assert!(
-        status.contains("400") || status.is_empty(),
+        status.contains("400"),
         "conflicting Content-Length must be refused, got: {status}"
     );
 }
@@ -236,7 +236,7 @@ async fn obsolete_line_folding_is_rejected() {
     .await;
 
     assert!(
-        status.contains("400") || status.is_empty(),
+        status.contains("400"),
         "obsolete line folding must be refused, got: {status}"
     );
 }
@@ -265,7 +265,7 @@ async fn an_oversized_header_block_is_rejected() {
     .expect("the blocking client completes");
 
     assert!(
-        status.contains("431") || status.contains("400") || status.is_empty(),
+        status.contains("431"),
         "an oversized header block must be refused, got: {status}"
     );
 }
@@ -281,7 +281,7 @@ async fn an_unsupported_method_token_is_rejected() {
     .await;
 
     assert!(
-        status.contains("400") || status.is_empty(),
+        status.contains("400"),
         "a malformed method must be refused, got: {status}"
     );
 }

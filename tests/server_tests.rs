@@ -526,7 +526,7 @@ async fn ctrl_c_stops_the_process_cleanly() {
             listening = true;
             break;
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::task::yield_now().await;
     }
     assert!(listening, "the server must start listening");
 

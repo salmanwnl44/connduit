@@ -179,40 +179,35 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn an_upstream_queue_wait_gives_up_at_its_bound() {
+        let wait = Duration::from_millis(60);
         let limits = Limits::default();
-        let capacity = Capacity::new(
-            &limits,
-            &[upstream("users", Some(1), Duration::from_millis(60))],
-        );
+        let capacity = Capacity::new(&limits, &[upstream("users", Some(1), wait)]);
 
         let held = capacity.acquire("users").await.expect("the only permit");
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         assert!(
             capacity.acquire("users").await.is_none(),
             "the queue wait must end in refusal"
         );
-        let elapsed = started.elapsed();
 
-        assert!(
-            elapsed >= Duration::from_millis(50),
-            "the wait must actually elapse, measured {elapsed:?}"
-        );
+        assert_eq!(started.elapsed(), wait, "the wait is exactly the bound");
 
         drop(held);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_zero_queue_wait_fails_fast() {
         let limits = Limits::default();
         let capacity = Capacity::new(&limits, &[upstream("users", Some(1), Duration::ZERO)]);
 
         let _held = capacity.acquire("users").await.expect("the only permit");
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         assert!(capacity.acquire("users").await.is_none());
-        assert!(
-            started.elapsed() < Duration::from_millis(50),
+        assert_eq!(
+            started.elapsed(),
+            Duration::ZERO,
             "zero wait must not block"
         );
     }

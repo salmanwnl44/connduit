@@ -73,7 +73,7 @@ async fn wait_for_connection(upstream: &MockUpstream) {
             "the upstream never accepted a connection"
         );
         // The accept happens on another thread; poll rather than guess a delay.
-        tokio::time::sleep(Duration::from_millis(2)).await;
+        tokio::task::yield_now().await;
     }
 }
 
