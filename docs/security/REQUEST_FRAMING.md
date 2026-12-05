@@ -49,13 +49,19 @@ closed connection. It does **not** receive `{"error":{"code":...}}`. This is
 documented in `HTTP_CONTRACT.md` and is a deliberate limitation, not a bug: the
 gateway cannot format a response for a message it never parsed.
 
-## Not yet configurable
+## Header limits
 
-`max_header_bytes` and `max_header_count` are the HTTP layer's defaults today. Making
-them configurable requires building the server on the lower-level HTTP primitives
-instead of `axum::serve`, which is a larger change than this issue allows. Wiring
-them is tracked by M03-02's validation rules and M02-03's follow-up when the
-configuration model lands.
+`limits.max_header_count` and `limits.max_header_bytes` are applied to every
+connection (`serve_connections` in `src/lib.rs`):
 
-Until then, the defaults are whatever the pinned HTTP stack provides, and the
-oversized-header test asserts that *some* bound exists rather than a specific value.
+| Limit | Applied as | Exceeded |
+|---|---|---|
+| `max_header_count` | Hyper `max_headers` | `431`, connection closed |
+| `max_header_bytes` | Hyper `max_buf_size`, the connection's read buffer | `431`, connection closed |
+
+`max_header_bytes` bounds the whole request head: request line plus headers.
+The HTTP layer does not accept a buffer below 8192 bytes, so validation rejects
+a smaller value. The same buffer carries body reads, so a small cap also means
+smaller body chunks; it does not limit the body size.
+
+`tests/framing_tests.rs` asserts both configured limits over raw sockets.

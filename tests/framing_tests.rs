@@ -244,3 +244,87 @@ async fn an_unsupported_method_token_is_rejected() {
         "a malformed method must be refused, got: {status}"
     );
 }
+
+/// Starts the gateway with explicit header limits.
+async fn start_with_limits(max_header_count: usize, max_header_bytes: usize) -> SocketAddr {
+    let mut config = config();
+    config.limits.max_header_count = max_header_count;
+    config.limits.max_header_bytes = max_header_bytes;
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the address");
+    tokio::spawn(serve(listener, AppState::new(config, client())));
+    address
+}
+
+/// Sends an owned request and returns the status line.
+async fn raw_owned(address: SocketAddr, request: Vec<u8>) -> String {
+    tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        let _ = socket.write_all(&request);
+        let _ = socket.flush();
+        let mut response = String::new();
+        let _ = socket.read_to_string(&mut response);
+        response.lines().next().unwrap_or_default().to_owned()
+    })
+    .await
+    .expect("the blocking client completes")
+}
+
+fn request_with_headers(count: usize) -> Vec<u8> {
+    let mut request = Vec::from(&b"GET /nope HTTP/1.1\r\nHost: t\r\nConnection: close\r\n"[..]);
+    // `Host` and `Connection` are two headers; add the rest.
+    for index in 2..count {
+        request.extend_from_slice(format!("X-H{index}: v\r\n").as_bytes());
+    }
+    request.extend_from_slice(b"\r\n");
+    request
+}
+
+/// Regression for #198: the configured count was validated but never applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_configured_header_count_is_enforced() {
+    let address = start_with_limits(8, 16_384).await;
+
+    let within = raw_owned(address, request_with_headers(8)).await;
+    assert!(
+        within.contains("404"),
+        "a request at the limit must reach routing, got: {within}"
+    );
+
+    let over = raw_owned(address, request_with_headers(9)).await;
+    assert!(
+        over.contains("431"),
+        "one header over the limit must be refused with 431, got: {over}"
+    );
+}
+
+/// Regression for #198: the configured size was validated but never applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_configured_header_size_is_enforced() {
+    let address = start_with_limits(100, 8192).await;
+
+    let mut within =
+        Vec::from(&b"GET /nope HTTP/1.1\r\nHost: t\r\nConnection: close\r\nX-Big: "[..]);
+    within.extend(std::iter::repeat_n(b'a', 4096));
+    within.extend_from_slice(b"\r\n\r\n");
+    let status = raw_owned(address, within).await;
+    assert!(
+        status.contains("404"),
+        "a head inside the cap must reach routing, got: {status}"
+    );
+
+    let mut over = Vec::from(&b"GET /nope HTTP/1.1\r\nHost: t\r\nConnection: close\r\nX-Big: "[..]);
+    over.extend(std::iter::repeat_n(b'a', 16_384));
+    over.extend_from_slice(b"\r\n\r\n");
+    let status = raw_owned(address, over).await;
+    assert!(
+        status.contains("431"),
+        "a head over the cap must be refused with 431, got: {status}"
+    );
+}

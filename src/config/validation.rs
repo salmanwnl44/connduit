@@ -74,6 +74,9 @@ impl Default for Timeouts {
     }
 }
 
+/// The smallest request-head cap the HTTP layer supports.
+pub const MIN_HEADER_BYTES: usize = 8192;
+
 /// Parsed capacity limits from the `[limits]` table.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -403,6 +406,15 @@ fn validate_limits(
                 "must be at least 1",
             ));
         }
+    }
+
+    // The HTTP layer cannot run with a read buffer below this size, so a
+    // smaller cap could not be honoured.
+    if limits.max_header_bytes != 0 && limits.max_header_bytes < MIN_HEADER_BYTES {
+        errors.push(ValidationError::new(
+            "limits.max_header_bytes",
+            format!("must be at least {MIN_HEADER_BYTES}"),
+        ));
     }
 
     let max_request_body = match units::parse_size(&limits.max_request_body) {
@@ -960,6 +972,20 @@ path = "/api/catalog"
         let mut config = valid_config();
         config.limits.max_connections = 0;
         assert!(has_field(&errors_of(config), "limits.max_connections"));
+    }
+
+    #[test]
+    fn rejects_a_header_cap_below_the_http_layer_minimum() {
+        let mut config = valid_config();
+        config.limits.max_header_bytes = super::MIN_HEADER_BYTES - 1;
+        assert!(has_field(&errors_of(config), "limits.max_header_bytes"));
+    }
+
+    #[test]
+    fn accepts_a_header_cap_at_the_http_layer_minimum() {
+        let mut config = valid_config();
+        config.limits.max_header_bytes = super::MIN_HEADER_BYTES;
+        assert!(validate_config(config).is_ok());
     }
 
     #[test]
