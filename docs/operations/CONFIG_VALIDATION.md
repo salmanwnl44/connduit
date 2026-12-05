@@ -75,6 +75,9 @@ budget = max(detected soft RLIMIT_NOFILE, 4096) - 32
 ```
 
 - On Linux the soft limit is read from `/proc/self/limits`.
+- On Windows there is no `RLIMIT_NOFILE`: sockets are kernel handles bounded by
+  memory, not by a per-process table. The budget is a fixed ceiling of
+  `1000000` connections, the same as the in-flight ceiling.
 - Elsewhere, or when the limit is `unlimited`, only the floor applies.
 - The 4096 floor exists so that validating from a shell with a low `ulimit -n`
   does not reject a configuration that the service unit can serve. Operators
