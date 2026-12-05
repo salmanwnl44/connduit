@@ -8,7 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Configuration: an optional `[listeners.tls]` table with `certificate` and `private_key`. Both PEM files are read and checked against each other at validation time. The listener does not terminate TLS yet; until it does, a configuration with the table is refused at startup rather than served in plaintext (#257).
+- Configuration: an optional `[listeners.tls]` table with `certificate` and `private_key`. Both PEM files are read and checked against each other at validation time. (#257).
+- Listener TLS: a listener with a `[listeners.tls]` table terminates TLS (1.3 and 1.2, HTTP/1.1 only through ALPN). The handshake is bounded by `timeouts.client_header`, plaintext sent to a TLS listener is closed without an HTTP response, and `X-Forwarded-Proto` reports `https` for requests accepted over TLS (#258, #259, #260, #261).
 - npm: `@connduit/win32-x64-msvc` carries the Windows binary and the launcher selects it. On Windows the launcher does not forward signals; the console delivers Ctrl+C and Ctrl+Break to the gateway, which drains (#255).
 - Releases include a Windows x64 archive, `connduit-<tag>-x86_64-pc-windows-msvc.zip`, with checksums and build provenance (#254).
 - Windows: the connection limit is checked against a fixed ceiling of `1000000` instead of the Unix descriptor floor, because Windows has no `RLIMIT_NOFILE`. CRLF configuration files and Windows paths in diagnostics are covered by tests (#253).

@@ -355,6 +355,8 @@ pub struct ForwardContext<'a> {
     pub trusted: bool,
     /// Whether the inbound `Host` is kept instead of rewritten.
     pub preserve_host: bool,
+    /// How the client reached the gateway: plaintext or TLS.
+    pub scheme: crate::listener::Scheme,
 }
 
 /// `X-Forwarded-For`, which has no constant in `http`.
@@ -426,15 +428,17 @@ fn with_forwarded(filtered: &mut HeaderMap, incoming: &HeaderMap, context: &Forw
         filtered.insert(x_forwarded_for(), value);
     }
 
-    // The client connection is plaintext HTTP in v0.1.0, so this is the truth
-    // regardless of what an untrusted client claimed.
+    // The scheme the gateway observed on this connection is the truth,
+    // whatever an untrusted client claimed. A trusted proxy may have terminated
+    // TLS itself, so its value is kept.
+    let observed = HeaderValue::from_static(context.scheme.as_str());
     let proto = if context.trusted {
         incoming
             .get(x_forwarded_proto())
             .cloned()
-            .unwrap_or_else(|| HeaderValue::from_static("http"))
+            .unwrap_or(observed)
     } else {
-        HeaderValue::from_static("http")
+        observed
     };
     filtered.insert(x_forwarded_proto(), proto);
 
@@ -562,6 +566,7 @@ mod tests {
             peer: "127.0.0.1".parse().expect("the test peer parses"),
             trusted,
             preserve_host,
+            scheme: crate::listener::Scheme::Http,
         }
     }
 
@@ -836,6 +841,20 @@ mod tests {
             !filtered.contains_key("forwarded"),
             "an untrusted Forwarded header must not survive"
         );
+    }
+
+    #[test]
+    fn the_observed_scheme_is_reported_for_a_tls_connection() {
+        let mut context = context_with(false, false);
+        context.scheme = crate::listener::Scheme::Https;
+
+        // The client claims plaintext; the gateway saw TLS.
+        let filtered = super::filter_request_headers(
+            &headers(&[("host", "client.example"), ("x-forwarded-proto", "http")]),
+            &context,
+        );
+
+        assert_eq!(filtered.get("x-forwarded-proto").expect("XFP"), "https");
     }
 
     #[test]

@@ -87,6 +87,92 @@ impl ServerTls {
     }
 }
 
+impl ServerTls {
+    /// Performs the server side of the handshake on an accepted connection.
+    ///
+    /// The caller bounds this with a deadline: a client can stall a handshake
+    /// exactly as it can stall a request head.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error when the handshake fails, for example because the
+    /// peer spoke plaintext, offered no acceptable protocol version, or went
+    /// away.
+    pub async fn accept<S>(&self, io: S) -> std::io::Result<MaybeTls<S>>
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let stream = tokio_rustls::TlsAcceptor::from(self.config())
+            .accept(io)
+            .await?;
+        Ok(MaybeTls::Tls(Box::new(stream)))
+    }
+}
+
+/// A client connection that is either plaintext or TLS.
+///
+/// One type for both keeps the layers above it (idle deadlines, HTTP) unaware
+/// of which it is.
+#[derive(Debug)]
+pub enum MaybeTls<S> {
+    /// The listener has no `tls` table.
+    Plain(S),
+    /// The handshake completed. Boxed: the TLS state is large.
+    Tls(Box<tokio_rustls::server::TlsStream<S>>),
+}
+
+impl<S> tokio::io::AsyncRead for MaybeTls<S>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => std::pin::Pin::new(stream).poll_read(cx, buffer),
+            Self::Tls(stream) => std::pin::Pin::new(stream.as_mut()).poll_read(cx, buffer),
+        }
+    }
+}
+
+impl<S> tokio::io::AsyncWrite for MaybeTls<S>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buffer: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(stream) => std::pin::Pin::new(stream).poll_write(cx, buffer),
+            Self::Tls(stream) => std::pin::Pin::new(stream.as_mut()).poll_write(cx, buffer),
+        }
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => std::pin::Pin::new(stream).poll_flush(cx),
+            Self::Tls(stream) => std::pin::Pin::new(stream.as_mut()).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(stream) => std::pin::Pin::new(stream).poll_shutdown(cx),
+            Self::Tls(stream) => std::pin::Pin::new(stream.as_mut()).poll_shutdown(cx),
+        }
+    }
+}
+
 /// Why a listener's TLS material was refused, and which file is at fault.
 ///
 /// The messages name the problem and the path. They never contain file
