@@ -112,7 +112,21 @@ counted**; the count is `log_drops_total` on `/stats`.
 | `/readyz` | `200 ready` | `503 draining` |
 | `/stats` | `200` | `200` |
 
-On `SIGTERM` or Ctrl+C:
+The drain starts on:
+
+| Platform | Event |
+|---|---|
+| Linux, macOS | `SIGTERM`, `SIGINT` (Ctrl+C) |
+| Windows | Ctrl+C, Ctrl+Break, closing the console window, system shutdown |
+
+Windows has no `SIGTERM`. A supervisor stops the gateway by sending
+`CTRL_BREAK` to its process group. `taskkill /F` ends it without a drain, as
+`kill -9` does on Unix. When the console window is closed or the system shuts
+down, Windows ends the process after a few seconds whether or not the drain has
+finished, so the ten-second bound below is an upper limit there, not a
+guarantee. Running as a Windows service is not supported.
+
+Then:
 
 1. readiness flips to false **before** the public listener is notified;
 2. the public listener stops accepting;

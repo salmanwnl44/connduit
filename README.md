@@ -16,7 +16,7 @@ A small, configurable HTTP reverse proxy, written in Rust.
 |---|---|---|
 | [crates.io](https://crates.io/crates/connduit) | `cargo install connduit` | builds from source; needs a linker |
 | [npm](https://www.npmjs.com/package/@connduit/connduit) | `npm install --global @connduit/connduit` | downloads a prebuilt binary; the command is still `connduit` |
-| [GitHub releases](https://github.com/salmanwnl44/connduit/releases) | download an archive | Linux x64 (glibc, musl), Linux ARM64, macOS ARM64 |
+| [GitHub releases](https://github.com/salmanwnl44/connduit/releases) | download an archive | Linux x64 (glibc, musl), Linux ARM64, macOS ARM64; Windows x64 from v0.2.0 |
 | Container | `docker build --tag connduit .` | builds from the [`Dockerfile`](deploy/README.md); no image is published |
 
 `cargo install` needs `build-essential` on Linux, the MSVC build tools on
@@ -43,7 +43,8 @@ exact artefacts are in the
 - `/livez`, `/readyz`, and `/stats` on the admin listener, backed by bounded
   counters.
 - One structured JSON log event per request, correlated with `X-Request-Id`.
-- Graceful shutdown on Ctrl+C and `SIGTERM`, with a bounded drain.
+- Graceful shutdown with a bounded drain: Ctrl+C and `SIGTERM` on Unix; Ctrl+C,
+  Ctrl+Break, and console close on Windows.
 
 ## Quick start
 
