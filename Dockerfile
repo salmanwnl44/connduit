@@ -2,7 +2,7 @@
 
 # Build with the pinned toolchain, then ship only the binary. Both base images
 # are pinned by digest; dependabot proposes the updates.
-FROM rust:1.85-slim@sha256:9f841bbe9e7d8e37ceb96ed907265a3a0df7f44e3737d0b100e7907a679acb36 AS builder
+FROM rust:1.100-slim@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS builder
 WORKDIR /build
 
 # Copy the manifests first so a source-only change reuses the dependency layer.
