@@ -24,7 +24,7 @@ address = "127.0.0.1:9901"
 [[upstreams]]
 id = "users"
 [[upstreams.targets]]
-url = "https://127.0.0.1:3001"
+url = "ftp://127.0.0.1:3001"
 
 [[upstreams]]
 id = "catalog"

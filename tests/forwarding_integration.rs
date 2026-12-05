@@ -122,6 +122,7 @@ fn config_with(users: &SocketAddr, catalog: &SocketAddr) -> ValidatedConfig {
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
+                ca: None,
             },
             ValidatedUpstream {
                 id: "catalog".to_owned(),
@@ -129,6 +130,7 @@ fn config_with(users: &SocketAddr, catalog: &SocketAddr) -> ValidatedConfig {
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
+                ca: None,
             },
         ],
         routes: vec![

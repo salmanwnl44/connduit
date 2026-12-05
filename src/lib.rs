@@ -61,6 +61,8 @@ pub struct AppState {
     config: Arc<config::ValidatedConfig>,
     routes: routing::RouteTable,
     upstream: forwarding::Upstream,
+    /// Executors for upstreams with their own trust roots, by upstream ID.
+    upstream_overrides: std::collections::HashMap<String, forwarding::Upstream>,
     capacity: capacity::Capacity,
     counters: Arc<telemetry::counters::Counters>,
 }
@@ -95,6 +97,7 @@ impl AppState {
             config: Arc::new(config),
             routes: routing::RouteTable::new(routes),
             upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
+            upstream_overrides: std::collections::HashMap::new(),
             capacity,
             counters,
         }
@@ -116,6 +119,32 @@ impl AppState {
             header_timeout,
         );
         state
+    }
+
+    /// Gives the named upstreams their own clients.
+    ///
+    /// An upstream with a `ca_file` trusts extra roots that no other upstream
+    /// may trust, so it needs a client of its own
+    /// ([`forwarding::clients_for_upstreams`]). The response-header deadline
+    /// and the retry counter stay shared.
+    #[must_use]
+    pub fn with_upstream_clients(
+        mut self,
+        clients: std::collections::HashMap<String, reqwest::Client>,
+    ) -> Self {
+        self.upstream_overrides = clients
+            .into_iter()
+            .map(|(id, client)| (id, self.upstream.with_client(client)))
+            .collect();
+        self
+    }
+
+    /// The executor for one upstream: its own when it has one, else the
+    /// shared one.
+    fn upstream_for(&self, upstream_id: &str) -> &forwarding::Upstream {
+        self.upstream_overrides
+            .get(upstream_id)
+            .unwrap_or(&self.upstream)
     }
 
     /// Returns the immutable validated configuration.
@@ -249,7 +278,11 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     let client =
         forwarding::build_client_with_connect_timeout(validated.timeouts.upstream_connect)?;
     let admin_address = validated.admin_address;
-    let state = AppState::new(validated, client);
+    let upstream_clients = forwarding::clients_for_upstreams(
+        &validated.upstreams,
+        validated.timeouts.upstream_connect,
+    )?;
+    let state = AppState::new(validated, client).with_upstream_clients(upstream_clients);
 
     let address = state.config().address;
     let bound = TcpListener::bind(address)
@@ -1048,7 +1081,7 @@ async fn forward(
             }
         };
 
-        match state.upstream().execute(request).await {
+        match state.upstream_for(upstream_id).execute(request).await {
             Ok(response) => break Ok((response, retried)),
             // At most one retry, only for a bodyless idempotent request that
             // failed before any response byte: see ADR-0012 and ADR-0017.
@@ -1114,6 +1147,9 @@ async fn forward(
             GatewayError::BadRequest.response(request_id),
             "client_abort",
         ),
+        Err(forwarding::UpstreamError::Tls(_)) => {
+            (GatewayError::Upstream.response(request_id), "upstream_tls")
+        }
         Err(forwarding::UpstreamError::Connect(_)) => (
             GatewayError::Upstream.response(request_id),
             "upstream_connect",
@@ -1216,6 +1252,7 @@ path = "/api/users"
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
+                ca: None,
             }],
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),

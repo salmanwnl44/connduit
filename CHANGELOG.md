@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Upstream TLS: a target URL may use `https`. The certificate is always verified against the operating system's trust store and the URL's host name; an optional `ca_file` adds a PEM bundle trusted for that upstream only. A failed handshake is `502 upstream_error` with log outcome `upstream_tls`, and is never retried (#262, #263, #264, #265).
 - Configuration: an optional `[listeners.tls]` table with `certificate` and `private_key`. Both PEM files are read and checked against each other at validation time. (#257).
 - Listener TLS: a listener with a `[listeners.tls]` table terminates TLS (1.3 and 1.2, HTTP/1.1 only through ALPN). The handshake is bounded by `timeouts.client_header`, plaintext sent to a TLS listener is closed without an HTTP response, and `X-Forwarded-Proto` reports `https` for requests accepted over TLS (#258, #259, #260, #261).
 - npm: `@connduit/win32-x64-msvc` carries the Windows binary and the launcher selects it. On Windows the launcher does not forward signals; the console delivers Ctrl+C and Ctrl+Break to the gateway, which drains (#255).

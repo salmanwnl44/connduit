@@ -84,7 +84,9 @@ In short:
 - `[[listeners]]` requires `name` and `address`; there is no implicit default.
 - `[admin]` binds loopback by default; a non-loopback address is refused unless
   `allow_remote = true` is set deliberately.
-- Upstream URLs are origin-only `http://`: no path, query, credentials, or fragment.
+- Upstream URLs are origin-only `http://` or `https://`: no path, query,
+  credentials, or fragment. An `https` upstream is always verified; `ca_file`
+  adds a private CA for that upstream only.
 - Route paths start with `/`, are matched case-sensitively without
   percent-decoding, and only the root path may end in `/`.
 - Unknown fields are rejected.
@@ -117,7 +119,8 @@ The full rule set is in
 | 503 | `capacity_exceeded` | The gateway is at capacity; `Retry-After` says when to retry |
 | 504 | `upstream_timeout` | The upstream connection or its response headers missed the deadline |
 
-A `502` covers both a refused connection and a transport failure after connect;
+A `502` covers a refused connection, a failed TLS handshake with an `https`
+upstream (log outcome `upstream_tls`), and a transport failure after connect;
 the log `outcome` distinguishes `upstream_connect` from `upstream_error` (and
 `upstream_connect_timeout` from `upstream_timeout` for a `504`) while
 the client-visible code stays stable. Hostnames in upstream URLs are resolved by
