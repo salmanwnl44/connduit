@@ -914,6 +914,10 @@ async fn forward(
         Err(forwarding::UpstreamError::Connect(_)) => {
             (GatewayError::Upstream.into_response(), "upstream_connect")
         }
+        Err(forwarding::UpstreamError::ConnectTimeout(_)) => (
+            GatewayError::Timeout.into_response(),
+            "upstream_connect_timeout",
+        ),
         Err(forwarding::UpstreamError::Timeout(_)) => {
             (GatewayError::Timeout.into_response(), "upstream_timeout")
         }
