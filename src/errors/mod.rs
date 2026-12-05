@@ -1,13 +1,13 @@
 //! Gateway error taxonomy and the JSON error body.
 //!
-//! Every error the gateway generates itself is one of six variants. The mapping
+//! Every error the gateway generates itself is one [`GatewayError`] variant. The mapping
 //! is fixed: a variant decides the status code, the stable machine-readable code,
 //! and the human message. Nothing internal — no upstream address, no file path,
 //! no dependency version, no error chain — reaches the client.
 //!
 //! Parser-level failures inside Hyper happen before this module is involved and
 //! are not guaranteed a JSON body; that limitation is documented in
-//! `HTTP_BEHAVIOR.md` §8.
+//! `docs/security/REQUEST_FRAMING.md`.
 
 use axum::Json;
 use axum::response::{IntoResponse, Response};
@@ -97,24 +97,39 @@ impl GatewayError {
     }
 }
 
-/// The documented body shape: `{"error":{"code":"...","message":"..."}}`.
+/// The documented body shape:
+/// `{"error":{"code":"...","message":"...","request_id":"..."}}`.
 #[derive(Debug, Serialize)]
-struct ErrorPayload {
-    error: ErrorDetail,
+struct ErrorPayload<'a> {
+    error: ErrorDetail<'a>,
 }
 
 #[derive(Debug, Serialize)]
-struct ErrorDetail {
+struct ErrorDetail<'a> {
     code: &'static str,
     message: &'static str,
+    /// The same value as the `X-Request-Id` response header.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<&'a str>,
 }
 
-impl IntoResponse for GatewayError {
-    fn into_response(self) -> Response {
+impl GatewayError {
+    /// Builds the response for a request, with its ID in the body.
+    ///
+    /// The design requires the request ID in every gateway error body, so a
+    /// client that logs only the body of a failed call keeps the correlation
+    /// handle. The handler uses this constructor for every error.
+    #[must_use]
+    pub fn response(self, request_id: &str) -> Response {
+        self.build(Some(request_id))
+    }
+
+    fn build(self, request_id: Option<&str>) -> Response {
         let payload = ErrorPayload {
             error: ErrorDetail {
                 code: self.code(),
                 message: self.message(),
+                request_id,
             },
         };
 
@@ -129,6 +144,14 @@ impl IntoResponse for GatewayError {
         }
 
         response
+    }
+}
+
+/// Without a request in hand there is no ID to report, so the body omits it.
+/// Request handling uses [`GatewayError::response`] instead.
+impl IntoResponse for GatewayError {
+    fn into_response(self) -> Response {
+        self.build(None)
     }
 }
 
@@ -250,6 +273,7 @@ mod tests {
             error: super::ErrorDetail {
                 code: GatewayError::RouteNotFound.code(),
                 message: GatewayError::RouteNotFound.message(),
+                request_id: None,
             },
         })
         .expect("the payload serialises");
@@ -265,6 +289,7 @@ mod tests {
                 error: super::ErrorDetail {
                     code: error.code(),
                     message: error.message(),
+                    request_id: None,
                 },
             })
             .expect("the payload serialises");
@@ -318,5 +343,31 @@ mod tests {
             GatewayError::Timeout.message(),
             "the upstream did not respond in time"
         );
+    }
+
+    /// Regression for #205: the body carried only the code and the message.
+    #[tokio::test]
+    async fn a_request_error_body_carries_the_request_id() {
+        for error in ALL {
+            let response = error.response("req-123");
+            assert_eq!(response.status(), error.status());
+
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .expect("the body is small");
+            let value: serde_json::Value =
+                serde_json::from_slice(&bytes).expect("the body is JSON");
+
+            assert_eq!(
+                value,
+                json!({
+                    "error": {
+                        "code": error.code(),
+                        "message": error.message(),
+                        "request_id": "req-123",
+                    }
+                })
+            );
+        }
     }
 }

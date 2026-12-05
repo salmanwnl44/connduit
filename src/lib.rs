@@ -41,7 +41,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderName, HeaderValue, Request, header::ALLOW};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use http::Method;
 use hyper::body::Incoming;
 use tokio::net::TcpListener;
@@ -559,7 +559,8 @@ async fn handle(
     state.counters().request_started();
     let request_id = request_id_for(&state, peer.ip(), request.headers());
 
-    let (mut response, route_id, outcome) = decide(&state, request, &method, peer.ip()).await;
+    let (mut response, route_id, outcome) =
+        decide(&state, request, &method, peer.ip(), &request_id).await;
 
     if let Some(outcome) = telemetry::counters::Outcome::from_code(outcome) {
         state.counters().record(outcome);
@@ -641,12 +642,13 @@ async fn decide(
     request: Request<Body>,
     method: &Method,
     peer: IpAddr,
+    request_id: &str,
 ) -> (Response, String, &'static str) {
     // `CONNECT` and `TRACE` are refused whatever the target is, so the answer
     // comes before any path handling: `CONNECT` has no path at all. No method
     // is allowed for them, which an empty `Allow` states.
     if method == Method::CONNECT || method == Method::TRACE {
-        let mut response = GatewayError::MethodNotAllowed.into_response();
+        let mut response = GatewayError::MethodNotAllowed.response(request_id);
         response
             .headers_mut()
             .insert(ALLOW, HeaderValue::from_static(""));
@@ -657,7 +659,7 @@ async fn decide(
     // Hyper parses it before this point, so the check lives here.
     if request.uri().scheme().is_some() {
         return (
-            GatewayError::BadRequest.into_response(),
+            GatewayError::BadRequest.response(request_id),
             "-".to_owned(),
             "bad_request",
         );
@@ -669,7 +671,7 @@ async fn decide(
     // and forwarding an ambiguous framing invites request smuggling.
     if headers.get_all(axum::http::header::HOST).iter().count() > 1 {
         return (
-            GatewayError::BadRequest.into_response(),
+            GatewayError::BadRequest.response(request_id),
             "-".to_owned(),
             "bad_request",
         );
@@ -685,7 +687,7 @@ async fn decide(
     {
         if length > state.config().limits.max_request_body {
             return (
-                GatewayError::PayloadTooLarge.into_response(),
+                GatewayError::PayloadTooLarge.response(request_id),
                 "-".to_owned(),
                 "payload_too_large",
             );
@@ -696,7 +698,7 @@ async fn decide(
     // on an otherwise valid route is a clear 501 rather than a broken 101.
     if headers.contains_key(axum::http::header::UPGRADE) {
         return (
-            GatewayError::NotImplemented.into_response(),
+            GatewayError::NotImplemented.response(request_id),
             "-".to_owned(),
             "not_implemented",
         );
@@ -709,7 +711,7 @@ async fn decide(
     // are refused here, before routing.
     let Ok(path) = crate::routing::NormalizedPath::parse(raw_path) else {
         return (
-            GatewayError::BadRequest.into_response(),
+            GatewayError::BadRequest.response(request_id),
             "-".to_owned(),
             "bad_request",
         );
@@ -719,12 +721,12 @@ async fn decide(
 
     match state.routes().resolve(&path, method) {
         RouteMatch::NotFound => (
-            GatewayError::RouteNotFound.into_response(),
+            GatewayError::RouteNotFound.response(request_id),
             "-".to_owned(),
             "route_not_found",
         ),
         RouteMatch::MethodNotAllowed { allow, route } => {
-            let mut response = GatewayError::MethodNotAllowed.into_response();
+            let mut response = GatewayError::MethodNotAllowed.response(request_id);
 
             // `allow` holds validated method tokens, so this value cannot fail to
             // serialize; guard anyway rather than panicking on request input.
@@ -758,6 +760,7 @@ async fn decide(
                 query.as_deref(),
                 &upstream_id,
                 peer,
+                request_id,
             )
             .await;
             (response, route_id, outcome)
@@ -825,6 +828,7 @@ async fn forward(
     query: Option<&str>,
     upstream_id: &str,
     peer: IpAddr,
+    request_id: &str,
 ) -> (Response, &'static str) {
     // Validation guarantees the reference resolves; treat a miss as internal.
     let Some(upstream) = state
@@ -833,12 +837,15 @@ async fn forward(
         .iter()
         .find(|candidate| candidate.id == upstream_id)
     else {
-        return (GatewayError::Internal.into_response(), "internal_error");
+        return (
+            GatewayError::Internal.response(request_id),
+            "internal_error",
+        );
     };
 
     let target = match forwarding::build_upstream_uri(&upstream.url, path, query) {
         Ok(target) => target,
-        Err(_) => return (GatewayError::BadRequest.into_response(), "bad_request"),
+        Err(_) => return (GatewayError::BadRequest.response(request_id), "bad_request"),
     };
 
     let (parts, body) = request.into_parts();
@@ -873,7 +880,7 @@ async fn forward(
     // headers arrive; GuardedStream drops them with the body.
     let Some(guard) = state.capacity.acquire(upstream_id).await else {
         return (
-            GatewayError::CapacityExceeded.into_response(),
+            GatewayError::CapacityExceeded.response(request_id),
             "capacity_exceeded",
         );
     };
@@ -885,9 +892,14 @@ async fn forward(
         let request = match build(attempt_body) {
             Ok(request) => request,
             Err(GatewayError::BadRequest) => {
-                return (GatewayError::BadRequest.into_response(), "bad_request");
+                return (GatewayError::BadRequest.response(request_id), "bad_request");
             }
-            Err(_) => return (GatewayError::Internal.into_response(), "internal_error"),
+            Err(_) => {
+                return (
+                    GatewayError::Internal.response(request_id),
+                    "internal_error",
+                );
+            }
         };
 
         match state.upstream().execute(request).await {
@@ -919,22 +931,25 @@ async fn forward(
             (relayed, outcome)
         }
         Err(forwarding::UpstreamError::Transport(error)) if caused_by_body_limit(&error) => (
-            GatewayError::PayloadTooLarge.into_response(),
+            GatewayError::PayloadTooLarge.response(request_id),
             "payload_too_large",
         ),
-        Err(forwarding::UpstreamError::Connect(_)) => {
-            (GatewayError::Upstream.into_response(), "upstream_connect")
-        }
+        Err(forwarding::UpstreamError::Connect(_)) => (
+            GatewayError::Upstream.response(request_id),
+            "upstream_connect",
+        ),
         Err(forwarding::UpstreamError::ConnectTimeout(_)) => (
-            GatewayError::Timeout.into_response(),
+            GatewayError::Timeout.response(request_id),
             "upstream_connect_timeout",
         ),
-        Err(forwarding::UpstreamError::Timeout(_)) => {
-            (GatewayError::Timeout.into_response(), "upstream_timeout")
-        }
-        Err(forwarding::UpstreamError::Transport(_)) => {
-            (GatewayError::Upstream.into_response(), "upstream_error")
-        }
+        Err(forwarding::UpstreamError::Timeout(_)) => (
+            GatewayError::Timeout.response(request_id),
+            "upstream_timeout",
+        ),
+        Err(forwarding::UpstreamError::Transport(_)) => (
+            GatewayError::Upstream.response(request_id),
+            "upstream_error",
+        ),
     }
 }
 
