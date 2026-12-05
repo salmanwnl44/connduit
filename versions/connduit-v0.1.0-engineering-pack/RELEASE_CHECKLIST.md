@@ -3,7 +3,7 @@
 ## Product and owner decisions
 - [ ] Confirm product/package naming and check registry/trademark confusion.
 - [x] Licence confirmed as MIT (ADR-0007); declared in `LICENSE` and `Cargo.toml`.
-- [ ] Add a verified security contact and disclosure process.
+- [x] Security contact and disclosure process: `SECURITY.md`, with GitHub private vulnerability reporting enabled (#213).
 - [x] npm dist-tag policy confirmed: `latest` for releases, `next` for pre-releases (ADR-0016).
 
 ## Implementation
