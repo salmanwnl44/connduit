@@ -642,6 +642,17 @@ async fn decide(
     method: &Method,
     peer: IpAddr,
 ) -> (Response, String, &'static str) {
+    // `CONNECT` and `TRACE` are refused whatever the target is, so the answer
+    // comes before any path handling: `CONNECT` has no path at all. No method
+    // is allowed for them, which an empty `Allow` states.
+    if method == Method::CONNECT || method == Method::TRACE {
+        let mut response = GatewayError::MethodNotAllowed.into_response();
+        response
+            .headers_mut()
+            .insert(ALLOW, HeaderValue::from_static(""));
+        return (response, "-".to_owned(), "method_not_allowed");
+    }
+
     // An absolute-form target carries a scheme; only origin-form is accepted.
     // Hyper parses it before this point, so the check lives here.
     if request.uri().scheme().is_some() {

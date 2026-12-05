@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - `read_idle` and `write_idle` run only while a read or write is stalled. Previously they ran from the last successful I/O, so an upstream slower than `write_idle`, a keep-alive connection reused after `write_idle`, and any response longer than `read_idle` were aborted (#197). An idle keep-alive connection is now closed after `read_idle`.
+- `CONNECT` and `TRACE` are answered `405` for every target; `CONNECT` used to get `400` and `TRACE` on an unrouted path `404`. Validation rejects both in `routes[].methods` (#202).
 - An upstream connect that exceeds `upstream_connect` is answered `504 upstream_timeout` (log outcome `upstream_connect_timeout`) instead of `502` (#201).
 - `limits.max_header_count` and `limits.max_header_bytes` are enforced; a request over either limit is answered `431`. They were validated but never applied (#198).
 

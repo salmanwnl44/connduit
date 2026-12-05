@@ -58,7 +58,7 @@ reports its line.
 | Route count | none | `routes` |
 | Route id | empty or duplicated | `routes[i].id` |
 | Route path | no leading `/`; query or fragment; trailing `/` (except root); empty segment; backslash; control character; `%2F`, `%5C`, or `%00`; `.` or `..` segment; duplicate `(path_type, path)` | `routes[i].match.path` |
-| Methods | empty or not an HTTP token | `routes[i].methods` |
+| Methods | empty, not an HTTP token, or `CONNECT`/`TRACE` (always answered `405`) | `routes[i].methods` |
 | Upstream reference | id not declared | `routes[i].upstream` |
 | Rewrite | `strip_prefix` on the root path | `routes[i].rewrite.strip_prefix` |
 | Trusted proxy | not an IP or CIDR, host bits set, or prefix too long | `listeners[i].trusted_proxies[j]` |
