@@ -12,6 +12,7 @@
 use std::io::Write;
 use std::sync::Arc;
 
+pub(crate) mod access;
 pub mod counters;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};

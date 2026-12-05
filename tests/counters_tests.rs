@@ -151,3 +151,61 @@ async fn a_capacity_refusal_is_counted() {
 
     let _ = first.await;
 }
+
+/// Waits for an outcome to be counted, without a fixed sleep.
+async fn wait_for(state: &AppState, code: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while counted(state, code) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "`{code}` was never counted; outcomes: {:?}",
+            state.counters().snapshot().outcomes
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Regression for #207: the outcome was recorded when headers arrived, so a
+/// response that failed mid-stream was counted as `forwarded`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mid_stream_upstream_failure_is_counted_as_an_upstream_abort() {
+    let upstream = MockUpstream::builder().reset_after_first_chunk().start();
+    let (address, state) = start(config(&upstream.url())).await;
+
+    let response = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the headers arrive");
+    assert_eq!(response.status(), 200);
+    assert!(
+        response.bytes().await.is_err(),
+        "the body must be truncated, not completed"
+    );
+
+    wait_for(&state, "upstream_abort").await;
+    assert_eq!(counted(&state, "forwarded"), 0);
+}
+
+/// Regression for #207: a client that left mid-stream was counted as
+/// `forwarded`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_leaves_mid_stream_is_counted_as_a_client_abort() {
+    let upstream = MockUpstream::builder()
+        .chunked(&["one", "two", "three", "four", "five", "six"])
+        .delay_between_chunks(Duration::from_millis(100))
+        .start();
+    let (address, state) = start(config(&upstream.url())).await;
+
+    let mut response = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the headers arrive");
+    let first = response.chunk().await.expect("the first chunk arrives");
+    assert!(first.is_some());
+    drop(response);
+
+    wait_for(&state, "client_abort").await;
+    assert_eq!(counted(&state, "forwarded"), 0);
+}

@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The request event and its counter are recorded when the exchange ends, not when upstream headers arrive. A response that fails or is abandoned mid-stream is now `upstream_abort` or `client_abort` instead of `forwarded`, `duration_ms` covers the whole exchange, and the event gains `upstream_id`, `upstream_ttfb_ms`, `bytes_in`, and `bytes_out` (#207).
 - Gateway error bodies include `request_id`, equal to the `X-Request-Id` header (#205).
 - `read_idle` and `write_idle` run only while a read or write is stalled. Previously they ran from the last successful I/O, so an upstream slower than `write_idle`, a keep-alive connection reused after `write_idle`, and any response longer than `read_idle` were aborted (#197). An idle keep-alive connection is now closed after `read_idle`.
 - `CONNECT` and `TRACE` are answered `405` for every target; `CONNECT` used to get `400` and `TRACE` on an unrouted path `404`. Validation rejects both in `routes[].methods` (#202).

@@ -559,29 +559,41 @@ async fn handle(
     state.counters().request_started();
     let request_id = request_id_for(&state, peer.ip(), request.headers());
 
-    let (mut response, route_id, outcome) =
-        decide(&state, request, &method, peer.ip(), &request_id).await;
+    // One structured event per request. A forwarded response takes the record
+    // with its body and emits it when the body ends; everything else is final
+    // here.
+    let mut record = Some(telemetry::access::RequestRecord::new(
+        request_id.clone(),
+        method.clone(),
+        started,
+        state.counters_handle(),
+    ));
 
-    if let Some(outcome) = telemetry::counters::Outcome::from_code(outcome) {
-        state.counters().record(outcome);
-    }
+    let (mut response, route_id, outcome) = decide(
+        &state,
+        request,
+        &method,
+        peer.ip(),
+        &request_id,
+        &mut record,
+    )
+    .await;
 
     // Every response carries the ID, so a client can quote it in a report.
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         response.headers_mut().insert(request_id_header(), value);
     }
 
-    // One structured event per request. The path is deliberately absent: it can
-    // carry tokens, and the route identifier is the stable, bounded label.
-    tracing::info!(
-        request_id = %request_id,
-        route_id = %route_id,
-        method = %method,
-        status = response.status().as_u16(),
-        duration_ms = started.elapsed().as_millis() as u64,
-        outcome = %outcome,
-        "request completed"
-    );
+    if let Some(record) = record {
+        record.finish(&telemetry::access::Ending {
+            route_id: &route_id,
+            upstream_id: "-",
+            status: response.status(),
+            outcome,
+            bytes_out: 0,
+            upstream_ttfb: None,
+        });
+    }
 
     response
 }
@@ -643,6 +655,7 @@ async fn decide(
     method: &Method,
     peer: IpAddr,
     request_id: &str,
+    record: &mut Option<telemetry::access::RequestRecord>,
 ) -> (Response, String, &'static str) {
     // `CONNECT` and `TRACE` are refused whatever the target is, so the answer
     // comes before any path handling: `CONNECT` has no path at all. No method
@@ -753,16 +766,15 @@ async fn decide(
                 path.clone()
             };
 
-            let (response, outcome) = forward(
-                state,
-                request,
-                &forwarded,
-                query.as_deref(),
-                &upstream_id,
+            let matched = Matched {
+                path: &forwarded,
+                query: query.as_deref(),
+                route_id: &route_id,
+                upstream_id: &upstream_id,
                 peer,
                 request_id,
-            )
-            .await;
+            };
+            let (response, outcome) = forward(state, request, &matched, record).await;
             (response, route_id, outcome)
         }
     }
@@ -816,6 +828,17 @@ fn is_retryable_stale(error: &forwarding::UpstreamError) -> bool {
     }
 }
 
+/// What routing decided about a request, for [`forward`].
+#[derive(Debug, Clone, Copy)]
+struct Matched<'a> {
+    path: &'a routing::NormalizedPath,
+    query: Option<&'a str>,
+    route_id: &'a str,
+    upstream_id: &'a str,
+    peer: IpAddr,
+    request_id: &'a str,
+}
+
 /// Forwards one matched request to its upstream and relays the response.
 ///
 /// The header deadline covers everything up to the response headers. The body is
@@ -824,12 +847,18 @@ fn is_retryable_stale(error: &forwarding::UpstreamError) -> bool {
 async fn forward(
     state: &AppState,
     request: Request<Body>,
-    path: &routing::NormalizedPath,
-    query: Option<&str>,
-    upstream_id: &str,
-    peer: IpAddr,
-    request_id: &str,
+    matched: &Matched<'_>,
+    record: &mut Option<telemetry::access::RequestRecord>,
 ) -> (Response, &'static str) {
+    let Matched {
+        path,
+        query,
+        route_id,
+        upstream_id,
+        peer,
+        request_id,
+    } = *matched;
+
     // Validation guarantees the reference resolves; treat a miss as internal.
     let Some(upstream) = state
         .config()
@@ -862,6 +891,11 @@ async fn forward(
     let uri = target.clone();
     let max_body = state.config().limits.max_request_body;
     let mut pending_body = Some(body);
+    let bytes_in = record
+        .as_ref()
+        .map(telemetry::access::RequestRecord::bytes_in)
+        .unwrap_or_default();
+    let dispatched = std::time::Instant::now();
 
     let build = |body: Body| -> Result<reqwest::Request, GatewayError> {
         let mut builder = Request::builder().method(method.clone()).uri(uri.clone());
@@ -869,7 +903,7 @@ async fn forward(
             *slot = filtered.clone();
         }
 
-        let limited = body::limit_body(body, max_body);
+        let limited = body::limit_body(body, max_body, Arc::clone(&bytes_in));
         let http_request = builder
             .body(forwarding::stream_body(limited))
             .map_err(|_| GatewayError::BadRequest)?;
@@ -920,7 +954,32 @@ async fn forward(
             let status = response.status();
             let headers = forwarding::filter_response_headers(response.headers());
             let body = capacity::GuardedStream::new(response.bytes_stream(), guard);
-            let mut relayed = Response::new(Body::from_stream(body));
+
+            // The exchange is final only when this body ends, so the record
+            // travels with it (design section 6.5).
+            let body = match record.take() {
+                Some(record) => Body::from_stream(telemetry::access::RecordedStream::new(
+                    body,
+                    telemetry::access::Exchange {
+                        record,
+                        route_id: route_id.to_owned(),
+                        upstream_id: upstream_id.to_owned(),
+                        status,
+                        retried,
+                        upstream_ttfb: dispatched.elapsed(),
+                        declared_length: headers
+                            .get(axum::http::header::CONTENT_LENGTH)
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.parse().ok()),
+                        body_expected: method != Method::HEAD
+                            && !status.is_informational()
+                            && status != axum::http::StatusCode::NO_CONTENT
+                            && status != axum::http::StatusCode::NOT_MODIFIED,
+                    },
+                )),
+                None => Body::from_stream(body),
+            };
+            let mut relayed = Response::new(body);
             *relayed.status_mut() = status;
             *relayed.headers_mut() = headers;
             let outcome = if retried {

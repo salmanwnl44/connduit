@@ -79,14 +79,21 @@ The full rule set is [`CONFIG_VALIDATION.md`](CONFIG_VALIDATION.md).
 
 ## 4. Logs and correlation
 
-A request produces one `request completed` event:
+A request produces one `request completed` event. It is written when the
+exchange **ends**: for a gateway error that is when the response is built; for
+a forwarded request it is when the response body has been relayed, has failed,
+or has been abandoned.
 
 | Field | Meaning |
 |---|---|
 | `request_id` | also returned as `X-Request-Id` |
 | `route_id` | matched route, or `-` |
-| `method`, `status`, `duration_ms` | what happened |
-| `outcome` | `forwarded`, `forwarded_after_retry`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_connect_timeout`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented` |
+| `upstream_id` | upstream the request was forwarded to, or `-` |
+| `method`, `status` | what happened; for an aborted stream, the status already sent |
+| `duration_ms` | the whole exchange, including the response body |
+| `upstream_ttfb_ms` | dispatch to upstream response headers; absent unless forwarded |
+| `bytes_in`, `bytes_out` | request-body bytes sent upstream, response-body bytes relayed |
+| `outcome` | `forwarded`, `forwarded_after_retry`, `client_abort`, `upstream_abort`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_connect_timeout`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented` |
 
 Paths, queries, headers, and bodies are never logged. Credentials, cookies, and
 query values cannot leak through a line
@@ -153,7 +160,7 @@ the client socket (`src/idle.rs`):
 | Counter | Meaning | Alert |
 |---|---|---|
 | `requests_total` | requests entering the handler | rate anomaly only |
-| `outcomes[]` | fixed per-outcome counts | sustained `internal_error` |
+| `outcomes[]` | fixed per-outcome counts, recorded when each exchange ends | sustained `internal_error`; a rise in `upstream_abort` means responses are being cut mid-stream |
 | `retries_total` | stale-connection retries | a spike means a backend closes pooled connections |
 | `capacity_rejections_total` | 503 refusals | sustained: limits too low or a flood |
 | `log_drops_total` | dropped log lines | **any** increase: audit data is being lost |
@@ -173,8 +180,9 @@ the client socket (`src/idle.rs`):
 ### 7.2 Latency regression
 
 1. Compare `duration_ms` before and after the change.
-2. Split by `outcome`: `upstream_timeout` blames the backend;
-   `forwarded` with high duration blames the stream.
+2. Split by `outcome`: `upstream_timeout` blames the backend. For `forwarded`,
+   compare `upstream_ttfb_ms` with `duration_ms`: a high first value is a slow
+   backend, a large gap is a long or slow body.
 3. Check `retries_total`; retries add a second attempt.
 4. Check `capacity_rejections_total`; a flood of 503s looks like latency to
    callers.

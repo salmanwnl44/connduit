@@ -19,6 +19,10 @@ pub enum Outcome {
     Forwarded,
     /// Forwarded after the single stale-connection retry.
     ForwardedAfterRetry,
+    /// The client went away before the response body was fully relayed.
+    ClientAbort,
+    /// The upstream failed while the response body was being relayed.
+    UpstreamAbort,
     /// No route matched.
     RouteNotFound,
     /// The path matched, the method did not.
@@ -45,9 +49,11 @@ pub enum Outcome {
 
 impl Outcome {
     /// Every variant, in a fixed order. This is the whole cardinality.
-    pub const ALL: [Outcome; 13] = [
+    pub const ALL: [Outcome; 15] = [
         Outcome::Forwarded,
         Outcome::ForwardedAfterRetry,
+        Outcome::ClientAbort,
+        Outcome::UpstreamAbort,
         Outcome::RouteNotFound,
         Outcome::MethodNotAllowed,
         Outcome::BadRequest,
@@ -67,6 +73,8 @@ impl Outcome {
         match self {
             Outcome::Forwarded => "forwarded",
             Outcome::ForwardedAfterRetry => "forwarded_after_retry",
+            Outcome::ClientAbort => "client_abort",
+            Outcome::UpstreamAbort => "upstream_abort",
             Outcome::RouteNotFound => "route_not_found",
             Outcome::MethodNotAllowed => "method_not_allowed",
             Outcome::BadRequest => "bad_request",
@@ -119,6 +127,9 @@ impl Counters {
     }
 
     /// Records one finished request.
+    ///
+    /// For a forwarded request this is called when its response body ends, not
+    /// when its headers arrive.
     pub fn record(&self, outcome: Outcome) {
         self.outcomes[outcome.index()].fetch_add(1, Ordering::Relaxed);
 

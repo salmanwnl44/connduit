@@ -149,9 +149,13 @@ async fn the_request_event_has_every_required_field() {
     for field in [
         "\"request_id\"",
         "\"route_id\"",
+        "\"upstream_id\"",
         "\"method\"",
         "\"status\"",
         "\"duration_ms\"",
+        "\"upstream_ttfb_ms\"",
+        "\"bytes_in\"",
+        "\"bytes_out\"",
         "\"outcome\"",
     ] {
         assert!(line.contains(field), "missing {field} in: {line}");
