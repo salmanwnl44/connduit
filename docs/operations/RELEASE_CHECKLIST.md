@@ -35,13 +35,13 @@ Record each result. A failing gate stops the release.
 
 | Artefact | Produced by |
 |---|---|
-| Four `.tar.gz` binaries | `release.yml` `build` |
+| Four `.tar.gz` binaries and one Windows `.zip` | `release.yml` `build` |
 | `SHA256SUMS` | `release.yml` `publish` |
 | Build provenance attestations | `release.yml` `publish` |
 | Container image | built and smoke-tested by CI (image is not published yet) |
 | npm platform packages + launcher | `release.yml` `npm`, requires `NPM_TOKEN` |
 
-Windows produces **no** artefact (ADR-0006).
+Windows x64 produces `connduit-<tag>-x86_64-pc-windows-msvc.zip` from v0.2.0 (ADR-0018). The evidence recorded below is for v0.1.0, which had no Windows artefact.
 
 ## 4. Execute
 
