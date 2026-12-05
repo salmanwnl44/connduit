@@ -205,3 +205,28 @@ fn validate_on_a_missing_file_exits_three() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("does not exist"), "got: {stderr}");
 }
+
+/// A port that is already in use is a startup failure, exit 1: distinct from a
+/// usage error (2) and from an invalid configuration (3), on every platform.
+#[test]
+fn an_occupied_port_exits_one() {
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a port");
+    let address = occupied.local_addr().expect("read the address");
+    let config = TempConfig::new(
+        "occupied",
+        &VALID.replace("127.0.0.1:18080", &address.to_string()),
+    );
+
+    let output = binary()
+        .arg("--config")
+        .arg(config.path())
+        .output()
+        .expect("run the binary");
+
+    assert_eq!(output.status.code(), Some(1), "a bind failure exits 1");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot bind"),
+        "the diagnostic names the failure: {stderr}"
+    );
+}
