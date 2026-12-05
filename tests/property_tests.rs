@@ -153,6 +153,7 @@ fn context<'a>(
         peer,
         trusted,
         preserve_host,
+        scheme: connduit::listener::Scheme::Http,
     }
 }
 

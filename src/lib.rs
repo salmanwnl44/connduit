@@ -248,15 +248,6 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     // One client for the process lifetime, shared through the application state.
     let client =
         forwarding::build_client_with_connect_timeout(validated.timeouts.upstream_connect)?;
-    // The configuration can already describe listener TLS, but the listener
-    // does not terminate it yet (#258). Starting in plaintext on a listener the
-    // operator declared as TLS would be worse than not starting.
-    if validated.tls.is_some() {
-        return Err(StartupError::Serve(std::io::Error::other(
-            "this build validates [listeners.tls] but cannot serve it yet",
-        )));
-    }
-
     let admin_address = validated.admin_address;
     let state = AppState::new(validated, client);
 
@@ -426,6 +417,7 @@ where
     L::Addr: Into<SocketAddr> + Send + 'static,
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    let tls = state.config().tls.clone();
     let header_timeout = state.config().timeouts.client_header;
     let read_idle = state.config().timeouts.read_idle;
     let write_idle = state.config().timeouts.write_idle;
@@ -453,8 +445,24 @@ where
                 let mut close = close.subscribe();
                 let gate = idle::ReadIdleGate::new();
                 let stream_gate = gate.clone();
+                let tls = tls.clone();
 
                 connections.spawn(async move {
+                    // The handshake runs here, in the connection's own task, so
+                    // a slow one never delays the accept loop. It has the same
+                    // deadline as a request head: a client can stall either.
+                    // On failure or expiry the connection is dropped, which
+                    // releases its permit; there is no request to answer.
+                    let (io, scheme) = match tls {
+                        None => (tls::MaybeTls::Plain(io), listener::Scheme::Http),
+                        Some(tls) => {
+                            match tokio::time::timeout(header_timeout, tls.accept(io)).await {
+                                Ok(Ok(io)) => (io, listener::Scheme::Https),
+                                Ok(Err(_)) | Err(_) => return,
+                            }
+                        }
+                    };
+
                     let service = tower::service_fn(move |mut request: Request<Incoming>| {
                         let mut router = router.clone();
                         let gate = gate.clone();
@@ -463,6 +471,7 @@ where
                         request
                             .extensions_mut()
                             .insert(ConnectInfo(listener::PeerAddr(remote)));
+                        request.extensions_mut().insert(scheme);
 
                         // Once the request body is in, the client owes nothing
                         // until the response body is done: the client-side
@@ -971,6 +980,11 @@ async fn forward(
         peer,
         trusted: state.config().trusts(peer),
         preserve_host: upstream.preserve_host,
+        scheme: parts
+            .extensions
+            .get::<listener::Scheme>()
+            .copied()
+            .unwrap_or_default(),
     };
     let filtered = forwarding::filter_request_headers(&parts.headers, &context);
 
