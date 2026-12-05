@@ -18,6 +18,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The release workflow runs the full gate (format, lints, tests, dependency policy, launcher tests) and requires the tag to be on `main` before it builds or publishes anything; CI runs on `main` are no longer cancelled by a later push (#208).
 - A declared `Content-Length` is forwarded in both directions when it is unambiguous, instead of re-framing every body as chunked. `HEAD` responses keep their length, fixed-length uploads reach origins that do not accept chunked bodies, and a `GET` request with a body is forwarded with it (ADR-0015, #203).
 
+### Security
+
+- Percent-encoded dot segments (`%2E%2E`) are resolved like `..` before routing. Previously the route was chosen on the encoded path while the upstream received the resolved one, so a request could reach paths outside its route's prefix.
+- An upload the client abandons is aborted towards the upstream. Previously the gateway ended the upstream request cleanly, so the upstream processed a partial body as if it were complete.
+- The stale-connection retry applies only to idempotent methods (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`). A `POST` without a body used to be replayed, so it could be executed twice while the client saw one response (ADR-0017).
+
 ### Fixed
 
 - Log lines still queued at shutdown are written before the process exits, so the last request events of a drain are no longer lost (#216).

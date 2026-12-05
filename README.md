@@ -39,7 +39,7 @@ exact artefacts are in the
 - Bounded in-flight capacity, globally and per upstream, answered with `503` and
   `Retry-After`.
 - A request-body cap enforced before forwarding and again while streaming.
-- One stale-connection retry for requests without a body.
+- One stale-connection retry for idempotent requests without a body.
 - `/livez`, `/readyz`, and `/stats` on the admin listener, backed by bounded
   counters.
 - One structured JSON log event per request, correlated with `X-Request-Id`.
@@ -138,8 +138,9 @@ sets `preserve_host = true`. `X-Forwarded-For`, `X-Forwarded-Proto`, and
 `X-Forwarded-*` values are replaced unless the peer is a trusted proxy.
 
 Paths are normalized once, before routing, and the same value is forwarded: dot
-segments are resolved, repeated slashes are preserved, and `%2F`, `%5C`, NUL, or
-invalid percent encoding is refused with `400`. See
+segments are resolved in both spellings (`..` and `%2E%2E`), repeated slashes
+are preserved, and `%2F`, `%5C`, NUL, or invalid percent encoding is refused
+with `400`. See
 [`docs/operations/PATH_NORMALIZATION.md`](docs/operations/PATH_NORMALIZATION.md).
 
 ## Not in this version

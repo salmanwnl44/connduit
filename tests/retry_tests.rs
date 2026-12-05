@@ -34,7 +34,7 @@ fn config(upstream: &str) -> ValidatedConfig {
             path: "/api".to_owned(),
             path_type: PathType::Prefix,
             strip_prefix: false,
-            methods: vec![Method::GET, Method::POST],
+            methods: vec![Method::GET, Method::POST, Method::DELETE],
             upstream: "users".to_owned(),
         }],
     }
@@ -105,6 +105,84 @@ async fn one_retry_recovers_a_bodyless_request() {
     assert_eq!(state.counters().snapshot().retries_total, 1);
 
     let _ = backend.join();
+}
+
+/// A backend that receives the whole request, then drops the connection
+/// without answering. This is the case that makes a replay unsafe: the
+/// upstream has the request and may already have acted on it.
+fn receives_then_drops(connections: usize) -> (String, std::thread::JoinHandle<usize>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let address = listener.local_addr().expect("read the backend address");
+    listener
+        .set_nonblocking(false)
+        .expect("the listener stays blocking");
+
+    let handle = std::thread::spawn(move || {
+        let mut received = 0;
+
+        for index in 0..connections {
+            let Ok((mut socket, _)) = listener.accept() else {
+                return received;
+            };
+
+            let mut buffer = [0u8; 4096];
+            if socket.read(&mut buffer).is_ok_and(|read| read > 0) {
+                received += 1;
+            }
+
+            if index > 0 {
+                let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok");
+                let _ = socket.flush();
+            }
+        }
+
+        received
+    });
+
+    (format!("http://{address}/"), handle)
+}
+
+/// A `POST` without a body must not be replayed: the upstream may already
+/// have acted on the first attempt (ADR-0017).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bodyless_post_is_not_replayed() {
+    let (upstream, backend) = receives_then_drops(1);
+    let (address, state) = start(config(&upstream)).await;
+
+    let response = client()
+        .post(format!("http://{address}/api/charge"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(
+        response.status(),
+        502,
+        "the failure is reported, not hidden"
+    );
+    assert_eq!(state.upstream().retries(), 0);
+    assert_eq!(
+        backend.join().expect("the backend thread ends"),
+        1,
+        "the upstream must receive the request exactly once"
+    );
+}
+
+/// An idempotent write is still recovered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bodyless_delete_is_retried_once() {
+    let (upstream, backend) = receives_then_drops(2);
+    let (address, state) = start(config(&upstream)).await;
+
+    let response = client()
+        .delete(format!("http://{address}/api/users/7"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 200);
+    assert_eq!(state.upstream().retries(), 1);
+    assert_eq!(backend.join().expect("the backend thread ends"), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -799,6 +799,21 @@ fn caused_by_body_limit(error: &reqwest::Error) -> bool {
     false
 }
 
+/// Returns `true` when the upstream request failed because the client's own
+/// body did: the client is gone, so this is not an upstream failure.
+fn caused_by_client_abort(error: &reqwest::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+
+    while let Some(current) = source {
+        if current.downcast_ref::<body::BodyAborted>().is_some() {
+            return true;
+        }
+        source = current.source();
+    }
+
+    false
+}
+
 /// True when the request carries no body, so it can be rebuilt for a retry.
 fn is_bodyless(headers: &axum::http::HeaderMap) -> bool {
     if headers.contains_key(axum::http::header::TRANSFER_ENCODING) {
@@ -815,6 +830,19 @@ fn is_bodyless(headers: &axum::http::HeaderMap) -> bool {
             .unwrap_or(false),
         None => true,
     }
+}
+
+/// True for methods whose repetition has the same effect as one request.
+///
+/// These are the idempotent methods of RFC 9110 section 9.2.2 that a route
+/// can carry. `POST` and `PATCH` are not among them: the upstream may have
+/// acted on the first attempt even though no response arrived, so replaying
+/// one could perform the action twice.
+fn is_idempotent(method: &Method) -> bool {
+    matches!(
+        *method,
+        Method::GET | Method::HEAD | Method::OPTIONS | Method::PUT | Method::DELETE
+    )
 }
 
 /// True for the error class a stale pooled connection produces.
@@ -880,7 +908,9 @@ async fn forward(
     };
 
     let (parts, body) = request.into_parts();
-    let bodyless = is_bodyless(&parts.headers);
+    // A retry replays the request, so it needs both: nothing to re-send, and
+    // a method that is safe to repeat (ADR-0017).
+    let replayable = is_bodyless(&parts.headers) && is_idempotent(&parts.method);
     let context = forwarding::ForwardContext {
         target: &upstream.url,
         peer,
@@ -909,7 +939,18 @@ async fn forward(
         let http_request = builder
             .body(forwarding::stream_body(limited))
             .map_err(|_| GatewayError::BadRequest)?;
-        reqwest::Request::try_from(http_request).map_err(|_| GatewayError::Internal)
+        let request =
+            reqwest::Request::try_from(http_request).map_err(|_| GatewayError::Internal)?;
+
+        // The route was chosen on `path`. The client library re-parses the
+        // target, and must not have turned it into a different path: if it
+        // would, the request is refused rather than forwarded somewhere the
+        // route decision did not cover.
+        if request.url().path() != path.as_str() {
+            return Err(GatewayError::BadRequest);
+        }
+
+        Ok(request)
     };
 
     // The permits live until the response body finishes, not just until the
@@ -940,9 +981,9 @@ async fn forward(
 
         match state.upstream().execute(request).await {
             Ok(response) => break Ok((response, retried)),
-            // At most one retry, only for a bodyless request that failed
-            // before any response byte: see ADR-0012.
-            Err(error) if !retried && bodyless && is_retryable_stale(&error) => {
+            // At most one retry, only for a bodyless idempotent request that
+            // failed before any response byte: see ADR-0012 and ADR-0017.
+            Err(error) if !retried && replayable && is_retryable_stale(&error) => {
                 retried = true;
                 state.upstream().record_retry();
                 state.counters().record_retry();
@@ -998,6 +1039,11 @@ async fn forward(
         Err(forwarding::UpstreamError::Transport(error)) if caused_by_body_limit(&error) => (
             GatewayError::PayloadTooLarge.response(request_id),
             "payload_too_large",
+        ),
+        // The response is unlikely to be read; the outcome is what matters.
+        Err(forwarding::UpstreamError::Transport(error)) if caused_by_client_abort(&error) => (
+            GatewayError::BadRequest.response(request_id),
+            "client_abort",
         ),
         Err(forwarding::UpstreamError::Connect(_)) => (
             GatewayError::Upstream.response(request_id),

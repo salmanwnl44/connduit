@@ -11,6 +11,12 @@
 //! Encoded separators are refused rather than decoded: `%2F` and `%5C` would
 //! change segment boundaries after decoding, and `%00` is a NUL smuggled through
 //! the parser. Invalid percent encoding is refused for the same reason.
+//!
+//! An encoded dot is the one sequence that **is** decoded. `%2E` is an
+//! unreserved character, so `%2E%2E` and `..` are the same segment (RFC 3986
+//! section 6.2.2.2), and URL libraries downstream of the gateway resolve it as
+//! one. Leaving it encoded would let the route be chosen on one path and the
+//! upstream be sent another, so it is decoded before dot segments are removed.
 
 use std::fmt;
 
@@ -55,7 +61,7 @@ impl NormalizedPath {
 
         check_bytes(raw)?;
 
-        Ok(Self(remove_dot_segments(raw)))
+        Ok(Self(remove_dot_segments(&decode_dots(raw))))
     }
 
     /// The normalized path, always beginning with `/`.
@@ -139,6 +145,18 @@ fn check_bytes(path: &str) -> Result<(), PathError> {
     Ok(())
 }
 
+/// Replaces every `%2E` / `%2e` with `.`.
+///
+/// `check_bytes` has already validated the percent encoding, so a `%` is always
+/// followed by two hexadecimal digits.
+fn decode_dots(path: &str) -> std::borrow::Cow<'_, str> {
+    if !path.contains("%2E") && !path.contains("%2e") {
+        return std::borrow::Cow::Borrowed(path);
+    }
+
+    std::borrow::Cow::Owned(path.replace("%2E", ".").replace("%2e", "."))
+}
+
 fn hex_value(byte: u8) -> Option<u8> {
     match byte {
         b'0'..=b'9' => Some(byte - b'0'),
@@ -219,7 +237,16 @@ mod tests {
         ("/..", "/"),
         ("/a/b/../c", "/a/c"),
         ("/api/users/7", "/api/users/7"),
-        ("/a/%2E%2E/b", "/a/%2E%2E/b"),
+        // An encoded dot is a dot: these must resolve exactly like `..` and `.`.
+        ("/a/%2E%2E/b", "/b"),
+        ("/a/%2e%2e/b", "/b"),
+        ("/a/.%2e/b", "/b"),
+        ("/a/%2E./b", "/b"),
+        ("/a/%2e/b", "/a/b"),
+        ("/a/b/%2e%2e", "/a/"),
+        ("/%2e%2e/%2e%2e/a", "/a"),
+        ("/a/file%2Etxt", "/a/file.txt"),
+        ("/a/%2e%2e%2e/b", "/a/.../b"),
         ("//a", "//a"),
     ];
 
@@ -323,11 +350,12 @@ mod tests {
         }
 
         /// A normalized path always begins with `/` and never contains a
-        /// resolvable dot segment.
+        /// resolvable dot segment, in either spelling.
         #[test]
         fn normalization_removes_dot_segments(raw in path_strategy()) {
             if let Ok(path) = NormalizedPath::parse(&raw) {
                 prop_assert!(path.as_str().starts_with('/'));
+                prop_assert!(!path.as_str().to_ascii_lowercase().contains("%2e"));
 
                 for segment in path.as_str().split('/') {
                     prop_assert_ne!(segment, ".");
@@ -339,7 +367,7 @@ mod tests {
 
     fn path_strategy() -> impl Strategy<Value = String> {
         proptest::collection::vec(
-            proptest::sample::select(&['/', '.', 'a', 'b', '%', '2', 'F', 'f'][..]),
+            proptest::sample::select(&['/', '.', 'a', 'b', '%', '2', 'F', 'f', 'E', 'e'][..]),
             0..12,
         )
         .prop_map(|characters| {

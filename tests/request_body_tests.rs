@@ -238,3 +238,77 @@ async fn a_get_request_body_is_forwarded_not_dropped() {
     assert!(head.contains("content-length: 5"), "got: {head}");
     assert_eq!(body, "hello");
 }
+
+/// Sends the head and the first bytes of an upload, then closes the socket.
+async fn abandon_upload(address: SocketAddr, request: &'static [u8]) {
+    tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .write_all(request)
+            .expect("write the partial request");
+        socket.flush().expect("flush");
+        // Dropping the socket closes it with the body incomplete.
+    })
+    .await
+    .expect("the blocking client completes");
+}
+
+/// Waits for the upstream to record a request, without a fixed sleep.
+async fn recorded(upstream: &MockUpstream) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(request) = upstream.requests().first() {
+            return request.clone();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the upstream never saw the request"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A chunked upload the client abandons must reach the upstream as an aborted
+/// request: without the terminating chunk, so it cannot be mistaken for a
+/// complete body.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_abandoned_chunked_upload_is_not_completed_upstream() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url())).await;
+
+    abandon_upload(
+        address,
+        b"POST /api/users HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+    )
+    .await;
+
+    let forwarded = recorded(&upstream).await;
+    assert!(
+        !forwarded.ends_with("0\r\n\r\n"),
+        "the upstream must not see a terminating chunk: {forwarded:?}"
+    );
+}
+
+/// The same for a declared length: the upstream is told the full length and
+/// receives fewer bytes, so it can tell the body is short.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_abandoned_fixed_length_upload_is_not_completed_upstream() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url())).await;
+
+    abandon_upload(
+        address,
+        b"POST /api/users HTTP/1.1\r\nHost: test\r\nContent-Length: 100\r\n\r\nhello",
+    )
+    .await;
+
+    let forwarded = recorded(&upstream).await;
+    let (head, body) = forwarded
+        .split_once("\r\n\r\n")
+        .expect("the recorded request has a head");
+    assert!(
+        head.to_ascii_lowercase().contains("content-length: 100"),
+        "the declared length is forwarded: {head}"
+    );
+    assert!(body.len() < 100, "the body is short: {} bytes", body.len());
+}

@@ -81,6 +81,7 @@ A good ADR can be read in five minutes and still explain the trade-off a year la
 | [0002](0002-ai-assisted-development-governance.md) | Govern AI-assisted development | Accepted | 2026-11-26 |
 | [0003](0003-specification-before-implementation.md) | Specification before implementation | Accepted | 2026-11-26 |
 | [0004](0004-rust-toolchain-baseline.md) | Adopt Rust 2024 edition, MSRV 1.85, and a stable toolchain | Accepted | 2026-11-26 |
+| [0017](0017-retry-only-idempotent-methods.md) | The stale-connection retry applies only to idempotent methods | Accepted | 2026-12-05 |
 | [0016](0016-npm-latest-dist-tag.md) | Publish npm packages to the `latest` dist-tag before 1.0 | Accepted | 2026-12-05 |
 | [0015](0015-preserve-content-length.md) | Forward a declared `Content-Length` when the body is relayed unchanged | Accepted | 2026-12-05 |
 | [0014](0014-content-length-with-transfer-encoding.md) | `Content-Length` with `Transfer-Encoding` is resolved, not rejected | Accepted | 2026-12-05 |
