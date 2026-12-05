@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Windows x64 is a Tier 1 platform from this version (ADR-0018). Windows is a release target again; v0.1.0 had none.
 - The `Dockerfile` builds with the stable toolchain, like the release archives, and no longer advertises the admin port. The documents state that no container image is published; the CI smoke test now forwards a request through the container (#212).
 - The release workflow runs the full gate (format, lints, tests, dependency policy, launcher tests) and requires the tag to be on `main` before it builds or publishes anything; CI runs on `main` are no longer cancelled by a later push (#208).
 - A declared `Content-Length` is forwarded in both directions when it is unambiguous, instead of re-framing every body as chunked. `HEAD` responses keep their length, fixed-length uploads reach origins that do not accept chunked bodies, and a `GET` request with a body is forwarded with it (ADR-0015, #203).

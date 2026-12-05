@@ -12,10 +12,16 @@
 | Linux ARM64 (glibc) | `aarch64-unknown-linux-gnu` | `.tar.gz` | Build |
 | Linux x64 (musl) | `x86_64-unknown-linux-musl` | `.tar.gz` | Build |
 | macOS ARM64 | `aarch64-apple-darwin` | `.tar.gz` | Test (macos-latest), Build |
-| Windows x64 | `x86_64-pc-windows-msvc` | **none** | Test (windows-latest) only |
+| Windows x64 | `x86_64-pc-windows-msvc` | none in v0.1.0; `.zip` from v0.2.0 | Test (windows-latest), including the process test |
 
-Windows is not a v0.1.0 release target (ADR-0006/D2). CI still builds and tests
-it as a portability signal; no Windows artefact is published.
+Windows x64 is a Tier 1 target from v0.2.0 (ADR-0018). The code is on `main`:
+the full suite runs on Windows in a required job, and
+`tests/windows_process_tests.rs` starts the built binary, forwards a request,
+sends `CTRL_BREAK`, and asserts a drained exit 0. v0.1.0 has no Windows
+artefact; the first one ships with v0.2.0.
+
+Not supported on Windows: running as a service (there is no Service Control
+Manager integration), ARM64, and a Windows container image.
 
 macOS x64 is not built: Tier 1 is Apple Silicon.
 
@@ -34,6 +40,7 @@ macOS x64 is not built: Tier 1 is Apple Silicon.
 | Linux x64 (musl) | [`@connduit/linux-x64-musl`](https://www.npmjs.com/package/@connduit/linux-x64-musl) |
 | Linux ARM64 (glibc) | [`@connduit/linux-arm64-gnu`](https://www.npmjs.com/package/@connduit/linux-arm64-gnu) |
 | macOS ARM64 | [`@connduit/darwin-arm64`](https://www.npmjs.com/package/@connduit/darwin-arm64) |
+| Windows x64 | `@connduit/win32-x64-msvc`, first published with v0.2.0 |
 
 The launcher selects by `process.platform`, `process.arch`, and glibc/musl
 detection. Unsupported platforms get a non-zero exit and the supported list.
