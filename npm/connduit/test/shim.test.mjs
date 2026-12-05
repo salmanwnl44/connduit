@@ -28,7 +28,7 @@ assert.equal(packageFor("linux", "x64", true), "@connduit/linux-x64-musl");
 });
 
 test("unsupported platforms have no package", () => {
-  assert.equal(packageFor("win32", "x64"), null, "Windows is not a v0.1 target");
+  assert.equal(packageFor("win32", "x64"), "@connduit/win32-x64-msvc");
   assert.equal(packageFor("darwin", "x64"), null, "macOS x64 is not Tier 1");
 });
 

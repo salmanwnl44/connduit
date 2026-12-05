@@ -1,0 +1,20 @@
+{
+  "name": "@connduit/win32-x64-msvc",
+  "version": "0.1.0",
+  "description": "Connduit binary for Windows x64",
+  "license": "MIT",
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "files": ["connduit.exe"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/salmanwnl44/connduit.git"
+  },
+  "homepage": "https://github.com/salmanwnl44/connduit/releases",
+  "bugs": {
+    "url": "https://github.com/salmanwnl44/connduit/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

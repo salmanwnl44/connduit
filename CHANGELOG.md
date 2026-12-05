@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- npm: `@connduit/win32-x64-msvc` carries the Windows binary and the launcher selects it. On Windows the launcher does not forward signals; the console delivers Ctrl+C and Ctrl+Break to the gateway, which drains (#255).
 - Releases include a Windows x64 archive, `connduit-<tag>-x86_64-pc-windows-msvc.zip`, with checksums and build provenance (#254).
 - Windows: the connection limit is checked against a fixed ceiling of `1000000` instead of the Unix descriptor floor, because Windows has no `RLIMIT_NOFILE`. CRLF configuration files and Windows paths in diagnostics are covered by tests (#253).
 - Windows: `CTRL_BREAK`, console close, and system shutdown start the same bounded drain as Ctrl+C. `CTRL_BREAK` is the event a supervisor sends to a process group, so it stands in for `SIGTERM` (ADR-0018, #251).
