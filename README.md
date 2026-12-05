@@ -39,7 +39,7 @@ exact artefacts are in the
 - Bounded in-flight capacity, globally and per upstream, answered with `503` and
   `Retry-After`.
 - A request-body cap enforced before forwarding and again while streaming.
-- One stale-connection retry for requests without a body.
+- One stale-connection retry for idempotent requests without a body.
 - `/livez`, `/readyz`, and `/stats` on the admin listener, backed by bounded
   counters.
 - One structured JSON log event per request, correlated with `X-Request-Id`.

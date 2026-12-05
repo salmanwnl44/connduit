@@ -832,6 +832,19 @@ fn is_bodyless(headers: &axum::http::HeaderMap) -> bool {
     }
 }
 
+/// True for methods whose repetition has the same effect as one request.
+///
+/// These are the idempotent methods of RFC 9110 section 9.2.2 that a route
+/// can carry. `POST` and `PATCH` are not among them: the upstream may have
+/// acted on the first attempt even though no response arrived, so replaying
+/// one could perform the action twice.
+fn is_idempotent(method: &Method) -> bool {
+    matches!(
+        *method,
+        Method::GET | Method::HEAD | Method::OPTIONS | Method::PUT | Method::DELETE
+    )
+}
+
 /// True for the error class a stale pooled connection produces.
 ///
 /// A timeout is a slow upstream, a connect failure is an unreachable one, and
@@ -895,7 +908,9 @@ async fn forward(
     };
 
     let (parts, body) = request.into_parts();
-    let bodyless = is_bodyless(&parts.headers);
+    // A retry replays the request, so it needs both: nothing to re-send, and
+    // a method that is safe to repeat (ADR-0017).
+    let replayable = is_bodyless(&parts.headers) && is_idempotent(&parts.method);
     let context = forwarding::ForwardContext {
         target: &upstream.url,
         peer,
@@ -966,9 +981,9 @@ async fn forward(
 
         match state.upstream().execute(request).await {
             Ok(response) => break Ok((response, retried)),
-            // At most one retry, only for a bodyless request that failed
-            // before any response byte: see ADR-0012.
-            Err(error) if !retried && bodyless && is_retryable_stale(&error) => {
+            // At most one retry, only for a bodyless idempotent request that
+            // failed before any response byte: see ADR-0012 and ADR-0017.
+            Err(error) if !retried && replayable && is_retryable_stale(&error) => {
                 retried = true;
                 state.upstream().record_retry();
                 state.counters().record_retry();
