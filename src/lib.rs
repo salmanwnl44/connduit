@@ -909,7 +909,18 @@ async fn forward(
         let http_request = builder
             .body(forwarding::stream_body(limited))
             .map_err(|_| GatewayError::BadRequest)?;
-        reqwest::Request::try_from(http_request).map_err(|_| GatewayError::Internal)
+        let request =
+            reqwest::Request::try_from(http_request).map_err(|_| GatewayError::Internal)?;
+
+        // The route was chosen on `path`. The client library re-parses the
+        // target, and must not have turned it into a different path: if it
+        // would, the request is refused rather than forwarded somewhere the
+        // route decision did not cover.
+        if request.url().path() != path.as_str() {
+            return Err(GatewayError::BadRequest);
+        }
+
+        Ok(request)
     };
 
     // The permits live until the response body finishes, not just until the

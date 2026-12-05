@@ -30,9 +30,18 @@ route: the unnormalized path would be a 404, and the upstream records
 | `/../a` | `/a` | traversal cannot climb above the root |
 | `/a//b` | `/a//b` | repeated slashes are **not** merged |
 | `/api/us%65rs` | `/api/us%65rs` | percent-encoding is not decoded |
+| `/a/%2E%2E/b`, `/a/.%2e/b` | `/b` | an encoded dot is a dot |
+| `/a/v1%2E2` | `/a/v1.2` | the same rule inside a segment |
 
-Resolution follows RFC 3986 §5.2.4. It operates on the still-encoded path, so
-`%2E%2E` is not treated as `..`; the gateway forwards it unchanged.
+Resolution follows RFC 3986 §5.2.4. The one sequence decoded first is `%2E`:
+a dot is an unreserved character, so `%2E%2E` and `..` are the same segment,
+and URL libraries resolve it as one. Decoding it before dot segments are
+removed keeps the route decision and the forwarded path identical.
+
+As a second guarantee, forwarding compares the path the HTTP client will send
+with the normalized path and answers `400` if they differ. That refuses raw
+characters a URI may not carry unencoded (`{`, `}`, `^`, `` ` ``, `"`, `<`,
+`>`); the same characters percent-encoded are forwarded as written.
 
 ## Refused forms
 
@@ -44,6 +53,7 @@ Resolution follows RFC 3986 §5.2.4. It operates on the still-encoded path, so
 | `%00` | 400 | NUL smuggled past the parser |
 | raw NUL or `\` | 400 | not permitted in a path |
 | `%` without two hex digits | 400 | invalid percent encoding |
+| raw `{`, `}`, `^`, `` ` ``, `"`, `<`, `>` | 400 | the client library would re-encode them |
 
 The query string is never normalized or decoded. `?x=%2F` is forwarded as
 written.

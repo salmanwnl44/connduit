@@ -138,8 +138,9 @@ sets `preserve_host = true`. `X-Forwarded-For`, `X-Forwarded-Proto`, and
 `X-Forwarded-*` values are replaced unless the peer is a trusted proxy.
 
 Paths are normalized once, before routing, and the same value is forwarded: dot
-segments are resolved, repeated slashes are preserved, and `%2F`, `%5C`, NUL, or
-invalid percent encoding is refused with `400`. See
+segments are resolved in both spellings (`..` and `%2E%2E`), repeated slashes
+are preserved, and `%2F`, `%5C`, NUL, or invalid percent encoding is refused
+with `400`. See
 [`docs/operations/PATH_NORMALIZATION.md`](docs/operations/PATH_NORMALIZATION.md).
 
 ## Not in this version

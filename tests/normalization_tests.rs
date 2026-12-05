@@ -204,3 +204,75 @@ async fn every_refused_form_is_a_400_before_forwarding() {
         "a refused path must never reach the upstream"
     );
 }
+
+/// An encoded dot is a dot. A request whose encoded dot segments climb out of
+/// the route's prefix must be routed on where it actually points, so here it
+/// matches no route and never reaches the upstream.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn encoded_dot_segments_cannot_leave_the_matched_route() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), "/api/users")).await;
+
+    for path in [
+        "/api/users/%2e%2e/%2e%2e/admin",
+        "/api/users/%2E%2E/%2E%2E/admin",
+        "/api/users/.%2e/.%2E/admin",
+        "/api/users/%2e%2e/secrets",
+    ] {
+        let response = exchange(address, get(path)).await;
+        assert!(
+            response.starts_with("HTTP/1.1 404"),
+            "{path} points outside the route and must not match it, got: {response}"
+        );
+    }
+
+    assert!(
+        upstream.requests().is_empty(),
+        "nothing outside the route may reach the upstream: {:?}",
+        upstream.requests()
+    );
+}
+
+/// The path the upstream receives is the path the route was chosen on, for
+/// every spelling of a dot segment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_upstream_receives_exactly_the_path_that_was_routed() {
+    for (raw, forwarded) in [
+        ("/api/users/7/%2e%2e/8", "/api/users/8"),
+        ("/api/users/%2e/7", "/api/users/7"),
+        ("/api/x/%2E%2E/users/7", "/api/users/7"),
+        ("/api/users/v1%2E2", "/api/users/v1.2"),
+    ] {
+        let upstream = MockUpstream::builder().body("ok").start();
+        let address = start(config(&upstream.url(), "/api/users")).await;
+
+        let response = exchange(address, get(raw)).await;
+        assert!(response.starts_with("HTTP/1.1 200"), "{raw}: {response}");
+
+        let requests = upstream.requests();
+        assert!(
+            requests[0].starts_with(&format!("GET {forwarded} HTTP/1.1")),
+            "{raw} must be forwarded as {forwarded}, got: {}",
+            requests[0]
+        );
+    }
+}
+
+/// Characters a URI may not carry unencoded are refused: the client library
+/// would re-encode them, and the forwarded path would no longer be the routed
+/// one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_path_the_client_library_would_rewrite_is_refused() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), "/api/users")).await;
+
+    for path in ["/api/users/{id}", "/api/users/a^b", "/api/users/a`b"] {
+        let response = exchange(address, get(path)).await;
+        assert!(
+            response.starts_with("HTTP/1.1 400"),
+            "{path} must be refused, got: {response}"
+        );
+    }
+
+    assert!(upstream.requests().is_empty());
+}
