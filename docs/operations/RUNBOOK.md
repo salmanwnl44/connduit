@@ -119,6 +119,19 @@ Over the bound the process exits non-zero with
 
 A load balancer should stop sending traffic when `/readyz` returns 503.
 
+### Idle deadlines
+
+`read_idle` and `write_idle` run only while the gateway is actually waiting on
+the client socket (`src/idle.rs`):
+
+| Situation | Bound |
+|---|---|
+| A write to the client makes no progress | `write_idle`, then the connection is aborted |
+| The client stalls while sending a request body | `read_idle` |
+| A response is streaming and no byte moves in either direction | `read_idle` |
+| A keep-alive connection waits for its next request | closed after `read_idle` |
+| The gateway waits for upstream response headers | `upstream_ttfb`; `read_idle` is suspended |
+
 ---
 
 ## 6. Counters and alerting
