@@ -1097,7 +1097,8 @@ support justify it.
 -   Publish root and platform packages in lockstep.
 -   Attach checksums and build provenance to GitHub releases.
 -   Published package versions are immutable.
--   Pre-1.0 releases use the `next` dist-tag.
+-   Releases use the `latest` dist-tag; pre-releases of a version use
+    `next` (ADR-0016).
 -   A checksum stored beside a binary in the same package is not an
     independent trust mechanism.
 

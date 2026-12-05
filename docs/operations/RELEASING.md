@@ -119,6 +119,15 @@ cannot be published. When the only difference between `main` and such a tag is
 crate metadata and documentation, dispatch with `ref=main`; the version in
 `Cargo.toml` must still match the release being published.
 
+## npm dist-tag
+
+Releases are published with `--tag latest` (ADR-0016). A pre-release such as
+`0.2.0-rc.1` must be published with `--tag next` instead, so a plain
+`npm install` never delivers it.
+
+Both publish steps skip a version that is already on the registry, so a
+release whose npm job failed part-way can simply be re-run.
+
 ## Recovering a failed npm step
 
 The platform packages and the launcher publish separately. If the launcher

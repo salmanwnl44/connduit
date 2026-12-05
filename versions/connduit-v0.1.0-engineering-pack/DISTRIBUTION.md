@@ -4,7 +4,7 @@
 
 1. GitHub release binaries: primary direct-install channel.
 2. Container image: primary server-deployment channel.
-3. npm: developer-convenience channel, released on the `next` dist-tag before stable 1.0.
+3. npm: developer-convenience channel. Releases go to the `latest` dist-tag; only pre-releases of a version use `next` (ADR-0016).
 
 ## One implementation
 
