@@ -39,7 +39,7 @@ reports its line.
 | Rule | Rejected when | Field path |
 |---|---|---|
 | Version | `version != 2`; `1` gets the migration pointer | `version` |
-| Listener count | none, or more than one in v0.1.0 | `listeners` |
+| Listener count | none, or more than one | `listeners` |
 | Listener name | empty or duplicated | `listeners[i].name` |
 | Listener address | not `host:port`, or port `0` | `listeners[i].address` |
 | Listener certificate | file missing, not a regular file, over 1 MiB, or holding no PEM certificate | `listeners[i].tls.certificate` |

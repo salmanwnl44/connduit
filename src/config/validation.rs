@@ -321,7 +321,7 @@ fn validate_listeners(
     if config.listeners.len() > 1 {
         errors.push(ValidationError::new(
             "listeners",
-            "only one listener is supported in v0.1.0",
+            "only one listener is supported",
         ));
     }
 
@@ -592,7 +592,7 @@ fn validate_upstreams(
         if upstream.targets.len() != 1 {
             errors.push(ValidationError::new(
                 format!("upstreams[{index}].targets"),
-                "exactly one target is supported in v0.1.0",
+                "exactly one target is supported",
             ));
         }
 

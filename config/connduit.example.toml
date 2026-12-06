@@ -1,11 +1,15 @@
-# Connduit v0.1.0 example configuration.
+# Connduit v0.2.0 example configuration.
 #
 # Copy this file and edit it. There is no default path and no environment
 # interpolation: the process reads exactly the file passed to --config.
 #
 # Contract: https://github.com/salmanwnl44/connduit
-#   docs live in versions/connduit-v0.1.0-engineering-pack/CONFIGURATION.md
+#   fields:  versions/connduit-v0.1.0-engineering-pack/CONFIGURATION.md
+#   TLS:     versions/connduit-v0.2.0-engineering-pack/TLS.md
+#   rules:   docs/operations/CONFIG_VALIDATION.md
+#   a complete worked deployment: examples/storefront/
 #
+# Upgrading from v0.1.0? See docs/operations/migration-v0.1.0-to-v0.2.0.md.
 # Upgrading from v0.0.1? See docs/operations/migration-v0.0.1-to-v0.1.0.md.
 # Version 1 files are rejected with a pointer to that guide.
 

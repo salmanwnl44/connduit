@@ -176,6 +176,11 @@ certificate problem; test with `openssl s_client -connect host:port`.
 For `https` upstreams, a certificate or handshake problem is the
 `upstream_tls` outcome; see section 7.7.
 
+Testing a listener that uses a private CA from Windows: the bundled `curl`
+uses Schannel, which checks certificate revocation. A private CA usually
+publishes no revocation list, and the request then fails without printing
+anything. Use `curl --ssl-no-revoke --cacert ca.pem ...`.
+
 ---
 
 ## 6. Counters and alerting
@@ -268,6 +273,12 @@ the target URL, and whether a private CA needs a `ca_file`.
 
 1. Confirm the target URL and resolution (`upstream_connect` includes DNS).
 2. Check `timeouts.upstream_connect` and `timeouts.upstream_ttfb`.
+   On Windows a refused connection takes about two seconds to fail, because
+   the operating system retries before it reports the refusal. With either
+   deadline at or below that, an upstream that is simply down is reported as
+   `504` (`upstream_connect_timeout` or `upstream_timeout`) instead of
+   `502 upstream_connect`. On Linux and macOS the refusal is immediate. Read
+   the three outcomes together when diagnosing a dead upstream.
 3. The gateway does not retry timeouts or connect failures; a retry only
    applies to one stale pooled connection.
 
