@@ -287,3 +287,73 @@ async fn a_stalled_handshake_is_closed_at_the_deadline_and_releases_its_permit()
         .expect("the only permit was released");
     assert_eq!(response.status(), 200);
 }
+
+/// A `413` sent while the body is still arriving must reach a TLS client.
+///
+/// The gateway answers as soon as the cap is passed and closes. Without a
+/// lingering close the rest of the body is unread at that moment, the
+/// operating system resets the connection, and the client loses the response
+/// it had not read yet. The client here writes the whole body first and reads
+/// afterwards, which is the order that loses it. Repeated, because the loss is
+/// a race.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_413_reaches_a_tls_client_that_is_still_sending() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let identity = Identity::new("linger");
+    let upstream = MockUpstream::builder().body("ok").connections(64).start();
+    let mut config = config(&upstream.url(), &identity, Duration::from_secs(10));
+    config.limits.max_request_body = 1024;
+    config.routes[0].methods.push(Method::POST);
+    let address = start(config).await;
+
+    let mut store = rustls::RootCertStore::empty();
+    store
+        .add(identity.certificate.clone())
+        .expect("the certificate is a root");
+    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("the provider supports the default protocol versions")
+    .with_root_certificates(store)
+    .with_no_client_auth();
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(tls));
+
+    // 2 MiB in 64 KiB chunks against a 1 KiB cap.
+    let chunk = format!("10000\r\n{}\r\n", "x".repeat(0x1_0000));
+    let mut request =
+        b"POST /api/users HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+    for _ in 0..32 {
+        request.extend_from_slice(chunk.as_bytes());
+    }
+    request.extend_from_slice(b"0\r\n\r\n");
+
+    for attempt in 0..20 {
+        let socket = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("connect");
+        let name = rustls::pki_types::ServerName::try_from("localhost").expect("a valid name");
+        let mut stream = connector
+            .connect(name, socket)
+            .await
+            .expect("the handshake completes");
+
+        // The gateway may close while this is in progress; what matters is
+        // what can be read afterwards.
+        let _ = stream.write_all(&request).await;
+        let _ = stream.flush().await;
+
+        let mut response = Vec::new();
+        let _ =
+            tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut response)).await;
+        let response = String::from_utf8_lossy(&response);
+
+        assert!(
+            response.starts_with("HTTP/1.1 413"),
+            "attempt {attempt}: the 413 was lost, got: {:?}",
+            response.chars().take(120).collect::<String>()
+        );
+    }
+}

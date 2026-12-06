@@ -24,6 +24,7 @@
 //! pending read is the keep-alive wait, so an idle connection is closed after
 //! `read_idle`.
 
+use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -298,13 +299,38 @@ fn due(start: Instant, idle: Duration) -> Instant {
         .unwrap_or_else(|| start.checked_add(FAR).unwrap_or(start))
 }
 
+/// How long a closing connection keeps reading what the client still sends.
+///
+/// Closing a socket with unread inbound data makes the operating system reset
+/// the connection, and a reset can destroy a response the client has not read
+/// yet. That is the situation after an early answer such as a `413` sent while
+/// the body is still arriving. So after the write side is shut down, inbound
+/// bytes are read and discarded until the client closes or this much time has
+/// passed. The bound is short and fixed: it gives the client time to read the
+/// response, not a way to hold the connection open.
+pub const LINGER: Duration = Duration::from_secs(1);
+
+/// Where a connection is in its shutdown.
+#[derive(Debug)]
+enum Closing {
+    /// Still open, or the write side is not shut down yet.
+    Open,
+    /// The write side is shut; inbound bytes are discarded until the deadline.
+    Lingering(Pin<Box<tokio::time::Sleep>>),
+    /// Nothing more to do.
+    Done,
+}
+
 /// Wraps a stream and aborts a read or write that stays idle too long.
+///
+/// Shutting the stream down also lingers for up to [`LINGER`]; see there.
 #[derive(Debug)]
 pub struct IdleTimeoutStream<S> {
     inner: S,
     read: IdleTimer,
     write: IdleTimer,
     gate: ReadIdleGate,
+    closing: Closing,
 }
 
 impl<S> IdleTimeoutStream<S> {
@@ -316,6 +342,7 @@ impl<S> IdleTimeoutStream<S> {
             read: IdleTimer::new(read_idle),
             write: IdleTimer::new(write_idle),
             gate,
+            closing: Closing::Open,
         }
     }
 
@@ -367,7 +394,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for IdleTimeoutStream<S> {
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
     fn poll_write(
         self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -390,10 +417,54 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
         this.after_write(cx, result)
     }
 
+    /// Shuts the write side down, then lingers: see [`LINGER`].
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
-        let result = Pin::new(&mut this.inner).poll_shutdown(cx);
-        this.after_write(cx, result)
+
+        if matches!(this.closing, Closing::Open) {
+            let result = Pin::new(&mut this.inner).poll_shutdown(cx);
+            match this.after_write(cx, result) {
+                Poll::Ready(Ok(())) => {
+                    this.closing = Closing::Lingering(Box::pin(tokio::time::sleep(LINGER)));
+                }
+                Poll::Ready(Err(error)) => {
+                    this.closing = Closing::Done;
+                    return Poll::Ready(Err(error));
+                }
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+
+        if let Closing::Lingering(deadline) = &mut this.closing {
+            let mut scratch = [0u8; 4096];
+
+            loop {
+                let mut buffer = ReadBuf::new(&mut scratch);
+                match Pin::new(&mut this.inner).poll_read(cx, &mut buffer) {
+                    // More of a request nobody will read: discard it.
+                    Poll::Ready(Ok(())) if !buffer.filled().is_empty() => {
+                        // A client that never stops sending must not keep
+                        // this loop from seeing the deadline.
+                        if deadline.as_mut().poll(cx).is_ready() {
+                            break;
+                        }
+                    }
+                    // The client closed, or the connection failed: either
+                    // way there is nothing left to protect.
+                    Poll::Ready(_) => break,
+                    Poll::Pending => {
+                        if deadline.as_mut().poll(cx).is_ready() {
+                            break;
+                        }
+                        return Poll::Pending;
+                    }
+                }
+            }
+
+            this.closing = Closing::Done;
+        }
+
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -404,7 +475,7 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
-    use super::{IdleStream, IdleTimeoutStream, ReadIdleGate};
+    use super::{IdleStream, IdleTimeoutStream, LINGER, ReadIdleGate};
 
     const IDLE: Duration = Duration::from_secs(30);
     const LONG: Duration = Duration::from_secs(3600);
@@ -605,5 +676,87 @@ mod tests {
             .await
             .expect_err("after the response the keep-alive wait is bounded");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    /// After shutdown the stream keeps reading until the client closes.
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_discards_inbound_bytes_until_the_peer_closes() {
+        let (input, mut peer) = duplex(64);
+        let mut stream = IdleTimeoutStream::new(input, LONG, LONG, ReadIdleGate::new());
+        let started = tokio::time::Instant::now();
+
+        let client = tokio::spawn(async move {
+            // More than the pipe holds: it only completes if it is drained.
+            peer.write_all(&[b'x'; 1024])
+                .await
+                .expect("the gateway keeps reading");
+            drop(peer);
+        });
+
+        stream.shutdown().await.expect("shutdown completes");
+
+        client.await.expect("the client finished writing");
+        assert!(
+            started.elapsed() < LINGER,
+            "a client that closes ends the linger early"
+        );
+    }
+
+    /// A client that neither sends nor closes is released at the bound.
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_stops_lingering_at_the_bound() {
+        let (input, _peer) = duplex(64);
+        let mut stream = IdleTimeoutStream::new(input, LONG, LONG, ReadIdleGate::new());
+        let started = tokio::time::Instant::now();
+
+        stream.shutdown().await.expect("shutdown completes");
+
+        assert_eq!(started.elapsed(), LINGER);
+    }
+
+    /// A client that never stops sending cannot hold the connection open.
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_is_bounded_against_a_client_that_keeps_sending() {
+        let (input, mut peer) = duplex(64);
+        let mut stream = IdleTimeoutStream::new(input, LONG, LONG, ReadIdleGate::new());
+        let started = tokio::time::Instant::now();
+
+        let client = tokio::spawn(async move {
+            // One small write every 10 ms, for far longer than the bound.
+            for _ in 0..1000 {
+                if peer.write_all(b"more").await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        stream.shutdown().await.expect("shutdown completes");
+
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= LINGER && elapsed < LINGER + Duration::from_millis(100),
+            "the linger must end at its bound, took {elapsed:?}"
+        );
+        client.abort();
+    }
+
+    /// A second call after the linger is finished returns at once.
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_lingers_only_once() {
+        let (input, _peer) = duplex(64);
+        let mut stream = IdleTimeoutStream::new(input, LONG, LONG, ReadIdleGate::new());
+
+        stream
+            .shutdown()
+            .await
+            .expect("the first shutdown completes");
+        let started = tokio::time::Instant::now();
+        stream
+            .shutdown()
+            .await
+            .expect("the second shutdown completes");
+
+        assert_eq!(started.elapsed(), Duration::ZERO);
     }
 }

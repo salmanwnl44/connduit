@@ -46,6 +46,7 @@ on the listener and towards upstreams. Upgrading from v0.1.0:
 
 ### Fixed
 
+- A `413` sent while the request body is still arriving now reaches the client. The gateway closed the connection with the rest of the body unread, which resets it, and the reset could destroy the response before the client read it; on a TLS listener the client usually saw only "connection reset". A closing connection now shuts its write side and discards inbound bytes for up to one second before it is released (#291).
 - Proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) are ignored. Upstream requests were sent through the proxy they named, so the environment could redirect or break every route (#288).
 - Log lines still queued at shutdown are written before the process exits, so the last request events of a drain are no longer lost (#216).
 - `read_idle` is enforced on the upstream response body: a gap longer than the bound between chunks aborts the exchange, releases its in-flight permits, and is recorded as `upstream_abort` (#206).
