@@ -1,7 +1,7 @@
 # Request framing: what is rejected, and by whom
 
 **Status:** measured on 2026-12-01 against the pinned HTTP stack
-**Evidence:** [`tests/framing_tests.rs`](../../tests/framing_tests.rs) — 7 tests over raw sockets
+**Evidence:** [`tests/framing_tests.rs`](../../tests/framing_tests.rs) — raw-socket tests
 **Related:** `HTTP_CONTRACT.md` (request framing), issue #97
 
 ## Why this exists
@@ -17,6 +17,7 @@ is a request-smuggling vector.
 | Case | Who rejects | Observed | Contract met |
 |---|---|---|---|
 | Duplicate `Host` | **The handler** | `400 bad_request` | Yes, after the check added in #97 |
+| HTTP/1.1 without `Host`, an empty `Host`, or a `Host` that is not `host[:port]` | **The handler** | `400 bad_request` | Yes, after the check added in #290 |
 | `Content-Length` with `Transfer-Encoding` | The HTTP layer | `Transfer-Encoding` wins, `Content-Length` is removed, the connection is closed after the response | Yes, as amended by ADR-0014 |
 | Conflicting `Content-Length` values | The HTTP layer | `400` at parse time | Yes |
 | Obsolete line folding | The HTTP layer | `400` at parse time | Yes |
@@ -37,6 +38,15 @@ if headers.get_all(HOST).iter().count() > 1 {
     return GatewayError::BadRequest;
 }
 ```
+
+The same is true of a missing or malformed `Host` (#290). RFC 9112 section 3.2
+requires `400` for an HTTP/1.1 request without `Host` and for an invalid value;
+the HTTP layer forwards both to the handler. The value is copied into
+`X-Forwarded-Host` (and sent as `Host` with `preserve_host`), so the handler
+accepts only a name, an IPv4 address, or a bracketed IPv6 address, with an
+optional port. That is narrower than the URI grammar on purpose: no real host
+name contains `,`, `;`, or percent-encoding. An HTTP/1.0 request may omit
+`Host`.
 
 A message carrying both framing headers never reaches the handler with both:
 the HTTP layer resolves it first. ADR-0014 records why that is the contract, and

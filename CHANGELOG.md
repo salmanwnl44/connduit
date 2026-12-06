@@ -38,6 +38,7 @@ on the listener and towards upstreams. Upgrading from v0.1.0:
 
 ### Security
 
+- An HTTP/1.1 request with no `Host`, an empty `Host`, or a `Host` that is not `host[:port]` is refused with `400 bad_request`, as RFC 9112 requires. Such requests were forwarded, and the value was copied into `X-Forwarded-Host`. An HTTP/1.0 request may still omit `Host` (#290).
 - The upstream request carries the gateway's `X-Request-Id`: the generated one, or a trusted proxy's when it was honoured. Previously the gateway sent none of its own and forwarded whatever an untrusted client supplied, so upstream logs could not be joined to gateway logs and carried a client-chosen value (#289).
 - Percent-encoded dot segments (`%2E%2E`) are resolved like `..` before routing. Previously the route was chosen on the encoded path while the upstream received the resolved one, so a request could reach paths outside its route's prefix.
 - An upload the client abandons is aborted towards the upstream. Previously the gateway ended the upstream request cleanly, so the upstream processed a partial body as if it were complete.
