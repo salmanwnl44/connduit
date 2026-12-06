@@ -59,6 +59,7 @@ on the listener and towards upstreams. Upgrading from v0.1.0:
 
 ### Breaking
 
+- Validation rejects four settings that were accepted and could not work: a method with a lower-case letter (`"post"` is not `POST`, so the route answered every request `405`), a non-ASCII character in a route path (it could never match; percent-encode it), `queue_wait` without `max_in_flight` on the same upstream (it was ignored), and port `0` in a listener address, the admin address, or an upstream URL (#293).
 - `limits.max_header_bytes` below `8192` is rejected by validation: the HTTP layer cannot use a smaller request-head buffer (#198).
 - Validation enforces ceilings: in-flight limits at most `1000000`, `max_header_bytes` at most 16 MiB, `max_header_count` at most `10000`, and timeouts and `queue_wait` at most `24h`. A larger in-flight limit used to pass `validate` and then panic at startup (#199).
 

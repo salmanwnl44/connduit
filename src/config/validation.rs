@@ -377,6 +377,12 @@ fn validate_listeners(
 
         match listener.address.parse::<SocketAddr>() {
             Ok(address) => {
+                if address.port() == 0 {
+                    errors.push(ValidationError::new(
+                        format!("listeners[{index}].address"),
+                        PORT_ZERO,
+                    ));
+                }
                 if index == 0 {
                     first_address = Some(address);
                 }
@@ -394,9 +400,16 @@ fn validate_listeners(
     (first_address, trusted_proxies, first_tls)
 }
 
+/// Port `0` asks the operating system for any free port. The gateway would
+/// start on a port nothing announces, so a fixed port is required.
+const PORT_ZERO: &str = "port 0 is not allowed; choose a fixed port";
+
 fn validate_admin(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {
     match config.admin.address.parse::<SocketAddr>() {
         Ok(address) => {
+            if address.port() == 0 {
+                errors.push(ValidationError::new("admin.address", PORT_ZERO));
+            }
             if !address.ip().is_loopback() && !config.admin.allow_remote {
                 errors.push(ValidationError::new(
                     "admin.address",
@@ -600,6 +613,15 @@ fn validate_upstreams(
             ));
         }
 
+        // The wait is for a per-upstream permit. Without a per-upstream limit
+        // there is no such permit, and the setting would be silently ignored.
+        if upstream.queue_wait.is_some() && upstream.max_in_flight.is_none() {
+            errors.push(ValidationError::new(
+                format!("upstreams[{index}].queue_wait"),
+                "has no effect without max_in_flight on the same upstream",
+            ));
+        }
+
         let queue_wait = match &upstream.queue_wait {
             Some(value) => match units::parse_duration_allow_zero(value) {
                 Ok(duration) if duration > MAX_TIMEOUT => {
@@ -761,6 +783,15 @@ fn validate_path<'a>(
         ));
     }
 
+    // Paths are compared byte for byte, without percent-decoding, and a
+    // request target is ASCII: a literal `é` here could never match.
+    if !path.is_ascii() {
+        errors.push(ValidationError::new(
+            field(),
+            "must be ASCII; percent-encode other characters, for example \"%C3%A9\"",
+        ));
+    }
+
     if path.chars().any(char::is_control) {
         errors.push(ValidationError::new(
             field(),
@@ -815,6 +846,19 @@ fn validate_methods(
     let mut methods = Vec::with_capacity(tokens.len());
 
     for token in tokens {
+        // Methods are case-sensitive: `post` is a different method from `POST`,
+        // one no client sends, so the route would answer every `POST` with 405.
+        if token.bytes().any(|byte| byte.is_ascii_lowercase()) {
+            errors.push(ValidationError::new(
+                format!("routes[{index}].methods"),
+                format!(
+                    "method \"{token}\" must be upper-case; did you mean \"{}\"?",
+                    token.to_ascii_uppercase()
+                ),
+            ));
+            continue;
+        }
+
         match Method::from_bytes(token.as_bytes()) {
             // The gateway answers these itself with 405; a route cannot opt in.
             Ok(method) if method == Method::CONNECT || method == Method::TRACE => {
@@ -874,6 +918,9 @@ fn parse_origin(value: &str) -> Result<Url, String> {
     }
     if url.host_str().is_none() {
         return Err("host is required".to_owned());
+    }
+    if url.port() == Some(0) {
+        return Err("port 0 cannot be connected to".to_owned());
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err("must not contain user information".to_owned());
@@ -1179,6 +1226,77 @@ path = "/api/catalog"
                 "{method} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn rejects_a_method_that_is_not_upper_case() {
+        for method in ["post", "Get", "connect"] {
+            let mut config = valid_config();
+            config.routes[0].methods = vec![method.to_owned()];
+            let errors = errors_of(config);
+            assert!(
+                has_field(&errors, "routes[0].methods"),
+                "{method} must be rejected"
+            );
+            assert!(
+                errors
+                    .iter()
+                    .any(|error| error.message.contains(&method.to_ascii_uppercase())),
+                "the message suggests the upper-case spelling: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_an_upper_case_extension_method() {
+        let mut config = valid_config();
+        config.routes[0].methods = vec!["M-SEARCH".to_owned(), "PROPFIND".to_owned()];
+        assert!(validate_config(config).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_route_path_that_is_not_ascii() {
+        let mut config = valid_config();
+        config.routes[0].matching.path = "/caf\u{e9}".to_owned();
+        assert!(has_field(&errors_of(config), "routes[0].match.path"));
+    }
+
+    #[test]
+    fn accepts_a_percent_encoded_route_path() {
+        let mut config = valid_config();
+        config.routes[0].matching.path = "/caf%C3%A9".to_owned();
+        assert!(validate_config(config).is_ok());
+    }
+
+    #[test]
+    fn rejects_a_queue_wait_without_an_upstream_limit() {
+        let mut config = valid_config();
+        config.upstreams[0].max_in_flight = None;
+        config.upstreams[0].queue_wait = Some("100ms".to_owned());
+        assert!(has_field(&errors_of(config), "upstreams[0].queue_wait"));
+    }
+
+    #[test]
+    fn accepts_a_queue_wait_with_an_upstream_limit() {
+        let mut config = valid_config();
+        config.upstreams[0].max_in_flight = Some(4);
+        config.upstreams[0].queue_wait = Some("100ms".to_owned());
+        assert!(validate_config(config).is_ok());
+    }
+
+    #[test]
+    fn rejects_port_zero_everywhere_a_port_is_configured() {
+        let mut config = valid_config();
+        config.listeners[0].address = "127.0.0.1:0".to_owned();
+        assert!(has_field(&errors_of(config), "listeners[0].address"));
+
+        let mut config = valid_config();
+        config.admin.address = "127.0.0.1:0".to_owned();
+        assert!(has_field(&errors_of(config), "admin.address"));
+
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "http://127.0.0.1:0".to_owned();
+        assert!(has_field(&errors_of(config), "upstreams[0].targets[0].url"));
     }
 
     #[test]
