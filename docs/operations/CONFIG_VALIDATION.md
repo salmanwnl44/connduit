@@ -41,10 +41,10 @@ reports its line.
 | Version | `version != 2`; `1` gets the migration pointer | `version` |
 | Listener count | none, or more than one in v0.1.0 | `listeners` |
 | Listener name | empty or duplicated | `listeners[i].name` |
-| Listener address | not `host:port` | `listeners[i].address` |
+| Listener address | not `host:port`, or port `0` | `listeners[i].address` |
 | Listener certificate | file missing, not a regular file, over 1 MiB, or holding no PEM certificate | `listeners[i].tls.certificate` |
 | Listener private key | file missing, not a regular file, over 1 MiB, holding no PEM private key, or not belonging to the certificate | `listeners[i].tls.private_key` |
-| Admin address | not `host:port` | `admin.address` |
+| Admin address | not `host:port`, or port `0` | `admin.address` |
 | Admin exposure | non-loopback without `admin.allow_remote = true` | `admin.address` |
 | Address conflict | same port and equal or wildcard address | `admin.address` |
 | Limits | any cap is `0` | `limits.*` |
@@ -53,15 +53,16 @@ reports its line.
 | Body size | not `<n>B`/`KiB`/`MiB`/`GiB`, or zero | `limits.max_request_body` |
 | Descriptor budget | connections above the budget (below) | `limits.max_connections` |
 | Timeouts | not `<n>ms`/`s`/`m`/`h`, zero, or above `24h` | `timeouts.*`, `upstreams[i].queue_wait` (zero allowed) |
+| Queue wait | set without `max_in_flight` on the same upstream: there is no per-upstream permit to wait for | `upstreams[i].queue_wait` |
 | Upstream count | none | `upstreams` |
 | Upstream id | empty or duplicated | `upstreams[i].id` |
 | Targets | not exactly one | `upstreams[i].targets` |
-| Target URL | scheme not `http` or `https`, missing host, credentials, path, query, or fragment | `upstreams[i].targets[0].url` |
+| Target URL | scheme not `http` or `https`, missing host, port `0`, credentials, path, query, or fragment | `upstreams[i].targets[0].url` |
 | Target CA bundle | set on a target whose URL is not `https`; file missing, not a regular file, over 1 MiB, holding no PEM certificate, or holding one that cannot be a trust anchor | `upstreams[i].targets[0].ca_file` |
 | Route count | none | `routes` |
 | Route id | empty or duplicated | `routes[i].id` |
-| Route path | no leading `/`; query or fragment; trailing `/` (except root); empty segment; backslash; control character; `%2F`, `%5C`, or `%00`; `.` or `..` segment; duplicate `(path_type, path)` | `routes[i].match.path` |
-| Methods | empty, not an HTTP token, or `CONNECT`/`TRACE` (always answered `405`) | `routes[i].methods` |
+| Route path | no leading `/`; query or fragment; trailing `/` (except root); empty segment; backslash; control character; `%2F`, `%5C`, or `%00`; a non-ASCII character (percent-encode it); `.` or `..` segment; duplicate `(path_type, path)` | `routes[i].match.path` |
+| Methods | empty, not an HTTP token, containing a lower-case letter (methods are case-sensitive), or `CONNECT`/`TRACE` (always answered `405`) | `routes[i].methods` |
 | Upstream reference | id not declared | `routes[i].upstream` |
 | Rewrite | `strip_prefix` on the root path | `routes[i].rewrite.strip_prefix` |
 | Trusted proxy | not an IP or CIDR, host bits set, or prefix too long | `listeners[i].trusted_proxies[j]` |

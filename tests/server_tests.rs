@@ -116,8 +116,14 @@ async fn an_occupied_admin_port_is_a_startup_error() {
     let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind an admin port");
     let admin_address = occupied.local_addr().expect("read the admin address");
 
+    // A free port for the public listener: port 0 is refused by validation.
+    let public = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind a probe port")
+        .local_addr()
+        .expect("read the probe address");
+
     let config = VALID
-        .replace("127.0.0.1:8080", "127.0.0.1:0")
+        .replace("127.0.0.1:8080", &public.to_string())
         .replace("127.0.0.1:19901", &admin_address.to_string());
     let file = TempConfig::new("admin-occupied", &config);
 

@@ -21,6 +21,10 @@ Exit 0 means the file still loads. Exit 3 lists every problem with its field.
 | `limits.max_header_bytes` above 16 MiB, `limits.max_header_count` above `10000` | accepted | rejected | lower it |
 | Any timeout, or `queue_wait`, above `24h` | accepted | rejected | lower it |
 | `CONNECT` or `TRACE` in `routes[].methods` | accepted | rejected | remove it; the gateway always answers these with `405` |
+| A method in `routes[].methods` with a lower-case letter, such as `"post"` | accepted; the route answered every real `POST` with `405` | rejected | write it in upper case |
+| A non-ASCII character in `routes[].match.path`, such as `/café` | accepted; the route could never match | rejected | percent-encode it: `/caf%C3%A9` |
+| `upstreams[].queue_wait` without `max_in_flight` on the same upstream | accepted, and ignored | rejected | remove it, or add `max_in_flight` |
+| Port `0` in `listeners[].address`, `admin.address`, or an upstream URL | accepted | rejected | choose a fixed port |
 
 ## 2. Limits that now take effect
 
