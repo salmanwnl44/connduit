@@ -26,12 +26,15 @@ function json(response, status, value, headers = {}) {
   response.end(body);
 }
 
-/** A delay from the query string, capped so a caller cannot hold a timer open. */
-const MAX_DELAY_MS = 10_000;
+/**
+ * The delays a caller may ask for, in milliseconds. The query string picks one
+ * by its value; it never supplies a duration of its own, so a caller cannot
+ * hold a timer open for as long as it likes.
+ */
+const DELAYS = [10, 500, 800, 1500, 4000];
 function delayFrom(url, fallback) {
-  const requested = Number(url.searchParams.get("ms") ?? fallback);
-  if (!Number.isFinite(requested) || requested < 0) return fallback;
-  return Math.min(requested, MAX_DELAY_MS);
+  const requested = Number(url.searchParams.get("ms"));
+  return DELAYS.find((allowed) => allowed === requested) ?? fallback;
 }
 
 function collect(request) {
