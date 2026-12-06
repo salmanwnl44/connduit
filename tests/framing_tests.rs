@@ -98,6 +98,72 @@ async fn a_well_formed_request_reaches_the_handler() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_http11_request_without_host_is_rejected() {
+    let address = start().await;
+
+    let status = raw(address, b"GET /nope HTTP/1.1\r\nConnection: close\r\n\r\n").await;
+
+    assert!(
+        status.contains("400"),
+        "HTTP/1.1 without Host must be refused, got: {status}"
+    );
+}
+
+/// HTTP/1.0 predates `Host`, so its absence is not an error there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_http10_request_without_host_reaches_the_handler() {
+    let address = start().await;
+
+    let status = raw(address, b"GET /nope HTTP/1.0\r\n\r\n").await;
+
+    assert!(
+        status.contains("404"),
+        "HTTP/1.0 without Host must reach routing, got: {status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_or_malformed_host_is_rejected() {
+    let address = start().await;
+
+    for request in [
+        &b"GET /nope HTTP/1.1\r\nHost:\r\nConnection: close\r\n\r\n"[..],
+        &b"GET /nope HTTP/1.1\r\nHost: a b/c@d\r\nConnection: close\r\n\r\n"[..],
+        &b"GET /nope HTTP/1.1\r\nHost: evil.example, other\r\nConnection: close\r\n\r\n"[..],
+        &b"GET /nope HTTP/1.1\r\nHost: http://x/\r\nConnection: close\r\n\r\n"[..],
+        &b"GET /nope HTTP/1.0\r\nHost: a b\r\n\r\n"[..],
+    ] {
+        let status = raw(address, request).await;
+
+        assert!(
+            status.contains("400"),
+            "{:?} must be refused, got: {status}",
+            String::from_utf8_lossy(request)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_host_forms_reach_the_handler() {
+    let address = start().await;
+
+    for request in [
+        &b"GET /nope HTTP/1.1\r\nHost: example.com\r\nConnection: close\r\n\r\n"[..],
+        &b"GET /nope HTTP/1.1\r\nHost: example.com:8443\r\nConnection: close\r\n\r\n"[..],
+        &b"GET /nope HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nConnection: close\r\n\r\n"[..],
+        &b"GET /nope HTTP/1.1\r\nHost: [::1]:8080\r\nConnection: close\r\n\r\n"[..],
+    ] {
+        let status = raw(address, request).await;
+
+        assert!(
+            status.contains("404"),
+            "{:?} must reach routing, got: {status}",
+            String::from_utf8_lossy(request)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn duplicate_host_headers_are_rejected() {
     let address = start().await;
 

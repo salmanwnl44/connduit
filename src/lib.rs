@@ -803,9 +803,10 @@ async fn decide(
 
     let headers = request.headers();
 
-    // The HTTP layer accepts these; RFC 9112 requires a server to reject them,
-    // and forwarding an ambiguous framing invites request smuggling.
-    if headers.get_all(axum::http::header::HOST).iter().count() > 1 {
+    // The HTTP layer accepts a missing, repeated, or malformed `Host`; RFC 9112
+    // section 3.2 requires a server to reject each. Two values are two notions
+    // of the target, and the value is copied into `X-Forwarded-Host`.
+    if !host_is_acceptable(request.version(), headers) {
         return Decision::unrouted(GatewayError::BadRequest.response(request_id), "bad_request");
     }
     // `Content-Length` together with `Transfer-Encoding` cannot be observed
@@ -901,6 +902,66 @@ async fn decide(
             }
         }
     }
+}
+
+/// Applies RFC 9112 section 3.2 to the `Host` header.
+///
+/// An HTTP/1.1 request must carry exactly one `Host`, and its value must be a
+/// host with an optional port. HTTP/1.0 predates the header, so a 1.0 request
+/// may omit it; when present it is held to the same rule.
+fn host_is_acceptable(version: axum::http::Version, headers: &axum::http::HeaderMap) -> bool {
+    let mut values = headers.get_all(axum::http::header::HOST).iter();
+
+    let Some(value) = values.next() else {
+        return version == axum::http::Version::HTTP_10;
+    };
+    if values.next().is_some() {
+        return false;
+    }
+
+    value.to_str().is_ok_and(is_host_and_port)
+}
+
+/// True for `host` or `host:port`, where `host` is a name, an IPv4 address,
+/// or a bracketed IPv6 address.
+///
+/// Deliberately narrower than the URI grammar, which also admits
+/// percent-encoding and characters such as `,` and `;` in a registered name.
+/// No real host name uses them, and this value is handed to backends as
+/// `X-Forwarded-Host`.
+fn is_host_and_port(value: &str) -> bool {
+    let (host, port) = if let Some(rest) = value.strip_prefix('[') {
+        // `[v6]` or `[v6]:port`.
+        let Some((address, after)) = rest.split_once(']') else {
+            return false;
+        };
+        if address.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        match after.strip_prefix(':') {
+            Some(port) => (None, Some(port)),
+            None if after.is_empty() => (None, None),
+            None => return false,
+        }
+    } else {
+        match value.rsplit_once(':') {
+            Some((host, port)) => (Some(host), Some(port)),
+            None => (Some(value), None),
+        }
+    };
+
+    let host_ok = host.is_none_or(|host| {
+        !host.is_empty()
+            && host.len() <= 253
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
+    });
+    // An empty port (`host:`) is allowed by the grammar and means the default.
+    let port_ok =
+        port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()));
+
+    host_ok && port_ok
 }
 
 /// Returns `true` when the error chain contains the body-limit marker.
@@ -1204,7 +1265,9 @@ mod tests {
 
     use http::Method;
 
-    use super::{AppState, StartupError, generate_request_id, is_identifier, run};
+    use super::{
+        AppState, StartupError, generate_request_id, is_host_and_port, is_identifier, run,
+    };
     use crate::config::{
         Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
     };
@@ -1452,5 +1515,50 @@ path = "/api/users"
             matches!(error, StartupError::Bind { .. }),
             "expected Bind, got: {error}"
         );
+    }
+
+    #[test]
+    fn a_host_is_a_name_or_an_address_with_an_optional_port() {
+        for valid in [
+            "example.com",
+            "example.com:8443",
+            "EXAMPLE.com",
+            "my_service.internal",
+            "localhost",
+            "127.0.0.1",
+            "127.0.0.1:8080",
+            "[::1]",
+            "[::1]:8080",
+            "[2001:db8::1]:443",
+            "example.com:",
+        ] {
+            assert!(is_host_and_port(valid), "{valid:?} must be accepted");
+        }
+    }
+
+    #[test]
+    fn a_host_with_anything_else_is_refused() {
+        let long = "a".repeat(254);
+        for invalid in [
+            "",
+            " ",
+            "a b",
+            "a b/c@d",
+            "user@example.com",
+            "evil.example, other",
+            "http://x/",
+            "example.com/path",
+            "example.com:port",
+            "example.com:123456",
+            ":8080",
+            "[::1",
+            "[::1]x",
+            "[not-an-address]",
+            "::1",
+            "exam\u{e9}ple.com",
+            long.as_str(),
+        ] {
+            assert!(!is_host_and_port(invalid), "{invalid:?} must be refused");
+        }
     }
 }
