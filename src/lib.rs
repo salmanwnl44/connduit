@@ -1019,7 +1019,12 @@ async fn forward(
             .copied()
             .unwrap_or_default(),
     };
-    let filtered = forwarding::filter_request_headers(&parts.headers, &context);
+    let mut filtered = forwarding::filter_request_headers(&parts.headers, &context);
+    // The upstream gets this request's ID and no other: an inbound value was
+    // either honoured (and is this ID) or was not trusted.
+    if let Ok(value) = HeaderValue::from_str(request_id) {
+        filtered.insert(request_id_header(), value);
+    }
 
     let method = parts.method.clone();
     let uri = target.clone();
