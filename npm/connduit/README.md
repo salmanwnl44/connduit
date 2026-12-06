@@ -3,7 +3,7 @@
 npm launcher for the [Connduit](https://github.com/salmanwnl44/connduit) HTTP
 reverse proxy.
 
-Current release: [v0.1.0](https://github.com/salmanwnl44/connduit/releases/tag/v0.1.0).
+Current release: [v0.2.0](https://github.com/salmanwnl44/connduit/releases/tag/v0.2.0).
 Each release publishes this launcher, the platform packages below, the source
 crate on [crates.io](https://crates.io/crates/connduit), and the prebuilt
 archives with checksums and provenance.

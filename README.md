@@ -9,6 +9,11 @@ A small, configurable HTTP reverse proxy, written in Rust.
 >
 > **Latest release:** [v0.1.0](https://github.com/salmanwnl44/connduit/releases/tag/v0.1.0)
 > — archives, `SHA256SUMS`, and build provenance, for every channel below.
+>
+> **`main` is v0.2.0, not yet released.** It adds the fixes from the v0.1.0
+> audit, Windows x64, and TLS. This README describes `main`; see the
+> [changelog](CHANGELOG.md) and the
+> [migration guide](docs/operations/migration-v0.1.0-to-v0.2.0.md).
 
 ## Install
 
