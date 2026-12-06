@@ -29,6 +29,7 @@ on the listener and towards upstreams. Upgrading from v0.1.0:
 
 ### Changed
 
+- Operator texts describe 0.2.0: the example configuration's header, and two validation messages that still said "in v0.1.0". The runbook and `WINDOWS.md` now explain why a refused connection can be a `504` on Windows, and that Windows `curl` needs `--ssl-no-revoke` against a private-CA certificate (#295).
 - The request log event names the selected upstream in `upstream_id` when the forward failed (`upstream_error`, `upstream_connect`, `upstream_tls`, the two timeouts, `capacity_exceeded`), not only when it succeeded. It was `-`, so the log could not say which upstream was failing (#292).
 - The threat model, the operator hardening checklist, the runbook, and the support matrix describe TLS as implemented, including what is not: rotation without a restart, expiry alerting, and mutual TLS (#266).
 - The TLS stack is chosen: rustls with the aws-lc-rs provider and the operating system's trust roots (ADR-0019). No TLS feature is exposed yet. **Library API:** `forwarding::build_client` and `build_client_with_connect_timeout` return `forwarding::ClientError` instead of `reqwest::Error`, and `StartupError::Client` carries it.
