@@ -26,6 +26,14 @@ function json(response, status, value, headers = {}) {
   response.end(body);
 }
 
+/** A delay from the query string, capped so a caller cannot hold a timer open. */
+const MAX_DELAY_MS = 10_000;
+function delayFrom(url, fallback) {
+  const requested = Number(url.searchParams.get("ms") ?? fallback);
+  if (!Number.isFinite(requested) || requested < 0) return fallback;
+  return Math.min(requested, MAX_DELAY_MS);
+}
+
 function collect(request) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -62,7 +70,7 @@ async function usersService(request, response) {
 
   // Holds the response, so the demo can show capacity limits and drain.
   if (url.pathname === "/api/reports/slow") {
-    const wait = Number(url.searchParams.get("ms") ?? "500");
+    const wait = delayFrom(url, 500);
     return setTimeout(() => json(response, 200, { report: "done", wait }), wait);
   }
 
@@ -137,7 +145,7 @@ function catalogService(request, response) {
 
   // Headers arrive late: longer than `upstream_ttfb` is a 504.
   if (url.pathname === "/slow") {
-    const wait = Number(url.searchParams.get("ms") ?? "1000");
+    const wait = delayFrom(url, 1000);
     return setTimeout(() => json(response, 200, { waited: wait }), wait);
   }
 
