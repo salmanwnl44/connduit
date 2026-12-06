@@ -668,7 +668,12 @@ async fn handle(
         state.counters_handle(),
     ));
 
-    let (mut response, route_id, outcome) = decide(
+    let Decision {
+        mut response,
+        route_id,
+        upstream_id,
+        outcome,
+    } = decide(
         &state,
         request,
         &method,
@@ -686,7 +691,7 @@ async fn handle(
     if let Some(record) = record {
         record.finish(&telemetry::access::Ending {
             route_id: &route_id,
-            upstream_id: "-",
+            upstream_id: &upstream_id,
             status: response.status(),
             outcome,
             bytes_out: 0,
@@ -747,6 +752,29 @@ fn generate_request_id() -> String {
     format!("{nanos:x}-{counter:x}")
 }
 
+/// What [`decide`] concluded: the response and what the log says about it.
+struct Decision {
+    response: Response,
+    /// The matched route, or `-`.
+    route_id: String,
+    /// The upstream selected for the request, or `-` when none was: a
+    /// failed forward names its upstream, so the log says which one failed.
+    upstream_id: String,
+    outcome: &'static str,
+}
+
+impl Decision {
+    /// A request answered before a route was matched.
+    fn unrouted(response: Response, outcome: &'static str) -> Self {
+        Self {
+            response,
+            route_id: "-".to_owned(),
+            upstream_id: "-".to_owned(),
+            outcome,
+        }
+    }
+}
+
 /// Resolves the request and produces the response plus its log metadata.
 async fn decide(
     state: &AppState,
@@ -755,7 +783,7 @@ async fn decide(
     peer: IpAddr,
     request_id: &str,
     record: &mut Option<telemetry::access::RequestRecord>,
-) -> (Response, String, &'static str) {
+) -> Decision {
     // `CONNECT` and `TRACE` are refused whatever the target is, so the answer
     // comes before any path handling: `CONNECT` has no path at all. No method
     // is allowed for them, which an empty `Allow` states.
@@ -764,17 +792,13 @@ async fn decide(
         response
             .headers_mut()
             .insert(ALLOW, HeaderValue::from_static(""));
-        return (response, "-".to_owned(), "method_not_allowed");
+        return Decision::unrouted(response, "method_not_allowed");
     }
 
     // An absolute-form target carries a scheme; only origin-form is accepted.
     // Hyper parses it before this point, so the check lives here.
     if request.uri().scheme().is_some() {
-        return (
-            GatewayError::BadRequest.response(request_id),
-            "-".to_owned(),
-            "bad_request",
-        );
+        return Decision::unrouted(GatewayError::BadRequest.response(request_id), "bad_request");
     }
 
     let headers = request.headers();
@@ -782,11 +806,7 @@ async fn decide(
     // The HTTP layer accepts these; RFC 9112 requires a server to reject them,
     // and forwarding an ambiguous framing invites request smuggling.
     if headers.get_all(axum::http::header::HOST).iter().count() > 1 {
-        return (
-            GatewayError::BadRequest.response(request_id),
-            "-".to_owned(),
-            "bad_request",
-        );
+        return Decision::unrouted(GatewayError::BadRequest.response(request_id), "bad_request");
     }
     // `Content-Length` together with `Transfer-Encoding` cannot be observed
     // here: the HTTP layer resolves it first (ADR-0014).
@@ -798,9 +818,8 @@ async fn decide(
         .and_then(|value| value.parse::<u64>().ok())
     {
         if length > state.config().limits.max_request_body {
-            return (
+            return Decision::unrouted(
                 GatewayError::PayloadTooLarge.response(request_id),
-                "-".to_owned(),
                 "payload_too_large",
             );
         }
@@ -809,9 +828,8 @@ async fn decide(
     // v0.1.0 has no upgrade path. Answer before routing, so a WebSocket attempt
     // on an otherwise valid route is a clear 501 rather than a broken 101.
     if headers.contains_key(axum::http::header::UPGRADE) {
-        return (
+        return Decision::unrouted(
             GatewayError::NotImplemented.response(request_id),
-            "-".to_owned(),
             "not_implemented",
         );
     }
@@ -822,19 +840,14 @@ async fn decide(
     // and the upstream target. Encoded separators and invalid percent encoding
     // are refused here, before routing.
     let Ok(path) = crate::routing::NormalizedPath::parse(raw_path) else {
-        return (
-            GatewayError::BadRequest.response(request_id),
-            "-".to_owned(),
-            "bad_request",
-        );
+        return Decision::unrouted(GatewayError::BadRequest.response(request_id), "bad_request");
     };
 
     let query = request.uri().query().map(str::to_owned);
 
     match state.routes().resolve(&path, method) {
-        RouteMatch::NotFound => (
+        RouteMatch::NotFound => Decision::unrouted(
             GatewayError::RouteNotFound.response(request_id),
-            "-".to_owned(),
             "route_not_found",
         ),
         RouteMatch::MethodNotAllowed { allow, route } => {
@@ -851,7 +864,13 @@ async fn decide(
                 response.headers_mut().insert(ALLOW, value);
             }
 
-            (response, route.id.clone(), "method_not_allowed")
+            Decision {
+                response,
+                route_id: route.id.clone(),
+                // Nothing was selected to forward to.
+                upstream_id: "-".to_owned(),
+                outcome: "method_not_allowed",
+            }
         }
         RouteMatch::Matched(route) => {
             let route_id = route.id.clone();
@@ -874,7 +893,12 @@ async fn decide(
                 request_id,
             };
             let (response, outcome) = forward(state, request, &matched, record).await;
-            (response, route_id, outcome)
+            Decision {
+                response,
+                route_id,
+                upstream_id,
+                outcome,
+            }
         }
     }
 }

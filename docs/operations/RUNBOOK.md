@@ -88,7 +88,7 @@ or has been abandoned.
 |---|---|
 | `request_id` | also returned as `X-Request-Id` |
 | `route_id` | matched route, or `-` |
-| `upstream_id` | upstream the request was forwarded to, or `-` |
+| `upstream_id` | upstream selected for the request, also when the forward failed; `-` when none was selected |
 | `method`, `status` | what happened; for an aborted stream, the status already sent |
 | `duration_ms` | the whole exchange, including the response body |
 | `upstream_ttfb_ms` | dispatch to upstream response headers; absent unless forwarded |
