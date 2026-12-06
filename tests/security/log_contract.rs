@@ -178,6 +178,145 @@ async fn the_request_event_has_every_required_field() {
     );
 }
 
+/// The `request completed` line for the response's request ID.
+async fn event_for(capture: &Capture, response: &reqwest::Response) -> String {
+    let id = response
+        .headers()
+        .get("x-request-id")
+        .expect("the request id header is present")
+        .to_str()
+        .expect("the id is visible ASCII")
+        .to_owned();
+    let needle = format!("\"request_id\":\"{id}\"");
+    let deadline = Instant::now() + Duration::from_secs(5);
+
+    loop {
+        if let Some(line) = capture
+            .contents()
+            .lines()
+            .find(|line| line.contains(&needle))
+        {
+            return line.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the request event never appeared"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A failed forward is the line an operator reads to find the broken
+/// upstream, so it must name it.
+#[tokio::test]
+async fn a_refused_connection_names_its_upstream() {
+    let capture = capture();
+    // Bound and released: nothing listens there.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind a probe port")
+        .local_addr()
+        .expect("read the address");
+    let address = start(config(&format!("http://{closed}"))).await;
+
+    let response = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert!(
+        matches!(response.status().as_u16(), 502 | 504),
+        "got {}",
+        response.status()
+    );
+    let line = event_for(&capture, &response).await;
+    assert!(line.contains("\"upstream_id\":\"users\""), "got: {line}");
+    assert!(line.contains("\"route_id\":\"users-api\""), "got: {line}");
+}
+
+#[tokio::test]
+async fn a_response_header_timeout_names_its_upstream() {
+    let capture = capture();
+    let upstream = MockUpstream::builder()
+        .body("late")
+        .delay_headers(Duration::from_secs(3))
+        .start();
+    let mut config = config(&upstream.url());
+    config.timeouts.upstream_ttfb = Duration::from_millis(200);
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the address");
+    tokio::spawn(connduit::serve(listener, AppState::new(config, client())));
+
+    let response = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 504);
+    let line = event_for(&capture, &response).await;
+    assert!(
+        line.contains("\"outcome\":\"upstream_timeout\""),
+        "got: {line}"
+    );
+    assert!(line.contains("\"upstream_id\":\"users\""), "got: {line}");
+}
+
+#[tokio::test]
+async fn a_capacity_rejection_names_its_upstream() {
+    let capture = capture();
+    let upstream = MockUpstream::builder()
+        .body("slow")
+        .delay_headers(Duration::from_millis(600))
+        .connections(2)
+        .start();
+    let mut config = config(&upstream.url());
+    config.upstreams[0].max_in_flight = Some(1);
+    let address = start(config).await;
+
+    let first = tokio::spawn(client().get(format!("http://{address}/api/users")).send());
+    // The second request arrives while the first holds the only permit.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while upstream.connections() == 0 {
+        assert!(Instant::now() < deadline, "the first request never arrived");
+        tokio::task::yield_now().await;
+    }
+    let second = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(second.status(), 503);
+    let line = event_for(&capture, &second).await;
+    assert!(
+        line.contains("\"outcome\":\"capacity_exceeded\""),
+        "got: {line}"
+    );
+    assert!(line.contains("\"upstream_id\":\"users\""), "got: {line}");
+    let _ = first.await;
+}
+
+/// No route, no upstream: the field stays `-`.
+#[tokio::test]
+async fn an_unmatched_request_names_no_upstream() {
+    let capture = capture();
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url())).await;
+
+    let response = client()
+        .get(format!("http://{address}/elsewhere"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 404);
+    let line = event_for(&capture, &response).await;
+    assert!(line.contains("\"upstream_id\":\"-\""), "got: {line}");
+}
+
 #[tokio::test]
 async fn secrets_never_appear_in_a_log_line() {
     let capture = capture();
