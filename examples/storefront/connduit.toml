@@ -1,0 +1,159 @@
+# The storefront's public edge.
+#
+# One TLS listener in front of four services. Run from this directory, because
+# the certificate paths are relative to the working directory:
+#
+#   sh make-certs.sh
+#   node services.mjs &
+#   connduit --config connduit.toml
+#
+# The deadlines are short so the demonstration is quick; see
+# config/connduit.example.toml in the repository for production-sized values.
+
+version = 2
+
+[[listeners]]
+name = "edge"
+address = "127.0.0.1:8443"
+# Browsers connect directly, so nobody's forwarding headers are trusted.
+trusted_proxies = []
+
+[listeners.tls]
+certificate = "certs/edge.pem"
+private_key = "certs/edge.key"
+
+[limits]
+max_connections = 200
+max_in_flight = 100
+max_header_bytes = 16384
+max_header_count = 64
+max_request_body = "1MiB"
+
+[timeouts]
+client_header = "2s"
+upstream_connect = "5s"
+upstream_ttfb = "3s"
+read_idle = "3s"
+write_idle = "3s"
+
+[admin]
+address = "127.0.0.1:9901"
+
+# --- services ---------------------------------------------------------------
+
+[[upstreams]]
+id = "users"
+[[upstreams.targets]]
+url = "http://127.0.0.1:3001"
+
+# Reports are expensive: one at a time, and a second caller waits at most
+# 100 ms for the first to finish before it is told to come back later.
+[[upstreams]]
+id = "reports"
+max_in_flight = 1
+queue_wait = "100ms"
+[[upstreams.targets]]
+url = "http://127.0.0.1:3001"
+
+# The catalog speaks TLS with a certificate from the company's own CA.
+[[upstreams]]
+id = "catalog"
+[[upstreams.targets]]
+url = "https://localhost:3002"
+ca_file = "certs/ca.pem"
+
+# The same service without the CA: its certificate cannot be verified, so
+# every request is refused with 502. Here to show that verification is real.
+[[upstreams]]
+id = "catalog-unverified"
+[[upstreams.targets]]
+url = "https://localhost:3002"
+
+[[upstreams]]
+id = "uploads"
+[[upstreams.targets]]
+url = "http://127.0.0.1:3003"
+
+[[upstreams]]
+id = "web"
+[[upstreams.targets]]
+url = "http://127.0.0.1:3004"
+
+# A service that was decommissioned: nothing listens on its port.
+[[upstreams]]
+id = "legacy"
+[[upstreams.targets]]
+url = "http://127.0.0.1:3999"
+
+# --- routes -----------------------------------------------------------------
+
+[[routes]]
+id = "users-api"
+methods = ["GET", "HEAD", "POST", "PUT", "DELETE"]
+upstream = "users"
+[routes.match]
+path_type = "prefix"
+path = "/api/users"
+
+[[routes]]
+id = "reports"
+methods = ["GET"]
+upstream = "reports"
+[routes.match]
+path_type = "prefix"
+path = "/api/reports"
+
+# /api/catalog/items reaches the catalog as /items.
+[[routes]]
+id = "catalog-api"
+methods = ["GET"]
+upstream = "catalog"
+[routes.match]
+path_type = "prefix"
+path = "/api/catalog"
+[routes.rewrite]
+strip_prefix = true
+
+[[routes]]
+id = "catalog-unverified"
+methods = ["GET"]
+upstream = "catalog-unverified"
+[routes.match]
+path_type = "prefix"
+path = "/api/catalog-unverified"
+[routes.rewrite]
+strip_prefix = true
+
+[[routes]]
+id = "uploads"
+methods = ["POST"]
+upstream = "uploads"
+[routes.match]
+path_type = "exact"
+path = "/api/uploads"
+
+[[routes]]
+id = "legacy"
+methods = ["GET"]
+upstream = "legacy"
+[routes.match]
+path_type = "prefix"
+path = "/api/legacy"
+
+# The home page is exactly "/"; there is no catch-all, so an unknown path is a
+# 404 from the gateway rather than a request to the web service.
+[[routes]]
+id = "home"
+methods = ["GET", "HEAD"]
+upstream = "web"
+[routes.match]
+path_type = "exact"
+path = "/"
+
+[[routes]]
+id = "assets"
+methods = ["GET", "HEAD"]
+upstream = "web"
+[routes.match]
+path_type = "prefix"
+path = "/assets"

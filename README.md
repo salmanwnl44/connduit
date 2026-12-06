@@ -82,6 +82,10 @@ goes to the configured target.
 
 Operators: see the [operations runbook](docs/operations/RUNBOOK.md) for startup, readiness, drain, and counters.
 
+A complete worked example, with TLS, four backend services, and a script that
+checks about 120 behaviours end to end, is in
+[`examples/storefront/`](examples/storefront/).
+
 ## Configuration
 
 The full contract is
@@ -185,6 +189,7 @@ These are roadmap items, not omissions to be worked around.
 | [`docs/engineering/`](docs/engineering/) | Coding standards, testing strategy, quality gates |
 | [`SECURITY.md`](SECURITY.md) | Threat model and disclosure process |
 | [`config/connduit.example.toml`](config/connduit.example.toml) | Example configuration, validated by a test |
+| [`examples/storefront/`](examples/storefront/) | A runnable deployment: the gateway in front of four services, checked end to end in CI |
 | [`CHANGELOG.md`](CHANGELOG.md) | Change history |
 | [`Cargo.toml`](Cargo.toml) | Dependencies, lints, and release profile |
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | The quality gate that runs on every pull request |

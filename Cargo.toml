@@ -23,6 +23,7 @@ exclude = [
     ".githooks/",
     "deploy/",
     "docs/",
+    "examples/",
     "fuzz/",
     "npm/",
     "versions/",

@@ -49,3 +49,6 @@ connduit.cdx.json
 # Fuzzing build output; keep fuzz/corpus for regressions
 fuzz/target/
 fuzz/artifacts/
+
+# Throwaway certificates for the storefront example (make-certs.sh)
+/examples/storefront/certs/

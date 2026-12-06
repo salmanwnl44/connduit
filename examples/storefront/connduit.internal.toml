@@ -1,0 +1,43 @@
+# The same storefront behind a load balancer.
+#
+# The load balancer terminates TLS and connects from a known address, so this
+# gateway listens in plaintext and trusts that one peer's forwarding headers
+# and request IDs. In the demo the "load balancer" is the local machine.
+
+version = 2
+
+[[listeners]]
+name = "internal"
+address = "127.0.0.1:8080"
+trusted_proxies = ["127.0.0.1/32"]
+
+[limits]
+max_connections = 200
+max_in_flight = 100
+max_header_bytes = 16384
+max_header_count = 64
+max_request_body = "1MiB"
+
+[timeouts]
+client_header = "2s"
+upstream_connect = "5s"
+upstream_ttfb = "3s"
+read_idle = "3s"
+write_idle = "3s"
+
+# [admin] is omitted: it defaults to 127.0.0.1:9901.
+
+[[upstreams]]
+id = "users"
+# The users service builds links from the Host it receives.
+preserve_host = true
+[[upstreams.targets]]
+url = "http://127.0.0.1:3001"
+
+[[routes]]
+id = "users-api"
+methods = ["GET", "HEAD", "POST", "PUT", "DELETE"]
+upstream = "users"
+[routes.match]
+path_type = "prefix"
+path = "/api/users"
