@@ -43,6 +43,7 @@ on the listener and towards upstreams. Upgrading from v0.1.0:
 
 ### Fixed
 
+- Proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) are ignored. Upstream requests were sent through the proxy they named, so the environment could redirect or break every route (#288).
 - Log lines still queued at shutdown are written before the process exits, so the last request events of a drain are no longer lost (#216).
 - `read_idle` is enforced on the upstream response body: a gap longer than the bound between chunks aborts the exchange, releases its in-flight permits, and is recorded as `upstream_abort` (#206).
 - The request event and its counter are recorded when the exchange ends, not when upstream headers arrive. A response that fails or is abandoned mid-stream is now `upstream_abort` or `client_abort` instead of `forwarded`, `duration_ms` covers the whole exchange, and the event gains `upstream_id`, `upstream_ttfb_ms`, `bytes_in`, and `bytes_out` (#207).

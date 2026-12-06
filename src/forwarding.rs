@@ -208,6 +208,8 @@ pub enum ClientError {
 /// - **No total timeout.** Reqwest's total timeout covers body consumption and
 ///   would truncate a long stream. The response-header deadline is applied
 ///   around the request dispatch instead.
+/// - **No proxy.** Proxy environment variables are ignored: an upstream
+///   request goes to the configured target and nowhere else.
 /// - **Pooling left at its defaults**, which keep idle connections alive and
 ///   reuse them. Creating a client per request would discard that.
 /// - **TLS from [`crate::tls`].** The client receives a complete TLS
@@ -244,6 +246,10 @@ pub fn build_client_with_roots(
 ) -> Result<Client, ClientError> {
     Ok(Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        // The target is the one in the configuration file. Without this the
+        // client would read `HTTP_PROXY`, `HTTPS_PROXY`, and `ALL_PROXY` from
+        // the environment and send every upstream request there instead.
+        .no_proxy()
         .connect_timeout(connect_timeout)
         .use_preconfigured_tls(crate::tls::client_config_with(roots)?)
         .build()?)
