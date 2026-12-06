@@ -144,3 +144,51 @@ async fn a_streaming_body_at_the_cap_is_forwarded() {
         "a body at the cap must be forwarded, got: {response}"
     );
 }
+
+/// The `413` must reach a client that is still sending.
+///
+/// The gateway answers as soon as the cap is passed and then closes. The
+/// client here writes far more than the cap in one burst and only then reads.
+/// The TLS variant in `tls_listener_tests.rs` is the one that loses the
+/// response without a lingering close; this is the same exchange in
+/// plaintext.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_413_reaches_a_client_that_is_still_sending() {
+    let upstream = MockUpstream::builder().body("ok").connections(64).start();
+    let address = start(config(&upstream.url())).await;
+
+    // 2 MiB in 64 KiB chunks against a 10-byte cap.
+    let chunk = format!("10000\r\n{}\r\n", "x".repeat(0x1_0000));
+    let mut request =
+        b"POST /api/users HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    for _ in 0..32 {
+        request.extend_from_slice(chunk.as_bytes());
+    }
+    request.extend_from_slice(b"0\r\n\r\n");
+
+    for attempt in 0..20 {
+        let request = request.clone();
+        let response = tokio::task::spawn_blocking(move || {
+            let mut socket = std::net::TcpStream::connect(address).expect("connect");
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+
+            // The gateway may close while this is in progress; what matters
+            // is what can be read afterwards.
+            let _ = socket.write_all(&request);
+
+            let mut response = Vec::new();
+            let _ = socket.read_to_end(&mut response);
+            String::from_utf8_lossy(&response).into_owned()
+        })
+        .await
+        .expect("the blocking client completes");
+
+        assert!(
+            response.starts_with("HTTP/1.1 413"),
+            "attempt {attempt}: the 413 was lost, got: {:?}",
+            response.chars().take(400).collect::<String>()
+        );
+    }
+}
