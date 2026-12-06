@@ -15,7 +15,9 @@ jobs:
   description:
     name: PR description
     # Dependabot writes its own description and cannot follow the template.
-    if: github.actor != 'dependabot[bot]'
+    # The test is the pull request's author, not `github.actor`: the actor is
+    # whoever triggered the event, which is a maintainer after "Update branch".
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Linked issue and AI disclosure
