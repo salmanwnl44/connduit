@@ -37,6 +37,7 @@ on the listener and towards upstreams. Upgrading from v0.1.0:
 
 ### Security
 
+- The upstream request carries the gateway's `X-Request-Id`: the generated one, or a trusted proxy's when it was honoured. Previously the gateway sent none of its own and forwarded whatever an untrusted client supplied, so upstream logs could not be joined to gateway logs and carried a client-chosen value (#289).
 - Percent-encoded dot segments (`%2E%2E`) are resolved like `..` before routing. Previously the route was chosen on the encoded path while the upstream received the resolved one, so a request could reach paths outside its route's prefix.
 - An upload the client abandons is aborted towards the upstream. Previously the gateway ended the upstream request cleanly, so the upstream processed a partial body as if it were complete.
 - The stale-connection retry applies only to idempotent methods (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`). A `POST` without a body used to be replayed, so it could be executed twice while the client saw one response (ADR-0017).

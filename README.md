@@ -141,7 +141,8 @@ Bodies are `{"error":{"code":"...","message":"...","request_id":"..."}}`; the
 rejected by the HTTP library before it reaches the gateway is not guaranteed a
 JSON body.
 
-Every response carries `X-Request-Id`, and the matching log event repeats it.
+Every response carries `X-Request-Id`, the matching log event repeats it, and
+the upstream request carries the same value.
 An inbound ID is honoured only when the peer is listed in the listener's
 `trusted_proxies` and the value is a short identifier; otherwise the gateway
 generates one. The list is empty by default, so inbound IDs are always replaced.
