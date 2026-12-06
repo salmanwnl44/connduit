@@ -76,7 +76,9 @@ curl -s http://127.0.0.1:9901/stats
 listener.
 
 There is no default configuration path, no environment interpolation, and no
-hot reload. The process reads exactly the file passed to `--config`.
+hot reload. The process reads exactly the file passed to `--config`. Proxy
+environment variables such as `HTTP_PROXY` are ignored: an upstream request
+goes to the configured target.
 
 Operators: see the [operations runbook](docs/operations/RUNBOOK.md) for startup, readiness, drain, and counters.
 
