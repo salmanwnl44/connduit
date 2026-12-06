@@ -93,7 +93,7 @@ or has been abandoned.
 | `duration_ms` | the whole exchange, including the response body |
 | `upstream_ttfb_ms` | dispatch to upstream response headers; absent unless forwarded |
 | `bytes_in`, `bytes_out` | request-body bytes sent upstream, response-body bytes relayed |
-| `outcome` | `forwarded`, `forwarded_after_retry`, `client_abort`, `upstream_abort`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_connect_timeout`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented` |
+| `outcome` | `forwarded`, `forwarded_after_retry`, `client_abort`, `upstream_abort`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_tls`, `upstream_connect_timeout`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented` |
 
 Paths, queries, headers, and bodies are never logged. Credentials, cookies, and
 query values cannot leak through a line
@@ -155,6 +155,26 @@ bytes (`src/idle.rs`):
 
 An upstream that stops reading a request body is covered by the last row until
 it answers, and by the response rows afterwards.
+
+### TLS
+
+A listener with a `[listeners.tls]` table terminates TLS; see
+`docs/operations/CONFIG_VALIDATION.md` for the files.
+
+| Situation | What happens | Where it shows |
+|---|---|---|
+| Certificate or key file wrong at start | exit 3 with the field path | stderr |
+| Client fails the handshake, or sends plaintext | the connection is closed | nowhere: there is no request, so no event and no counter |
+| Client stalls mid-handshake | closed after `timeouts.client_header` | nowhere |
+| Certificate rotation | replace the files, then restart | `/readyz` during the drain |
+| Certificate about to expire | nothing: the gateway does not check | monitor it externally |
+
+Handshake failures on the listener are not logged or counted in v0.2.0. A
+sudden drop in `requests_total` with no errors is the symptom of a listener
+certificate problem; test with `openssl s_client -connect host:port`.
+
+For `https` upstreams, a certificate or handshake problem is the
+`upstream_tls` outcome; see section 7.7.
 
 ---
 
@@ -240,6 +260,11 @@ without `allow_remote = true`, or a duplicate id.
 ### 7.7 Upstream outage
 
 `upstream_connect` / `upstream_connect_timeout` / `upstream_timeout` dominate.
+
+`upstream_tls` is different: the upstream was reached, but its certificate was
+not trusted, had expired, or was for another name, or the handshake broke. It
+is never retried. Check the certificate the upstream presents, the host name in
+the target URL, and whether a private CA needs a `ca_file`.
 
 1. Confirm the target URL and resolution (`upstream_connect` includes DNS).
 2. Check `timeouts.upstream_connect` and `timeouts.upstream_ttfb`.

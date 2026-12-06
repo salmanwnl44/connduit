@@ -42,6 +42,8 @@ reports its line.
 | Listener count | none, or more than one in v0.1.0 | `listeners` |
 | Listener name | empty or duplicated | `listeners[i].name` |
 | Listener address | not `host:port` | `listeners[i].address` |
+| Listener certificate | file missing, not a regular file, over 1 MiB, or holding no PEM certificate | `listeners[i].tls.certificate` |
+| Listener private key | file missing, not a regular file, over 1 MiB, holding no PEM private key, or not belonging to the certificate | `listeners[i].tls.private_key` |
 | Admin address | not `host:port` | `admin.address` |
 | Admin exposure | non-loopback without `admin.allow_remote = true` | `admin.address` |
 | Address conflict | same port and equal or wildcard address | `admin.address` |
@@ -54,7 +56,8 @@ reports its line.
 | Upstream count | none | `upstreams` |
 | Upstream id | empty or duplicated | `upstreams[i].id` |
 | Targets | not exactly one | `upstreams[i].targets` |
-| Target URL | scheme not `http`, missing host, credentials, path, query, or fragment | `upstreams[i].targets[0].url` |
+| Target URL | scheme not `http` or `https`, missing host, credentials, path, query, or fragment | `upstreams[i].targets[0].url` |
+| Target CA bundle | set on a target whose URL is not `https`; file missing, not a regular file, over 1 MiB, holding no PEM certificate, or holding one that cannot be a trust anchor | `upstreams[i].targets[0].ca_file` |
 | Route count | none | `routes` |
 | Route id | empty or duplicated | `routes[i].id` |
 | Route path | no leading `/`; query or fragment; trailing `/` (except root); empty segment; backslash; control character; `%2F`, `%5C`, or `%00`; `.` or `..` segment; duplicate `(path_type, path)` | `routes[i].match.path` |
@@ -65,6 +68,20 @@ reports its line.
 
 An exact route and a prefix route may share a path: precedence is deterministic
 (exact first), so they are different matches rather than duplicates.
+
+## TLS files
+
+An upstream target may name a `ca_file`; it is read and checked the same way.
+
+`[listeners.tls]` is optional. When present, `connduit validate` and every
+start read both files and build the listener's TLS identity from them, so a
+wrong path, a truncated file, or a key that belongs to another certificate is a
+validation error with a field path, not a failure at the first handshake.
+
+- Relative paths are resolved against the process's working directory.
+- Diagnostics name the file and the problem. They never contain file contents.
+- On Windows, write paths as TOML literal strings (`'C:\tls\key.pem'`) so
+  backslashes are not read as escapes.
 
 ## File-descriptor budget
 

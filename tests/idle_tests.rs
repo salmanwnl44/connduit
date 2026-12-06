@@ -18,6 +18,7 @@ fn config(upstream: &str, read_idle: Duration, write_idle: Duration) -> Validate
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         trusted_proxies: Vec::new(),
+        tls: None,
         timeouts: Timeouts {
             read_idle,
             write_idle,
@@ -33,6 +34,7 @@ fn config(upstream: &str, read_idle: Duration, write_idle: Duration) -> Validate
             preserve_host: false,
             max_in_flight: None,
             queue_wait: Duration::ZERO,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -46,9 +48,7 @@ fn config(upstream: &str, read_idle: Duration, write_idle: Duration) -> Validate
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 async fn start(config: ValidatedConfig) -> SocketAddr {

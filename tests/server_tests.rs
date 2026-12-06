@@ -87,12 +87,14 @@ fn validated_with(upstream: &str) -> ValidatedConfig {
             .expect("the test admin address parses"),
         limits: Limits::default(),
         trusted_proxies: Vec::new(),
+        tls: None,
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse(upstream).expect("the test URL parses"),
             preserve_host: false,
             max_in_flight: None,
             queue_wait: std::time::Duration::ZERO,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -106,9 +108,7 @@ fn validated_with(upstream: &str) -> ValidatedConfig {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 #[tokio::test]
@@ -165,7 +165,10 @@ async fn an_unreachable_upstream_is_502() {
     // Nothing listens on the configured upstream port.
     let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
 
-    let response = reqwest::get(format!("http://{address}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/api/users"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -188,7 +191,10 @@ async fn a_hostname_is_resolved_when_connecting() {
         AppState::new(validated_with(&upstream_url), client()),
     ));
 
-    let response = reqwest::get(format!("http://{address}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/api/users"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -315,7 +321,10 @@ async fn a_matched_route_is_forwarded_to_the_upstream() {
     );
     let server = tokio::spawn(serve(listener, state));
 
-    let response = reqwest::get(format!("http://{address}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/api/users"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -354,7 +363,10 @@ async fn delayed_headers_are_504() {
     );
     let server = tokio::spawn(serve(listener, state));
 
-    let response = reqwest::get(format!("http://{address}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/api/users"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -393,7 +405,10 @@ async fn a_body_that_outlives_the_deadline_is_not_cut_off() {
     );
     let server = tokio::spawn(serve(listener, state));
 
-    let response = reqwest::get(format!("http://{address}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/api/users"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -417,7 +432,10 @@ async fn an_unknown_path_is_404() {
 
     let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
 
-    let response = reqwest::get(format!("http://{address}/not-a-route"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/not-a-route"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -472,7 +490,10 @@ async fn shutdown_is_graceful_and_leaves_no_task_running() {
 
     // Prove the server is live before shutting it down. The upstream is not
     // running, so a live proxy answers 502 rather than hanging.
-    let response = reqwest::get(format!("http://{address}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/api/users"))
+        .send()
         .await
         .expect("the server must answer");
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
@@ -573,7 +594,10 @@ async fn the_server_binds_the_configured_address() {
 
     let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
 
-    let response = reqwest::get(format!("http://{address}/anything/else"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/anything/else"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -620,7 +644,10 @@ async fn upstream_status_and_headers_are_relayed() {
     let state = AppState::new(validated_with(&format!("http://{backend}")), client());
     let server = tokio::spawn(serve(listener, state));
 
-    let response = reqwest::get(format!("http://{address}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/api/users"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -683,7 +710,10 @@ async fn the_first_chunk_reaches_the_client_before_the_body_finishes() {
     let state = AppState::new(validated_with(&format!("http://{backend}")), client());
     let server = tokio::spawn(serve(listener, state));
 
-    let mut response = reqwest::get(format!("http://{address}/api/users"))
+    let mut response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/api/users"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -820,7 +850,10 @@ async fn an_unknown_path_returns_the_documented_json_body() {
     let address = listener.local_addr().expect("read the proxy address");
     let server = tokio::spawn(serve(listener, AppState::new(validated(), client())));
 
-    let response = reqwest::get(format!("http://{address}/nope"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/nope"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -926,7 +959,10 @@ async fn a_route_with_a_missing_upstream_is_500() {
     let address = listener.local_addr().expect("read the proxy address");
     let server = tokio::spawn(serve(listener, AppState::new(config, client())));
 
-    let response = reqwest::get(format!("http://{address}/api/users"))
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}/api/users"))
+        .send()
         .await
         .expect("the server must answer");
 
@@ -959,7 +995,12 @@ async fn draining_is_bounded() {
         std::time::Duration::from_millis(150),
     ));
 
-    let inflight = tokio::spawn(reqwest::get(format!("http://{address}/api/users")));
+    let inflight = tokio::spawn(
+        connduit::forwarding::build_client()
+            .expect("the test client builds")
+            .get(format!("http://{address}/api/users"))
+            .send(),
+    );
 
     // Wait until the upstream has accepted a connection: the request is in
     // flight, with no fixed sleep deciding it.

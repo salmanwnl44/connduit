@@ -25,6 +25,8 @@ pub struct ValidatedConfig {
     ///
     /// Empty means none: inbound identifiers are always replaced.
     pub trusted_proxies: Vec<units::Cidr>,
+    /// The listener's TLS identity. `None` means the listener is plaintext.
+    pub tls: Option<crate::tls::ServerTls>,
     /// Parsed deadlines from `[timeouts]`.
     pub timeouts: Timeouts,
     /// Parsed capacity limits from `[limits]`.
@@ -129,6 +131,8 @@ pub struct ValidatedUpstream {
     pub max_in_flight: Option<usize>,
     /// Maximum time a request may wait for a per-upstream permit.
     pub queue_wait: Duration,
+    /// Extra certificate authorities trusted for this upstream only.
+    pub ca: Option<crate::tls::TrustRoots>,
 }
 
 /// A route whose path, methods, and upstream reference are valid.
@@ -217,7 +221,7 @@ fn validate_with_budget(
 
     validate_version(&config, &mut errors);
 
-    let (listener, trusted_proxies) = validate_listeners(&config, &mut errors);
+    let (listener, trusted_proxies, tls) = validate_listeners(&config, &mut errors);
     let admin = validate_admin(&config, &mut errors);
 
     // Two listeners cannot share a port. A wildcard address conflicts with any
@@ -270,6 +274,7 @@ fn validate_with_budget(
     Ok(ValidatedConfig {
         address,
         trusted_proxies,
+        tls,
         timeouts,
         limits,
         admin_address,
@@ -300,13 +305,17 @@ fn validate_version(config: &AppConfig, errors: &mut Vec<ValidationError>) {
 fn validate_listeners(
     config: &AppConfig,
     errors: &mut Vec<ValidationError>,
-) -> (Option<SocketAddr>, Vec<units::Cidr>) {
+) -> (
+    Option<SocketAddr>,
+    Vec<units::Cidr>,
+    Option<crate::tls::ServerTls>,
+) {
     if config.listeners.is_empty() {
         errors.push(ValidationError::new(
             "listeners",
             "at least one listener is required",
         ));
-        return (None, Vec::new());
+        return (None, Vec::new(), None);
     }
 
     if config.listeners.len() > 1 {
@@ -319,6 +328,7 @@ fn validate_listeners(
     let mut names: Vec<&str> = Vec::new();
     let mut first_address = None;
     let mut trusted_proxies = Vec::new();
+    let mut first_tls = None;
 
     for (index, listener) in config.listeners.iter().enumerate() {
         let name = listener.name.trim();
@@ -335,6 +345,24 @@ fn validate_listeners(
             ));
         } else {
             names.push(name);
+        }
+
+        // The certificate and key are read and checked against each other
+        // now, so a bad file is a validation error and not a startup surprise.
+        if let Some(tls) = &listener.tls {
+            match crate::tls::load_server(&tls.certificate, &tls.private_key) {
+                Ok(loaded) => {
+                    if index == 0 {
+                        first_tls = Some(loaded);
+                    }
+                }
+                Err(crate::tls::ServerTlsError::Certificate(message)) => errors.push(
+                    ValidationError::new(format!("listeners[{index}].tls.certificate"), message),
+                ),
+                Err(crate::tls::ServerTlsError::PrivateKey(message)) => errors.push(
+                    ValidationError::new(format!("listeners[{index}].tls.private_key"), message),
+                ),
+            }
         }
 
         for (proxy_index, proxy) in listener.trusted_proxies.iter().enumerate() {
@@ -363,7 +391,7 @@ fn validate_listeners(
         }
     }
 
-    (first_address, trusted_proxies)
+    (first_address, trusted_proxies, first_tls)
 }
 
 fn validate_admin(config: &AppConfig, errors: &mut Vec<ValidationError>) -> Option<SocketAddr> {
@@ -594,6 +622,8 @@ fn validate_upstreams(
         };
 
         if let Some(target) = upstream.targets.first() {
+            let ca = validate_ca_file(index, target, errors);
+
             match parse_origin(&target.url) {
                 Ok(url) => parsed.push(ValidatedUpstream {
                     id: upstream.id.clone(),
@@ -601,6 +631,7 @@ fn validate_upstreams(
                     preserve_host: upstream.preserve_host,
                     max_in_flight: upstream.max_in_flight,
                     queue_wait,
+                    ca,
                 }),
                 Err(message) => errors.push(ValidationError::new(
                     format!("upstreams[{index}].targets[0].url"),
@@ -803,13 +834,41 @@ fn validate_methods(
     methods
 }
 
+/// Loads a target's `ca_file`, which is only meaningful for an `https` URL.
+fn validate_ca_file(
+    index: usize,
+    target: &super::TargetConfig,
+    errors: &mut Vec<ValidationError>,
+) -> Option<crate::tls::TrustRoots> {
+    let path = target.ca_file.as_ref()?;
+    let field = format!("upstreams[{index}].targets[0].ca_file");
+
+    // A CA bundle on a plaintext target would be silently unused, which reads
+    // as protection that is not there.
+    if !target.url.starts_with("https://") {
+        errors.push(ValidationError::new(
+            field,
+            "is only valid when the target URL uses https",
+        ));
+        return None;
+    }
+
+    match crate::tls::load_roots(path) {
+        Ok(roots) => Some(roots),
+        Err(message) => {
+            errors.push(ValidationError::new(field, message));
+            None
+        }
+    }
+}
+
 /// Parses an upstream URL and enforces the origin-only rule.
 fn parse_origin(value: &str) -> Result<Url, String> {
     let url = Url::parse(value).map_err(|error| format!("invalid URL: {error}"))?;
 
-    if url.scheme() != "http" {
+    if url.scheme() != "http" && url.scheme() != "https" {
         return Err(format!(
-            "scheme must be \"http\", found \"{}\"",
+            "scheme must be \"http\" or \"https\", found \"{}\"",
             url.scheme()
         ));
     }
@@ -962,6 +1021,7 @@ path = "/api/catalog"
             name: "second".to_owned(),
             address: "127.0.0.1:8081".to_owned(),
             trusted_proxies: Vec::new(),
+            tls: None,
         };
         config.listeners.push(extra);
         assert!(has_field(&errors_of(config), "listeners"));
@@ -974,6 +1034,7 @@ path = "/api/catalog"
             name: "public".to_owned(),
             address: "127.0.0.1:8081".to_owned(),
             trusted_proxies: Vec::new(),
+            tls: None,
         };
         config.listeners.push(extra);
         assert!(has_field(&errors_of(config), "listeners[1].name"));
@@ -1190,6 +1251,7 @@ path = "/api/catalog"
         let mut config = valid_config();
         let extra = crate::config::TargetConfig {
             url: "http://127.0.0.1:3003".to_owned(),
+            ca_file: None,
         };
         config.upstreams[0].targets.push(extra);
         assert!(has_field(&errors_of(config), "upstreams[0].targets"));
@@ -1197,9 +1259,44 @@ path = "/api/catalog"
 
     #[test]
     fn rejects_an_invalid_target_url() {
+        // `https` used to be the rejected example; it is a valid scheme now.
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "ftp://users.internal".to_owned();
+        assert!(has_field(&errors_of(config), "upstreams[0].targets[0].url"));
+    }
+
+    #[test]
+    fn accepts_an_https_target_url() {
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "https://users.internal:8443".to_owned();
+
+        let validated = validate_config(config).expect("https is a supported scheme");
+        assert_eq!(validated.upstreams[0].url.scheme(), "https");
+        assert!(validated.upstreams[0].ca.is_none());
+    }
+
+    #[test]
+    fn rejects_a_ca_file_on_a_plaintext_target() {
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].ca_file = Some("ca.pem".into());
+
+        assert!(has_field(
+            &errors_of(config),
+            "upstreams[0].targets[0].ca_file"
+        ));
+    }
+
+    #[test]
+    fn rejects_a_missing_ca_file() {
         let mut config = valid_config();
         config.upstreams[0].targets[0].url = "https://users.internal".to_owned();
-        assert!(has_field(&errors_of(config), "upstreams[0].targets[0].url"));
+        config.upstreams[0].targets[0].ca_file =
+            Some(std::env::temp_dir().join("connduit-absent-ca.pem"));
+
+        assert!(has_field(
+            &errors_of(config),
+            "upstreams[0].targets[0].ca_file"
+        ));
     }
 
     #[test]

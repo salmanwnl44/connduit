@@ -1,6 +1,6 @@
 [package]
 name = "connduit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 description = "A small configurable HTTP reverse proxy"
@@ -47,7 +47,19 @@ tokio = { version = "1", default-features = false, features = [
     "time",
     "io-util",
 ] }
-reqwest = { version = "0.12", default-features = false, features = ["stream"] }
+# Upstream TLS goes through rustls. The gateway hands the client a complete TLS
+# configuration (`src/tls.rs`), so the client brings neither roots nor a crypto
+# provider of its own (ADR-0019).
+reqwest = { version = "0.12", default-features = false, features = [
+    "stream",
+    "rustls-tls-manual-roots-no-provider",
+] }
+# The TLS stack (ADR-0019): rustls with the aws-lc-rs provider, which is the
+# library's default. The operating system's root store is read through
+# rustls-native-certs.
+rustls-native-certs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 hyper = { version = "1", default-features = false, features = ["http1", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = [
     "service",
@@ -80,6 +92,8 @@ http = "1"
 tokio = { version = "1", default-features = false, features = ["test-util"] }
 serde_json = "1"
 proptest = "1"
+# Generates throwaway certificates inside tests; none is ever committed.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs", "pem"] }
 
 [lints.rust]
 unsafe_code = "forbid"

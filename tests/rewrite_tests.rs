@@ -24,12 +24,14 @@ fn config(upstream: &str, path: &str, path_type: PathType, strip_prefix: bool) -
             .expect("the test admin address parses"),
         limits: Limits::default(),
         trusted_proxies: Vec::new(),
+        tls: None,
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse(upstream).expect("the test URL parses"),
             preserve_host: false,
             max_in_flight: None,
             queue_wait: std::time::Duration::ZERO,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -43,9 +45,7 @@ fn config(upstream: &str, path: &str, path_type: PathType, strip_prefix: bool) -
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 async fn start(config: ValidatedConfig) -> SocketAddr {
@@ -58,7 +58,10 @@ async fn start(config: ValidatedConfig) -> SocketAddr {
 }
 
 async fn get(address: SocketAddr, path: &str) -> reqwest::Response {
-    reqwest::get(format!("http://{address}{path}"))
+    connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("http://{address}{path}"))
+        .send()
         .await
         .expect("the gateway answers")
 }

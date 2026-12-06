@@ -30,6 +30,7 @@ pub mod forwarding;
 pub mod listener;
 pub mod routing;
 pub mod telemetry;
+pub mod tls;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -60,6 +61,8 @@ pub struct AppState {
     config: Arc<config::ValidatedConfig>,
     routes: routing::RouteTable,
     upstream: forwarding::Upstream,
+    /// Executors for upstreams with their own trust roots, by upstream ID.
+    upstream_overrides: std::collections::HashMap<String, forwarding::Upstream>,
     capacity: capacity::Capacity,
     counters: Arc<telemetry::counters::Counters>,
 }
@@ -94,6 +97,7 @@ impl AppState {
             config: Arc::new(config),
             routes: routing::RouteTable::new(routes),
             upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
+            upstream_overrides: std::collections::HashMap::new(),
             capacity,
             counters,
         }
@@ -115,6 +119,32 @@ impl AppState {
             header_timeout,
         );
         state
+    }
+
+    /// Gives the named upstreams their own clients.
+    ///
+    /// An upstream with a `ca_file` trusts extra roots that no other upstream
+    /// may trust, so it needs a client of its own
+    /// ([`forwarding::clients_for_upstreams`]). The response-header deadline
+    /// and the retry counter stay shared.
+    #[must_use]
+    pub fn with_upstream_clients(
+        mut self,
+        clients: std::collections::HashMap<String, reqwest::Client>,
+    ) -> Self {
+        self.upstream_overrides = clients
+            .into_iter()
+            .map(|(id, client)| (id, self.upstream.with_client(client)))
+            .collect();
+        self
+    }
+
+    /// The executor for one upstream: its own when it has one, else the
+    /// shared one.
+    fn upstream_for(&self, upstream_id: &str) -> &forwarding::Upstream {
+        self.upstream_overrides
+            .get(upstream_id)
+            .unwrap_or(&self.upstream)
     }
 
     /// Returns the immutable validated configuration.
@@ -185,7 +215,7 @@ pub enum StartupError {
     },
     /// The upstream HTTP client could not be built.
     #[error("failed to build the upstream HTTP client: {0}")]
-    Client(#[from] reqwest::Error),
+    Client(#[from] forwarding::ClientError),
     /// The listener could not bind the configured address.
     ///
     /// The usual cause is another process holding the port.
@@ -248,7 +278,11 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     let client =
         forwarding::build_client_with_connect_timeout(validated.timeouts.upstream_connect)?;
     let admin_address = validated.admin_address;
-    let state = AppState::new(validated, client);
+    let upstream_clients = forwarding::clients_for_upstreams(
+        &validated.upstreams,
+        validated.timeouts.upstream_connect,
+    )?;
+    let state = AppState::new(validated, client).with_upstream_clients(upstream_clients);
 
     let address = state.config().address;
     let bound = TcpListener::bind(address)
@@ -416,6 +450,7 @@ where
     L::Addr: Into<SocketAddr> + Send + 'static,
     F: std::future::Future<Output = ()> + Send + 'static,
 {
+    let tls = state.config().tls.clone();
     let header_timeout = state.config().timeouts.client_header;
     let read_idle = state.config().timeouts.read_idle;
     let write_idle = state.config().timeouts.write_idle;
@@ -443,8 +478,24 @@ where
                 let mut close = close.subscribe();
                 let gate = idle::ReadIdleGate::new();
                 let stream_gate = gate.clone();
+                let tls = tls.clone();
 
                 connections.spawn(async move {
+                    // The handshake runs here, in the connection's own task, so
+                    // a slow one never delays the accept loop. It has the same
+                    // deadline as a request head: a client can stall either.
+                    // On failure or expiry the connection is dropped, which
+                    // releases its permit; there is no request to answer.
+                    let (io, scheme) = match tls {
+                        None => (tls::MaybeTls::Plain(io), listener::Scheme::Http),
+                        Some(tls) => {
+                            match tokio::time::timeout(header_timeout, tls.accept(io)).await {
+                                Ok(Ok(io)) => (io, listener::Scheme::Https),
+                                Ok(Err(_)) | Err(_) => return,
+                            }
+                        }
+                    };
+
                     let service = tower::service_fn(move |mut request: Request<Incoming>| {
                         let mut router = router.clone();
                         let gate = gate.clone();
@@ -453,6 +504,7 @@ where
                         request
                             .extensions_mut()
                             .insert(ConnectInfo(listener::PeerAddr(remote)));
+                        request.extensions_mut().insert(scheme);
 
                         // Once the request body is in, the client owes nothing
                         // until the response body is done: the client-side
@@ -961,6 +1013,11 @@ async fn forward(
         peer,
         trusted: state.config().trusts(peer),
         preserve_host: upstream.preserve_host,
+        scheme: parts
+            .extensions
+            .get::<listener::Scheme>()
+            .copied()
+            .unwrap_or_default(),
     };
     let filtered = forwarding::filter_request_headers(&parts.headers, &context);
 
@@ -1024,7 +1081,7 @@ async fn forward(
             }
         };
 
-        match state.upstream().execute(request).await {
+        match state.upstream_for(upstream_id).execute(request).await {
             Ok(response) => break Ok((response, retried)),
             // At most one retry, only for a bodyless idempotent request that
             // failed before any response byte: see ADR-0012 and ADR-0017.
@@ -1090,6 +1147,9 @@ async fn forward(
             GatewayError::BadRequest.response(request_id),
             "client_abort",
         ),
+        Err(forwarding::UpstreamError::Tls(_)) => {
+            (GatewayError::Upstream.response(request_id), "upstream_tls")
+        }
         Err(forwarding::UpstreamError::Connect(_)) => (
             GatewayError::Upstream.response(request_id),
             "upstream_connect",
@@ -1185,12 +1245,14 @@ path = "/api/users"
                 .expect("the test admin address parses"),
             limits: Limits::default(),
             trusted_proxies: Vec::new(),
+            tls: None,
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
                 url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
+                ca: None,
             }],
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),
@@ -1204,9 +1266,7 @@ path = "/api/users"
     }
 
     fn client() -> reqwest::Client {
-        reqwest::Client::builder()
-            .build()
-            .expect("the test client builds")
+        crate::forwarding::build_client().expect("the test client builds")
     }
 
     #[test]

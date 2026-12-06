@@ -55,6 +55,19 @@ pub struct ListenerConfig {
     /// Proxies whose forwarding metadata and request IDs are trusted.
     #[serde(default)]
     pub trusted_proxies: Vec<String>,
+    /// TLS for this listener. Absent means plaintext.
+    #[serde(default)]
+    pub tls: Option<ListenerTlsConfig>,
+}
+
+/// The `[listeners.tls]` table.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListenerTlsConfig {
+    /// PEM file with the certificate chain, leaf first.
+    pub certificate: PathBuf,
+    /// PEM file with the private key for the leaf certificate.
+    pub private_key: PathBuf,
 }
 
 /// The `[limits]` table.
@@ -137,8 +150,12 @@ pub struct UpstreamConfig {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TargetConfig {
-    /// Origin-only `http://` URL.
+    /// Origin-only `http://` or `https://` URL.
     pub url: String,
+    /// PEM bundle of extra certificate authorities trusted for this target.
+    /// Only valid with an `https` URL.
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
 }
 
 /// One `[[routes]]` entry.

@@ -111,7 +111,9 @@ Before exposing Connduit to untrusted traffic:
 
 - [ ] Run as a non-root user with the minimum file-descriptor budget.
 - [ ] Bind to the intended interface only; never expose an admin or metrics port publicly.
-- [ ] Terminate TLS with a maintained library and a modern configuration; disable obsolete protocols.
+- [ ] Terminate TLS: give the listener a `[listeners.tls]` table, or put a maintained terminator in front. Protect the private-key file with file permissions; the gateway reads it once at startup.
+- [ ] Use `https` upstream URLs across untrusted networks. Verification is always on; use `ca_file` for a private CA rather than a plaintext hop.
+- [ ] Track certificate expiry yourself and restart to rotate. The gateway does not alert on expiry or reload certificates.
 - [ ] Set explicit connect, header, idle, and TTFB timeouts.
 - [ ] Set explicit limits for connections, in-flight requests, header size, body size, and buffer pools.
 - [ ] Validate configuration at startup and fail closed on unknown or unsafe values.

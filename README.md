@@ -9,6 +9,11 @@ A small, configurable HTTP reverse proxy, written in Rust.
 >
 > **Latest release:** [v0.1.0](https://github.com/salmanwnl44/connduit/releases/tag/v0.1.0)
 > — archives, `SHA256SUMS`, and build provenance, for every channel below.
+>
+> **`main` is v0.2.0, not yet released.** It adds the fixes from the v0.1.0
+> audit, Windows x64, and TLS. This README describes `main`; see the
+> [changelog](CHANGELOG.md) and the
+> [migration guide](docs/operations/migration-v0.1.0-to-v0.2.0.md).
 
 ## Install
 
@@ -26,7 +31,10 @@ exact artefacts are in the
 
 ## What it does
 
-- One public HTTP/1.1 listener, plus a separate read-only admin listener.
+- One public HTTP/1.1 listener, plaintext or TLS with your own certificate,
+  plus a separate read-only admin listener.
+- `http` and `https` upstreams; an `https` upstream's certificate is always
+  verified.
 - TOML configuration, schema version 2, validated at startup with field-level
   diagnostics.
 - Paths normalized exactly once, then routed: an exact match wins, otherwise the
@@ -84,7 +92,9 @@ In short:
 - `[[listeners]]` requires `name` and `address`; there is no implicit default.
 - `[admin]` binds loopback by default; a non-loopback address is refused unless
   `allow_remote = true` is set deliberately.
-- Upstream URLs are origin-only `http://`: no path, query, credentials, or fragment.
+- Upstream URLs are origin-only `http://` or `https://`: no path, query,
+  credentials, or fragment. An `https` upstream is always verified; `ca_file`
+  adds a private CA for that upstream only.
 - Route paths start with `/`, are matched case-sensitively without
   percent-decoding, and only the root path may end in `/`.
 - Unknown fields are rejected.
@@ -117,7 +127,8 @@ The full rule set is in
 | 503 | `capacity_exceeded` | The gateway is at capacity; `Retry-After` says when to retry |
 | 504 | `upstream_timeout` | The upstream connection or its response headers missed the deadline |
 
-A `502` covers both a refused connection and a transport failure after connect;
+A `502` covers a refused connection, a failed TLS handshake with an `https`
+upstream (log outcome `upstream_tls`), and a transport failure after connect;
 the log `outcome` distinguishes `upstream_connect` from `upstream_error` (and
 `upstream_connect_timeout` from `upstream_timeout` for a `504`) while
 the client-visible code stays stable. Hostnames in upstream URLs are resolved by
@@ -146,7 +157,7 @@ with `400`. See
 
 ## Not in this version
 
-TLS termination and upstream TLS, authentication and authorization, rate
+Mutual TLS, certificate reload without a restart, authentication and authorization, rate
 limiting, load balancing across upstream targets, general retries (only the
 single stale-connection replay exists), circuit breakers, upstream health
 checks, caching, request or response transformation, WebSockets, `CONNECT`,

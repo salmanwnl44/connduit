@@ -24,6 +24,7 @@ fn config(upstream: &str, trusted: &[&str], preserve_host: bool) -> ValidatedCon
             .parse()
             .expect("the test admin address parses"),
         limits: Limits::default(),
+        tls: None,
         trusted_proxies: trusted
             .iter()
             .map(|cidr| parse_cidr(cidr).expect("the test CIDR parses"))
@@ -34,6 +35,7 @@ fn config(upstream: &str, trusted: &[&str], preserve_host: bool) -> ValidatedCon
             preserve_host,
             max_in_flight: None,
             queue_wait: std::time::Duration::ZERO,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -47,9 +49,7 @@ fn config(upstream: &str, trusted: &[&str], preserve_host: bool) -> ValidatedCon
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 async fn start(config: ValidatedConfig) -> SocketAddr {

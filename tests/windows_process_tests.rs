@@ -172,8 +172,7 @@ async fn ctrl_break_drains_in_flight_requests_and_exits_zero() {
     wait_until_listening(public).await;
 
     let request = tokio::spawn(async move {
-        reqwest::Client::builder()
-            .build()
+        connduit::forwarding::build_client()
             .expect("the test client builds")
             .get(format!("http://{public}/api/users"))
             .send()

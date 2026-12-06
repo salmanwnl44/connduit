@@ -42,7 +42,7 @@ const INVALID: &[(&str, &str)] = &[
     ("empty-methods.toml", "routes[0].methods"),
     ("invalid-method.toml", "routes[1].methods"),
     ("unknown-upstream-ref.toml", "routes[0].upstream"),
-    ("upstream-https.toml", "upstreams[0].targets[0].url"),
+    ("upstream-scheme.toml", "upstreams[0].targets[0].url"),
     ("upstream-credentials.toml", "upstreams[0].targets[0].url"),
     ("upstream-path.toml", "upstreams[0].targets[0].url"),
     ("upstream-query.toml", "upstreams[0].targets[0].url"),

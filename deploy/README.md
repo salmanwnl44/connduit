@@ -3,8 +3,9 @@
 **No image is published.** The repository ships a `Dockerfile`; build the image
 yourself. Publishing a versioned image is not part of the release workflow yet.
 
-The image is a multi-stage build: `rust:1-slim` (the stable toolchain, the same
-channel the release archives are built with) compiles the binary, and
+The image is a multi-stage build: `rust:1-slim-bookworm` (the stable toolchain,
+the same channel the release archives are built with, on the runtime image's
+Debian release) compiles the binary, and
 `gcr.io/distroless/cc-debian12:nonroot` runs it. Both base images are pinned by
 digest.
 

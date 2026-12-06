@@ -26,6 +26,7 @@ fn config(
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         trusted_proxies: Vec::new(),
+        tls: None,
         timeouts: Timeouts::default(),
         admin_address: "127.0.0.1:9901"
             .parse()
@@ -40,6 +41,7 @@ fn config(
             preserve_host: false,
             max_in_flight: per_upstream,
             queue_wait,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -53,9 +55,7 @@ fn config(
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 /// Starts the gateway and returns the address plus a handle for observations.
@@ -101,7 +101,12 @@ async fn cancelling_while_queued_returns_both_permits() {
     let (address, state) =
         start(config(&upstream.url(), 10, Some(1), Duration::from_secs(2))).await;
 
-    let first = tokio::spawn(reqwest::get(format!("http://{address}/api/users")));
+    let first = tokio::spawn(
+        connduit::forwarding::build_client()
+            .expect("the test client builds")
+            .get(format!("http://{address}/api/users"))
+            .send(),
+    );
     wait_for_connection(&upstream).await;
 
     // The second request waits on the upstream permit, then gives up.

@@ -31,6 +31,10 @@ pub enum UpstreamError {
     /// The upstream did not produce response headers before the deadline.
     #[error("upstream did not return response headers within {0:?}")]
     Timeout(Duration),
+    /// The TLS handshake with the upstream failed: its certificate was not
+    /// trusted, was expired, was for another name, or the handshake broke.
+    #[error("the TLS handshake with the upstream failed: {0}")]
+    Tls(#[source] reqwest::Error),
     /// The connection was not established within `upstream_connect`.
     #[error("connecting to the upstream timed out: {0}")]
     ConnectTimeout(#[source] reqwest::Error),
@@ -77,6 +81,17 @@ impl Upstream {
         }
     }
 
+    /// The same executor with another client: the deadline and the retry
+    /// counter are shared, the trust configuration is the client's own.
+    #[must_use]
+    pub fn with_client(&self, client: Client) -> Self {
+        Self {
+            client,
+            header_timeout: self.header_timeout,
+            retries: Arc::clone(&self.retries),
+        }
+    }
+
     /// Returns the shared client.
     #[must_use]
     pub fn client(&self) -> &Client {
@@ -109,8 +124,13 @@ impl Upstream {
         match tokio::time::timeout(self.header_timeout, self.client.execute(request)).await {
             Ok(Ok(response)) => Ok(response),
             Ok(Err(error)) => Err(
-                match FailureClass::of(error.is_connect(), error.is_timeout()) {
+                match FailureClass::of(
+                    error.is_connect(),
+                    error.is_timeout(),
+                    crate::tls::is_tls_failure(&error),
+                ) {
                     FailureClass::ConnectTimeout => UpstreamError::ConnectTimeout(error),
+                    FailureClass::Tls => UpstreamError::Tls(error),
                     FailureClass::Connect => UpstreamError::Connect(error),
                     FailureClass::Transport => UpstreamError::Transport(error),
                 },
@@ -125,6 +145,8 @@ impl Upstream {
 enum FailureClass {
     /// The connect deadline expired: a timeout, answered `504`.
     ConnectTimeout,
+    /// The TLS handshake failed: answered `502`, never retried.
+    Tls,
     /// Refused, unresolved, or reset before send: answered `502`.
     Connect,
     /// Any other failure before response headers: answered `502`.
@@ -135,11 +157,16 @@ impl FailureClass {
     /// A connect timeout is both a connect error and a timeout. The timeout
     /// must win: the error model maps every timeout before response headers,
     /// "including connect timeout", to `504`.
-    fn of(is_connect: bool, is_timeout: bool) -> Self {
-        match (is_connect, is_timeout) {
-            (true, true) => Self::ConnectTimeout,
-            (true, false) => Self::Connect,
-            (false, _) => Self::Transport,
+    ///
+    /// A TLS failure is its own class, so a bad certificate is not mistaken
+    /// for an unreachable upstream. A handshake that runs out of time is still
+    /// a timeout.
+    fn of(is_connect: bool, is_timeout: bool, is_tls: bool) -> Self {
+        match (is_connect, is_timeout, is_tls) {
+            (true, true, _) => Self::ConnectTimeout,
+            (_, _, true) => Self::Tls,
+            (true, false, false) => Self::Connect,
+            (false, _, false) => Self::Transport,
         }
     }
 }
@@ -161,6 +188,17 @@ pub enum ForwardError {
     InvalidUri(#[from] http::uri::InvalidUri),
 }
 
+/// A failure while building the upstream client.
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    /// The TLS configuration could not be prepared.
+    #[error(transparent)]
+    Tls(#[from] crate::tls::TlsError),
+    /// The HTTP client rejected its configuration.
+    #[error(transparent)]
+    Http(#[from] reqwest::Error),
+}
+
 /// Builds the one client used for every upstream request.
 ///
 /// # Configuration
@@ -169,15 +207,18 @@ pub enum ForwardError {
 ///   `3xx` from the upstream is a response, not an instruction.
 /// - **No total timeout.** Reqwest's total timeout covers body consumption and
 ///   would truncate a long stream. The response-header deadline is applied
-///   around the request dispatch instead (M04-05).
+///   around the request dispatch instead.
 /// - **Pooling left at its defaults**, which keep idle connections alive and
 ///   reuse them. Creating a client per request would discard that.
+/// - **TLS from [`crate::tls`].** The client receives a complete TLS
+///   configuration with an explicit provider and the operating system's
+///   roots, so it depends on no process-wide TLS state (ADR-0019).
 ///
 /// # Errors
 ///
-/// Returns the builder error when the client cannot be constructed, for example
-/// when the platform TLS backend fails to initialise.
-pub fn build_client() -> Result<Client, reqwest::Error> {
+/// Returns [`ClientError`] when the TLS configuration or the client cannot be
+/// built.
+pub fn build_client() -> Result<Client, ClientError> {
     build_client_with_connect_timeout(DEFAULT_CONNECT_TIMEOUT)
 }
 
@@ -185,14 +226,52 @@ pub fn build_client() -> Result<Client, reqwest::Error> {
 ///
 /// # Errors
 ///
-/// Returns the builder error when the client cannot be constructed.
-pub fn build_client_with_connect_timeout(
+/// Returns [`ClientError`] when the TLS configuration or the client cannot be
+/// built.
+pub fn build_client_with_connect_timeout(connect_timeout: Duration) -> Result<Client, ClientError> {
+    build_client_with_roots(connect_timeout, None)
+}
+
+/// Builds a client that also trusts `roots`, for an upstream with a `ca_file`.
+///
+/// # Errors
+///
+/// Returns [`ClientError`] when the TLS configuration or the client cannot be
+/// built.
+pub fn build_client_with_roots(
     connect_timeout: Duration,
-) -> Result<Client, reqwest::Error> {
-    Client::builder()
+    roots: Option<&crate::tls::TrustRoots>,
+) -> Result<Client, ClientError> {
+    Ok(Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)
-        .build()
+        .use_preconfigured_tls(crate::tls::client_config_with(roots)?)
+        .build()?)
+}
+
+/// Builds one client for every upstream that has its own trust roots.
+///
+/// An upstream's `ca_file` must be trusted for that upstream only, so it
+/// cannot share the default client. Upstreams without one are absent from the
+/// map and use the default client.
+///
+/// # Errors
+///
+/// Returns [`ClientError`] when a client cannot be built.
+pub fn clients_for_upstreams(
+    upstreams: &[crate::config::ValidatedUpstream],
+    connect_timeout: Duration,
+) -> Result<std::collections::HashMap<String, Client>, ClientError> {
+    upstreams
+        .iter()
+        .filter_map(|upstream| Some((upstream, upstream.ca.as_ref()?)))
+        .map(|(upstream, roots)| {
+            Ok((
+                upstream.id.clone(),
+                build_client_with_roots(connect_timeout, Some(roots))?,
+            ))
+        })
+        .collect()
 }
 
 /// Combines a configured origin with a normalized request path and query.
@@ -341,6 +420,8 @@ pub struct ForwardContext<'a> {
     pub trusted: bool,
     /// Whether the inbound `Host` is kept instead of rewritten.
     pub preserve_host: bool,
+    /// How the client reached the gateway: plaintext or TLS.
+    pub scheme: crate::listener::Scheme,
 }
 
 /// `X-Forwarded-For`, which has no constant in `http`.
@@ -412,15 +493,17 @@ fn with_forwarded(filtered: &mut HeaderMap, incoming: &HeaderMap, context: &Forw
         filtered.insert(x_forwarded_for(), value);
     }
 
-    // The client connection is plaintext HTTP in v0.1.0, so this is the truth
-    // regardless of what an untrusted client claimed.
+    // The scheme the gateway observed on this connection is the truth,
+    // whatever an untrusted client claimed. A trusted proxy may have terminated
+    // TLS itself, so its value is kept.
+    let observed = HeaderValue::from_static(context.scheme.as_str());
     let proto = if context.trusted {
         incoming
             .get(x_forwarded_proto())
             .cloned()
-            .unwrap_or_else(|| HeaderValue::from_static("http"))
+            .unwrap_or(observed)
     } else {
-        HeaderValue::from_static("http")
+        observed
     };
     filtered.insert(x_forwarded_proto(), proto);
 
@@ -548,6 +631,7 @@ mod tests {
             peer: "127.0.0.1".parse().expect("the test peer parses"),
             trusted,
             preserve_host,
+            scheme: crate::listener::Scheme::Http,
         }
     }
 
@@ -634,10 +718,28 @@ mod tests {
     /// failure and answered `502`.
     #[test]
     fn a_connect_timeout_is_a_timeout_not_a_connect_failure() {
-        assert_eq!(FailureClass::of(true, true), FailureClass::ConnectTimeout);
-        assert_eq!(FailureClass::of(true, false), FailureClass::Connect);
-        assert_eq!(FailureClass::of(false, true), FailureClass::Transport);
-        assert_eq!(FailureClass::of(false, false), FailureClass::Transport);
+        assert_eq!(
+            FailureClass::of(true, true, false),
+            FailureClass::ConnectTimeout
+        );
+        assert_eq!(FailureClass::of(true, false, false), FailureClass::Connect);
+        assert_eq!(
+            FailureClass::of(false, true, false),
+            FailureClass::Transport
+        );
+        assert_eq!(
+            FailureClass::of(false, false, false),
+            FailureClass::Transport
+        );
+
+        // A TLS failure is its own class; a handshake that timed out is still
+        // a timeout.
+        assert_eq!(FailureClass::of(true, false, true), FailureClass::Tls);
+        assert_eq!(FailureClass::of(false, false, true), FailureClass::Tls);
+        assert_eq!(
+            FailureClass::of(true, true, true),
+            FailureClass::ConnectTimeout
+        );
     }
 
     // ---------- target construction ----------
@@ -822,6 +924,20 @@ mod tests {
             !filtered.contains_key("forwarded"),
             "an untrusted Forwarded header must not survive"
         );
+    }
+
+    #[test]
+    fn the_observed_scheme_is_reported_for_a_tls_connection() {
+        let mut context = context_with(false, false);
+        context.scheme = crate::listener::Scheme::Https;
+
+        // The client claims plaintext; the gateway saw TLS.
+        let filtered = super::filter_request_headers(
+            &headers(&[("host", "client.example"), ("x-forwarded-proto", "http")]),
+            &context,
+        );
+
+        assert_eq!(filtered.get("x-forwarded-proto").expect("XFP"), "https");
     }
 
     #[test]

@@ -112,6 +112,30 @@ pub struct PermitStream {
     _permit: OwnedSemaphorePermit,
 }
 
+/// How the client reached the gateway on this connection.
+///
+/// It is what the gateway observed, so it is the value forwarding metadata
+/// reports to the upstream, whatever the client claims.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scheme {
+    /// A plaintext listener.
+    #[default]
+    Http,
+    /// A listener with a `tls` table, after a completed handshake.
+    Https,
+}
+
+impl Scheme {
+    /// The value for `X-Forwarded-Proto`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+        }
+    }
+}
+
 /// The peer address of an accepted connection.
 ///
 /// A local wrapper is required: `axum` implements `Connected` only for its own

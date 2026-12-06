@@ -22,6 +22,7 @@ fn config(
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         trusted_proxies: Vec::new(),
+        tls: None,
         timeouts: Timeouts::default(),
         admin_address: "127.0.0.1:9901"
             .parse()
@@ -36,6 +37,7 @@ fn config(
             preserve_host: false,
             max_in_flight: per_upstream,
             queue_wait,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -49,9 +51,7 @@ fn config(
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 async fn start(config: ValidatedConfig) -> SocketAddr {
@@ -90,7 +90,12 @@ async fn a_full_global_budget_is_503_with_retry_after() {
         .start();
     let address = start(config(&upstream.url(), 1, None, Duration::ZERO)).await;
 
-    let first = tokio::spawn(reqwest::get(format!("http://{address}/api/users")));
+    let first = tokio::spawn(
+        connduit::forwarding::build_client()
+            .expect("the test client builds")
+            .get(format!("http://{address}/api/users"))
+            .send(),
+    );
     wait_for_connection(&upstream).await;
 
     let refused = get(address).send().await.expect("the gateway answers");
@@ -142,7 +147,12 @@ async fn an_upstream_queue_wait_gives_up_with_503() {
     ))
     .await;
 
-    let first = tokio::spawn(reqwest::get(format!("http://{address}/api/users")));
+    let first = tokio::spawn(
+        connduit::forwarding::build_client()
+            .expect("the test client builds")
+            .get(format!("http://{address}/api/users"))
+            .send(),
+    );
     wait_for_connection(&upstream).await;
 
     let started = Instant::now();
@@ -181,7 +191,12 @@ async fn a_zero_queue_wait_fails_fast() {
         .start();
     let address = start(config(&upstream.url(), 10, Some(1), Duration::ZERO)).await;
 
-    let first = tokio::spawn(reqwest::get(format!("http://{address}/api/users")));
+    let first = tokio::spawn(
+        connduit::forwarding::build_client()
+            .expect("the test client builds")
+            .get(format!("http://{address}/api/users"))
+            .send(),
+    );
     wait_for_connection(&upstream).await;
 
     let started = Instant::now();

@@ -28,12 +28,14 @@ fn config() -> ValidatedConfig {
             .expect("the test admin address parses"),
         limits: Limits::default(),
         trusted_proxies: Vec::new(),
+        tls: None,
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
             url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
             preserve_host: false,
             max_in_flight: None,
             queue_wait: std::time::Duration::ZERO,
+            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -47,9 +49,7 @@ fn config() -> ValidatedConfig {
 }
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
-        .build()
-        .expect("the test client builds")
+    connduit::forwarding::build_client().expect("the test client builds")
 }
 
 /// Starts the gateway and returns its address.

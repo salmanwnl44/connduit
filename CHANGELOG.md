@@ -6,8 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+The audit corrections to v0.1.0, Windows x64 as a supported platform, and TLS
+on the listener and towards upstreams. Upgrading from v0.1.0:
+`docs/operations/migration-v0.1.0-to-v0.2.0.md`.
+
 ### Added
 
+- A migration guide from v0.1.0: `docs/operations/migration-v0.1.0-to-v0.2.0.md` lists every configuration that no longer validates and every behaviour change (#267).
+- Upstream TLS: a target URL may use `https`. The certificate is always verified against the operating system's trust store and the URL's host name; an optional `ca_file` adds a PEM bundle trusted for that upstream only. A failed handshake is `502 upstream_error` with log outcome `upstream_tls`, and is never retried (#262, #263, #264, #265).
+- Configuration: an optional `[listeners.tls]` table with `certificate` and `private_key`. Both PEM files are read and checked against each other at validation time. (#257).
+- Listener TLS: a listener with a `[listeners.tls]` table terminates TLS (1.3 and 1.2, HTTP/1.1 only through ALPN). The handshake is bounded by `timeouts.client_header`, plaintext sent to a TLS listener is closed without an HTTP response, and `X-Forwarded-Proto` reports `https` for requests accepted over TLS (#258, #259, #260, #261).
 - npm: `@connduit/win32-x64-msvc` carries the Windows binary and the launcher selects it. On Windows the launcher does not forward signals; the console delivers Ctrl+C and Ctrl+Break to the gateway, which drains (#255).
 - Releases include a Windows x64 archive, `connduit-<tag>-x86_64-pc-windows-msvc.zip`, with checksums and build provenance (#254).
 - Windows: the connection limit is checked against a fixed ceiling of `1000000` instead of the Unix descriptor floor, because Windows has no `RLIMIT_NOFILE`. CRLF configuration files and Windows paths in diagnostics are covered by tests (#253).
@@ -18,6 +28,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The threat model, the operator hardening checklist, the runbook, and the support matrix describe TLS as implemented, including what is not: rotation without a restart, expiry alerting, and mutual TLS (#266).
+- The TLS stack is chosen: rustls with the aws-lc-rs provider and the operating system's trust roots (ADR-0019). No TLS feature is exposed yet. **Library API:** `forwarding::build_client` and `build_client_with_connect_timeout` return `forwarding::ClientError` instead of `reqwest::Error`, and `StartupError::Client` carries it.
 - Windows x64 is a Tier 1 platform from this version (ADR-0018). Windows is a release target again; v0.1.0 had none.
 - The `Dockerfile` builds with the stable toolchain, like the release archives, and no longer advertises the admin port. The documents state that no container image is published; the CI smoke test now forwards a request through the container (#212).
 - The release workflow runs the full gate (format, lints, tests, dependency policy, launcher tests) and requires the tag to be on `main` before it builds or publishes anything; CI runs on `main` are no longer cancelled by a later push (#208).
@@ -119,6 +131,7 @@ excluded features.
   clients, or rate limit.
 
 
-[Unreleased]: https://github.com/salmanwnl44/connduit/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/salmanwnl44/connduit/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/salmanwnl44/connduit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/salmanwnl44/connduit/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/salmanwnl44/connduit/releases/tag/v0.0.1
