@@ -84,7 +84,9 @@ Operators: see the [operations runbook](docs/operations/RUNBOOK.md) for startup,
 
 A complete worked example, with TLS, four backend services, and a script that
 checks about 120 behaviours end to end, is in
-[`examples/storefront/`](examples/storefront/).
+[`examples/storefront/`](examples/storefront/). An AI gateway in front of
+several model providers, with a page that shows which features are in use and
+what each one did, is in [`examples/ai-gateway/`](examples/ai-gateway/).
 
 ## Configuration
 
@@ -190,6 +192,7 @@ These are roadmap items, not omissions to be worked around.
 | [`SECURITY.md`](SECURITY.md) | Threat model and disclosure process |
 | [`config/connduit.example.toml`](config/connduit.example.toml) | Example configuration, validated by a test |
 | [`examples/storefront/`](examples/storefront/) | A runnable deployment: the gateway in front of four services, checked end to end in CI |
+| [`examples/ai-gateway/`](examples/ai-gateway/) | An AI gateway: one TLS endpoint in front of four model providers, with an analytics page built from the access log and `/stats` |
 | [`CHANGELOG.md`](CHANGELOG.md) | Change history |
 | [`Cargo.toml`](Cargo.toml) | Dependencies, lints, and release profile |
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | The quality gate that runs on every pull request |

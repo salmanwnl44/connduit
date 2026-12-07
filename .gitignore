@@ -52,3 +52,4 @@ fuzz/artifacts/
 
 # Throwaway certificates for the storefront example (make-certs.sh)
 /examples/storefront/certs/
+/examples/ai-gateway/certs/

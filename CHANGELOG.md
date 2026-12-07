@@ -15,6 +15,7 @@ on the listener and towards upstreams. Upgrading from v0.1.0:
 ### Added
 
 - `examples/storefront/`: a runnable deployment of the gateway in front of four services (TLS listener, a private-CA `https` upstream, uploads, a static site), with a script that checks about 120 behaviours through the network. CI runs it against the built binary on Linux and Windows (#294).
+- `examples/ai-gateway/`: the gateway in front of four stand-in model providers (chat with token streaming, a private-CA `https` provider, embeddings, a local model with two slots), with a local analytics page that shows each gateway feature, the setting that turns it on, and what it did, built from the access log, `/stats`, and what the providers received. CI runs its check on Linux and Windows. The example is not part of the published crate.
 - A migration guide from v0.1.0: `docs/operations/migration-v0.1.0-to-v0.2.0.md` lists every configuration that no longer validates and every behaviour change (#267).
 - Upstream TLS: a target URL may use `https`. The certificate is always verified against the operating system's trust store and the URL's host name; an optional `ca_file` adds a PEM bundle trusted for that upstream only. A failed handshake is `502 upstream_error` with log outcome `upstream_tls`, and is never retried (#262, #263, #264, #265).
 - Configuration: an optional `[listeners.tls]` table with `certificate` and `private_key`. Both PEM files are read and checked against each other at validation time. (#257).

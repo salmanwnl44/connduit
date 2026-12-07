@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI gateway on connduit</title>
+<style>
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --text: #191919;
+    --text-2: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.10);
+    --series-1: #257de0;
+    --series-2: #f47230;
+    --good: #0aac23;
+    --good-text: #006c10;
+    --wash: rgba(11, 11, 11, 0.04);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      color-scheme: dark;
+      --page: #0b0b0b;
+      --surface: #191919;
+      --text: #efefef;
+      --text-2: #9c9c9c;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255, 255, 255, 0.10);
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --good-text: #53c556;
+      --wash: rgba(255, 255, 255, 0.05);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 1180px; margin: 0 auto; padding: 24px 20px 48px; }
+  header { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-bottom: 20px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  h2 { font-size: 15px; margin: 0 0 4px; font-weight: 650; }
+  .sub { color: var(--text-2); margin: 0; }
+  .grow { flex: 1 1 260px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--border); border-radius: 999px; padding: 3px 10px;
+    background: var(--surface); color: var(--text-2); white-space: nowrap;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--axis); }
+  .dot.on { background: var(--good); }
+  button {
+    font: inherit; font-weight: 600; color: #ffffff; background: #257de0;
+    border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer;
+  }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px; min-width: 0;
+  }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .tile .label { color: var(--text-2); font-size: 12px; }
+  .tile .value { font-size: 26px; font-weight: 650; line-height: 1.2; margin-top: 2px; }
+  .tile .note { color: var(--text-2); font-size: 12px; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; margin-bottom: 12px; }
+
+  .bars { margin-top: 12px; display: grid; grid-template-columns: max-content 1fr max-content; gap: 6px 10px; align-items: center; }
+  .bars .name { color: var(--text-2); font-size: 12px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bars .track { border-left: 1px solid var(--axis); padding: 2px 0; display: grid; gap: 2px; cursor: default; }
+  .bars .bar { height: 8px; border-radius: 0 4px 4px 0; min-width: 2px; background: var(--series-1); }
+  .bars .bar.s2 { background: var(--series-2); }
+  .bars .num { font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+  .legend { display: flex; gap: 14px; margin-top: 10px; color: var(--text-2); font-size: 12px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; background: var(--series-1); }
+  .legend i.s2 { background: var(--series-2); }
+  .empty { color: var(--text-2); padding: 18px 0 6px; }
+
+  details { margin-top: 10px; }
+  summary { color: var(--text-2); font-size: 12px; cursor: pointer; width: max-content; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
+  th { color: var(--text-2); font-weight: 500; font-size: 12px; }
+  td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr:hover { background: var(--wash); }
+  .scroll { overflow-x: auto; }
+  code { font: 12px/1.4 ui-monospace, "Cascadia Mono", Consolas, monospace; color: var(--text-2); }
+  .group td { font-weight: 650; padding-top: 16px; border-bottom-color: var(--axis); }
+  .state { white-space: nowrap; font-weight: 600; }
+  .state.yes { color: var(--good-text); }
+  .state.no { color: var(--text-2); }
+  section.card { margin-bottom: 12px; }
+
+  #tip {
+    position: fixed; pointer-events: none; z-index: 10; display: none;
+    background: var(--text); color: var(--surface); border-radius: 6px;
+    padding: 6px 9px; font-size: 12px; max-width: 280px; white-space: pre-line;
+  }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="grow">
+      <h1>AI gateway on connduit</h1>
+      <p class="sub">Which gateway features this deployment uses, and what each one did to real traffic.</p>
+    </div>
+    <span class="pill"><span class="dot" id="ready-dot"></span><span id="ready-text">connecting</span></span>
+    <button id="send" type="button">Send demo traffic</button>
+  </header>
+
+  <div class="tiles" id="tiles"></div>
+
+  <div class="charts">
+    <figure class="card" style="margin:0">
+      <h2>Requests by route</h2>
+      <p class="sub">Calls in the access log, by the route that matched.</p>
+      <div id="chart-routes"></div>
+    </figure>
+    <figure class="card" style="margin:0">
+      <h2>How requests ended</h2>
+      <p class="sub">The gateway's outcome counters from /stats.</p>
+      <div id="chart-outcomes"></div>
+    </figure>
+    <figure class="card" style="margin:0">
+      <h2>Median time by route</h2>
+      <p class="sub">Calls a provider answered: milliseconds to its first byte, and to the end of the response.</p>
+      <div id="chart-latency"></div>
+    </figure>
+  </div>
+
+  <section class="card">
+    <h2>Features in use</h2>
+    <p class="sub" id="feature-summary">Waiting for traffic.</p>
+    <div class="scroll"><table>
+      <thead><tr><th>Feature</th><th>Turned on by</th><th>Status</th><th>What it did</th></tr></thead>
+      <tbody id="features"></tbody>
+    </table></div>
+  </section>
+
+  <section class="card">
+    <h2>Latest requests</h2>
+    <p class="sub">The gateway's access log, newest first. The request ID is the one the provider received.</p>
+    <div class="scroll"><table>
+      <thead><tr>
+        <th>Time</th><th>Request ID</th><th>Method</th><th>Route</th><th>Provider</th>
+        <th class="n">Status</th><th>Outcome</th><th class="n">First byte</th><th class="n">Total</th><th class="n">Bytes out</th>
+      </tr></thead>
+      <tbody id="recent"></tbody>
+    </table></div>
+  </section>
+</main>
+<div id="tip" role="tooltip"></div>
+
+<script>
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+
+/** Builds an element; text is always set as text, never as markup. */
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+const number = new Intl.NumberFormat("en-US");
+const fmt = (value) => (value === null || value === undefined ? "–" : number.format(value));
+const ms = (value) => (value === null || value === undefined ? "–" : `${number.format(value)} ms`);
+function bytes(value) {
+  if (value >= 1048576) return `${(value / 1048576).toFixed(1)} MiB`;
+  if (value >= 1024) return `${(value / 1024).toFixed(1)} KiB`;
+  return `${value} B`;
+}
+
+// --- tooltip ---------------------------------------------------------------
+
+const tip = $("tip");
+function attachTip(node, text) {
+  node.addEventListener("mousemove", (event) => {
+    tip.textContent = text;
+    tip.style.display = "block";
+    const x = Math.min(event.clientX + 12, window.innerWidth - tip.offsetWidth - 8);
+    tip.style.left = `${x}px`;
+    tip.style.top = `${event.clientY + 14}px`;
+  });
+  node.addEventListener("mouseleave", () => (tip.style.display = "none"));
+}
+
+// --- charts ----------------------------------------------------------------
+
+/**
+ * Horizontal bars on one shared scale. `series` names one or two measures;
+ * each row has a label and one value per series. Comes with a table view.
+ */
+function barChart(target, { rows, series, unit, firstColumn }) {
+  target.replaceChildren();
+  if (rows.length === 0) {
+    target.append(el("p", "empty", "Nothing yet. Send the demo traffic."));
+    return;
+  }
+  const max = Math.max(1, ...rows.flatMap((row) => row.values.map((v) => v ?? 0)));
+  const suffix = unit ? ` ${unit}` : "";
+
+  const bars = el("div", "bars");
+  for (const row of rows) {
+    const name = el("div", "name", row.label);
+    name.title = row.label;
+    const track = el("div", "track");
+    row.values.forEach((value, index) => {
+      const bar = el("div", index === 1 ? "bar s2" : "bar");
+      bar.style.width = `${((value ?? 0) / max) * 100}%`;
+      if (value === null || value === undefined) bar.style.visibility = "hidden";
+      track.append(bar);
+    });
+    attachTip(
+      track,
+      [row.label, ...series.map((s, i) => `${s}: ${fmt(row.values[i])}${row.values[i] == null ? "" : suffix}`)].join("\n"),
+    );
+    const num = el("div", "num", row.values.map((v) => fmt(v)).join(" / "));
+    bars.append(name, track, num);
+  }
+  target.append(bars);
+
+  if (series.length > 1) {
+    const legend = el("div", "legend");
+    series.forEach((s, index) => {
+      const item = el("span");
+      item.append(el("i", index === 1 ? "s2" : ""), document.createTextNode(s));
+      legend.append(item);
+    });
+    target.append(legend);
+  }
+
+  const details = el("details");
+  details.append(el("summary", "", "Show as table"));
+  const table = el("table");
+  const head = el("tr");
+  head.append(el("th", "", firstColumn), ...series.map((s) => el("th", "n", unit ? `${s} (${unit})` : s)));
+  const thead = el("thead");
+  thead.append(head);
+  const tbody = el("tbody");
+  for (const row of rows) {
+    const tr = el("tr");
+    tr.append(el("td", "", row.label), ...row.values.map((v) => el("td", "n", fmt(v))));
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  details.append(table);
+  target.append(details);
+}
+
+// --- sections --------------------------------------------------------------
+
+function renderTiles(totals, state) {
+  const tiles = [
+    ["Requests", fmt(totals.requests), "counted by the gateway"],
+    [
+      "Answered 2xx or 3xx",
+      totals.successRate === null ? "–" : `${Math.round(totals.successRate * 100)}%`,
+      "the demo sends failures on purpose",
+    ],
+    ["Median time", ms(totals.medianMs), `95th percentile ${ms(totals.p95Ms)}`],
+    ["Sent to clients", bytes(totals.bytesOut), `${bytes(totals.bytesIn)} received`],
+    ["Turned away at capacity", fmt(totals.capacityRejections), "503 with Retry-After"],
+    ["Uptime", `${fmt(state.uptimeSeconds)} s`, `${fmt(state.trafficRuns)} demo runs sent`],
+  ];
+  $("tiles").replaceChildren(
+    ...tiles.map(([label, value, note]) => {
+      const tile = el("div", "card tile");
+      tile.append(el("div", "label", label), el("div", "value", value), el("div", "note", note));
+      return tile;
+    }),
+  );
+}
+
+function renderFeatures(features) {
+  const body = $("features");
+  body.replaceChildren();
+  let group = "";
+  for (const feature of features) {
+    if (feature.group !== group) {
+      group = feature.group;
+      const row = el("tr", "group");
+      const cell = el("td", "", group);
+      cell.colSpan = 4;
+      row.append(cell);
+      body.append(row);
+    }
+    const row = el("tr");
+    const config = el("td");
+    config.append(el("code", "", feature.config));
+    const status = feature.observed
+      ? el("td", "state yes", "✓ Working")
+      : el("td", "state no", feature.optional ? "○ Not seen (timing)" : "○ Not seen yet");
+    row.append(el("td", "", feature.title), config, status, el("td", "", feature.evidence));
+    body.append(row);
+  }
+  const seen = features.filter((f) => f.observed).length;
+  $("feature-summary").textContent =
+    `${seen} of ${features.length} features have evidence in the traffic so far. ` +
+    "Each row names the setting that turns the feature on and what the gateway did.";
+}
+
+function renderRecent(recent) {
+  $("recent").replaceChildren(
+    ...recent.map((event) => {
+      const row = el("tr");
+      const id = el("td");
+      id.append(el("code", "", event.request_id));
+      row.append(
+        el("td", "", String(event.timestamp).slice(11, 23)),
+        id,
+        el("td", "", event.method),
+        el("td", "", event.route_id),
+        el("td", "", event.upstream_id),
+        el("td", "n", event.status),
+        el("td", "", event.outcome),
+        el("td", "n", ms(event.upstream_ttfb_ms)),
+        el("td", "n", ms(event.duration_ms)),
+        el("td", "n", bytes(event.bytes_out ?? 0)),
+      );
+      return row;
+    }),
+  );
+}
+
+// --- refresh ---------------------------------------------------------------
+
+const drawn = {};
+/** Redraws a section only when its data changed, so hover is not interrupted. */
+function draw(key, data, render) {
+  const serialised = JSON.stringify(data);
+  if (drawn[key] === serialised) return;
+  drawn[key] = serialised;
+  render(data);
+}
+
+async function refresh() {
+  let state;
+  try {
+    state = await (await fetch("/api/state")).json();
+  } catch {
+    $("ready-dot").className = "dot";
+    $("ready-text").textContent = "dashboard stopped";
+    return;
+  }
+  $("ready-dot").className = state.ready ? "dot on" : "dot";
+  $("ready-text").textContent = state.ready ? "gateway ready" : "gateway not ready";
+  $("send").disabled = state.trafficRunning;
+  $("send").textContent = state.trafficRunning ? "Sending… (about 5 s)" : "Send demo traffic";
+
+  draw("tiles", [state.totals, state.uptimeSeconds, state.trafficRuns], () => renderTiles(state.totals, state));
+  draw("routes", state.routes.map((r) => [r.route, r.requests]), () =>
+    barChart($("chart-routes"), {
+      rows: state.routes.map((r) => ({ label: r.route, values: [r.requests] })),
+      series: ["Requests"],
+      firstColumn: "Route",
+    }),
+  );
+  draw("outcomes", state.outcomes, () =>
+    barChart($("chart-outcomes"), {
+      rows: state.outcomes.map((o) => ({ label: o.outcome, values: [o.count] })),
+      series: ["Requests"],
+      firstColumn: "Outcome",
+    }),
+  );
+  const timed = state.routes.filter((r) => r.medianFirstByteMs !== null);
+  draw("latency", timed, () =>
+    barChart($("chart-latency"), {
+      rows: timed.map((r) => ({ label: r.route, values: [r.medianFirstByteMs, r.medianTotalMs] })),
+      series: ["First byte", "Whole response"],
+      unit: "ms",
+      firstColumn: "Route",
+    }),
+  );
+  draw("features", state.features, renderFeatures);
+  draw("recent", state.recent, renderRecent);
+}
+
+$("send").addEventListener("click", async () => {
+  $("send").disabled = true;
+  await fetch("/api/traffic", { method: "POST", headers: { "x-demo": "1" } });
+  refresh();
+});
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>
