@@ -83,7 +83,7 @@ protection must match it. Only the maintainer changes branch protection
 | `SBOM` | Yes | the CycloneDX document generates and matches the manifest |
 | `Build aarch64-unknown-linux-gnu`, `Build x86_64-unknown-linux-musl`, `Build aarch64-apple-darwin` | Yes | every release target compiles |
 | `npm shim (linux)` | Yes | the npm launcher: signals, exit codes, platform selection |
-| `Example (ubuntu-latest)`, `Example (windows-latest)` | Yes | the built binary end to end: `examples/storefront/check.mjs` against real backends, TLS, and config files |
+| `Example (ubuntu-latest)`, `Example (windows-latest)` | Yes | the built binary end to end: `examples/storefront/check.mjs` and `examples/ai-gateway/check.mjs` against real backends, TLS, and config files |
 | `PR description` (workflow `PR hygiene`) | Yes | the description links its issue and discloses AI assistance (`AGENTS.md` rules 21 and 26) |
 
 A job added to the workflow is added to this table and to branch protection in

@@ -298,7 +298,7 @@ jobs:
         working-directory: npm/connduit
   # The product used the way an operator uses it: the built binary, config
   # files on disk, real certificates, backends in another process, and a
-  # client that only sees the network (examples/storefront).
+  # client that only sees the network (examples/storefront, examples/ai-gateway).
   example:
     name: Example (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -325,6 +325,13 @@ jobs:
           binary=target/release/connduit
           if [ "$RUNNER_OS" = "Windows" ]; then binary="$binary.exe"; fi
           node examples/storefront/check.mjs "$PWD/$binary"
+      - name: Run the AI gateway check
+        shell: bash
+        run: |
+          binary=target/release/connduit
+          if [ "$RUNNER_OS" = "Windows" ]; then binary="$binary.exe"; fi
+          sh examples/ai-gateway/make-certs.sh
+          node examples/ai-gateway/check.mjs "$PWD/$binary"
   deny:
     name: Dependency policy
     runs-on: ubuntu-latest

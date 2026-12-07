@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `examples/ai-gateway/`: the gateway in front of four stand-in model providers (chat with token streaming, a private-CA `https` provider, embeddings, a local model with two slots), with a local analytics page that shows each gateway feature, the setting that turns it on, and what it did, built from the access log, `/stats`, and what the providers received. CI runs its check on Linux and Windows. The example is not part of the published crate.
+
 ## [0.2.0] - 2026-12-07
 
 The audit corrections to v0.1.0, Windows x64 as a supported platform, and TLS
