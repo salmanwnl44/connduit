@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - A request with a body is no longer reset when it waits longer than `read_idle` for a capacity slot or an upstream connection. The client-side `read_idle` ran before the gateway had started reading the body, so the request was dropped without an answer; it now runs only while the gateway is waiting for body bytes it has asked for, and the wait is bounded by `queue_wait` and `upstream_connect` as documented. Reachable only with `read_idle` shorter than those waits (#308).
 - A request whose connection ends before the gateway has a response now produces its access-log line: status `499`, outcome `client_abort`, with the route and upstream it was heading for. Previously it was counted in `requests_total` and left no line and no outcome, so the counters and the log disagreed. `499` is never sent to a client (#311).
+- The gateway no longer keeps memory for connections that have ended. Every accepted connection left its finished task in the accept loop's set until shutdown, so memory grew with the number of connections ever accepted, about 3 KiB each in a release build, and was never returned. Finished connections are now released as they end. Affects 0.1.0 and 0.2.0.
 
 ## [0.2.0] - 2026-12-07
 
