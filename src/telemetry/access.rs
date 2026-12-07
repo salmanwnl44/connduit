@@ -19,6 +19,14 @@ use http::{Method, StatusCode};
 use super::counters::{Counters, Outcome};
 
 /// What is known about a request from the moment it enters the handler.
+///
+/// Every record produces exactly one event. Normally that is [`finish`]. A
+/// record that is dropped without it belongs to a request whose connection
+/// ended before the gateway had an answer: the client left, or an idle
+/// deadline closed the connection. That request is logged as `client_abort`
+/// with status [`CLIENT_CLOSED_REQUEST`].
+///
+/// [`finish`]: RequestRecord::finish
 #[derive(Debug)]
 pub(crate) struct RequestRecord {
     request_id: String,
@@ -26,7 +34,17 @@ pub(crate) struct RequestRecord {
     started: Instant,
     counters: Arc<Counters>,
     bytes_in: Arc<AtomicU64>,
+    /// The route and upstream, once routing has chosen them.
+    route_id: Option<String>,
+    upstream_id: Option<String>,
+    finished: bool,
 }
+
+/// The status logged for a request that ended without a response.
+///
+/// 499 is the conventional "client closed request" code. It is never sent:
+/// there is no connection left to send it on. It appears only in the log.
+pub(crate) const CLIENT_CLOSED_REQUEST: u16 = 499;
 
 /// How a request ended, for the one event it produces.
 #[derive(Debug)]
@@ -52,7 +70,16 @@ impl RequestRecord {
             started,
             counters,
             bytes_in: Arc::new(AtomicU64::new(0)),
+            route_id: None,
+            upstream_id: None,
+            finished: false,
         }
+    }
+
+    /// Remembers what routing chose, for a request that ends unanswered.
+    pub(crate) fn routed(&mut self, route_id: &str, upstream_id: &str) {
+        self.route_id = Some(route_id.to_owned());
+        self.upstream_id = Some(upstream_id.to_owned());
     }
 
     /// A shared counter for request-body bytes forwarded upstream.
@@ -64,23 +91,62 @@ impl RequestRecord {
     ///
     /// The path is deliberately absent: it can carry tokens, and the route
     /// identifier is the stable, bounded label.
-    pub(crate) fn finish(self, ending: &Ending<'_>) {
-        if let Some(outcome) = Outcome::from_code(ending.outcome) {
+    pub(crate) fn finish(mut self, ending: &Ending<'_>) {
+        self.finished = true;
+        self.emit(
+            ending.route_id,
+            ending.upstream_id,
+            ending.status.as_u16(),
+            ending.outcome,
+            ending.bytes_out,
+            ending.upstream_ttfb,
+        );
+    }
+
+    fn emit(
+        &self,
+        route_id: &str,
+        upstream_id: &str,
+        status: u16,
+        outcome: &'static str,
+        bytes_out: u64,
+        upstream_ttfb: Option<Duration>,
+    ) {
+        if let Some(outcome) = Outcome::from_code(outcome) {
             self.counters.record(outcome);
         }
 
         tracing::info!(
             request_id = %self.request_id,
-            route_id = %ending.route_id,
-            upstream_id = %ending.upstream_id,
+            route_id = %route_id,
+            upstream_id = %upstream_id,
             method = %self.method,
-            status = ending.status.as_u16(),
+            status = status,
             duration_ms = millis(self.started.elapsed()),
-            upstream_ttfb_ms = ending.upstream_ttfb.map(millis),
+            upstream_ttfb_ms = upstream_ttfb.map(millis),
             bytes_in = self.bytes_in.load(Ordering::Relaxed),
-            bytes_out = ending.bytes_out,
-            outcome = %ending.outcome,
+            bytes_out = bytes_out,
+            outcome = %outcome,
             "request completed"
+        );
+    }
+}
+
+impl Drop for RequestRecord {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+
+        // The handler was dropped mid-request: the connection is gone and no
+        // response was produced.
+        self.emit(
+            self.route_id.as_deref().unwrap_or("-"),
+            self.upstream_id.as_deref().unwrap_or("-"),
+            CLIENT_CLOSED_REQUEST,
+            "client_abort",
+            0,
+            None,
         );
     }
 }
@@ -256,6 +322,47 @@ mod tests {
             .iter()
             .find(|entry| entry.outcome == code)
             .map_or(0, |entry| entry.count)
+    }
+
+    /// Regression for #311: a request whose handler was dropped before it had
+    /// a response was counted as started and never logged or given an outcome.
+    #[test]
+    fn a_record_dropped_without_an_ending_is_a_client_abort() {
+        let counters = Arc::new(Counters::new());
+        let mut record = RequestRecord::new(
+            "req-1".to_owned(),
+            Method::POST,
+            Instant::now(),
+            Arc::clone(&counters),
+        );
+        record.routed("route", "upstream");
+
+        drop(record);
+
+        assert_eq!(counted(&counters, "client_abort"), 1);
+    }
+
+    #[test]
+    fn a_finished_record_is_counted_once() {
+        let counters = Arc::new(Counters::new());
+        let record = RequestRecord::new(
+            "req-1".to_owned(),
+            Method::GET,
+            Instant::now(),
+            Arc::clone(&counters),
+        );
+
+        record.finish(&super::Ending {
+            route_id: "-",
+            upstream_id: "-",
+            status: StatusCode::NOT_FOUND,
+            outcome: "route_not_found",
+            bytes_out: 0,
+            upstream_ttfb: None,
+        });
+
+        assert_eq!(counted(&counters, "route_not_found"), 1);
+        assert_eq!(counted(&counters, "client_abort"), 0);
     }
 
     #[tokio::test]

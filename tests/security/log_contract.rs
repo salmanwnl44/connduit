@@ -300,6 +300,57 @@ async fn a_capacity_rejection_names_its_upstream() {
 }
 
 /// No route, no upstream: the field stays `-`.
+/// Regression for #311: a client that leaves while the gateway waits for the
+/// upstream used to leave no line at all, although the request was counted.
+#[tokio::test]
+async fn a_client_that_leaves_before_the_answer_is_logged_as_499() {
+    use tokio::io::AsyncWriteExt;
+
+    let capture = capture();
+    let upstream = MockUpstream::builder()
+        .body("late")
+        .delay_headers(Duration::from_secs(5))
+        .start();
+    let address = start(config(&upstream.url())).await;
+
+    let mut socket = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect to the gateway");
+    socket
+        .write_all(b"GET /api/users HTTP/1.1\r\nHost: gateway\r\n\r\n")
+        .await
+        .expect("send the request");
+
+    // Leave once the gateway is waiting on the upstream.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while upstream.connections() == 0 {
+        assert!(Instant::now() < deadline, "the request never went upstream");
+        tokio::task::yield_now().await;
+    }
+    drop(socket);
+
+    let needle = "\"status\":499";
+    let line = loop {
+        if let Some(line) = capture
+            .contents()
+            .lines()
+            .find(|line| line.contains(needle))
+        {
+            break line.to_owned();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "an unanswered request must still be logged"
+        );
+        tokio::task::yield_now().await;
+    };
+
+    assert!(line.contains("\"outcome\":\"client_abort\""), "got: {line}");
+    assert!(line.contains("\"route_id\":\"users-api\""), "got: {line}");
+    assert!(line.contains("\"upstream_id\":\"users\""), "got: {line}");
+    assert!(line.contains("\"bytes_out\":0"), "got: {line}");
+}
+
 #[tokio::test]
 async fn an_unmatched_request_names_no_upstream() {
     let capture = capture();

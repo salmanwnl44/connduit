@@ -885,6 +885,13 @@ async fn decide(
                 path.clone()
             };
 
+            // From here the request can wait (for a slot, a connection, the
+            // upstream's headers). If its connection ends meanwhile, the
+            // record logs where it was going.
+            if let Some(record) = record.as_mut() {
+                record.routed(&route_id, &upstream_id);
+            }
+
             let matched = Matched {
                 path: &forwarded,
                 query: query.as_deref(),
