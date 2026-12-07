@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A request whose connection ends before the gateway has a response now produces its access-log line: status `499`, outcome `client_abort`, with the route and upstream it was heading for. Previously it was counted in `requests_total` and left no line and no outcome, so the counters and the log disagreed. `499` is never sent to a client (#311).
+
 ## [0.2.0] - 2026-12-07
 
 The audit corrections to v0.1.0, Windows x64 as a supported platform, and TLS
