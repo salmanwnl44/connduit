@@ -195,3 +195,66 @@ async fn an_upstream_that_stops_reading_an_upload_is_bounded_by_the_header_deadl
 
     assert_eq!(response.status(), 504);
 }
+
+/// Polls until the upstream has accepted a connection.
+async fn wait_for_connection(upstream: &MockUpstream) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while upstream.connections() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first request never reached the upstream"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Regression for #308: `read_idle` ran while the gateway had not started
+/// reading a request body, so a request with a body that waited for a capacity
+/// slot, or for an upstream connection, longer than `read_idle` was reset
+/// without an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_with_a_body_waiting_for_capacity_outlives_read_idle() {
+    let upstream = MockUpstream::builder()
+        .body("ok")
+        .delay_headers(Duration::from_millis(1500))
+        .connections(2)
+        .start();
+    let mut config = config(
+        &upstream.url(),
+        Duration::from_millis(100),
+        Duration::from_secs(30),
+    );
+    config.upstreams[0].max_in_flight = Some(1);
+    config.upstreams[0].queue_wait = Duration::from_millis(600);
+    let address = start(config).await;
+
+    // The first request holds the only slot.
+    let first = tokio::spawn(client().get(format!("http://{address}/api/slow")).send());
+    wait_for_connection(&upstream).await;
+
+    // The second has a body, fully sent, and waits six times `read_idle` for
+    // a slot. The client is not idle: the gateway has not asked for the body.
+    let started = std::time::Instant::now();
+    let refused = client()
+        .post(format!("http://{address}/api/upload"))
+        .body("a body the gateway has not read yet")
+        .send()
+        .await
+        .expect("the gateway must answer, not reset the connection");
+
+    assert_eq!(refused.status(), 503);
+    assert!(
+        started.elapsed() >= Duration::from_millis(500),
+        "the queue wait must elapse, measured {:?}",
+        started.elapsed()
+    );
+
+    assert_eq!(
+        first
+            .await
+            .expect("the task completes")
+            .expect("the first request answers")
+            .status(),
+        200
+    );
+}

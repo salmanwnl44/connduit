@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A request with a body is no longer reset when it waits longer than `read_idle` for a capacity slot or an upstream connection. The client-side `read_idle` ran before the gateway had started reading the body, so the request was dropped without an answer; it now runs only while the gateway is waiting for body bytes it has asked for, and the wait is bounded by `queue_wait` and `upstream_connect` as documented. Reachable only with `read_idle` shorter than those waits (#308).
+
 ## [0.2.0] - 2026-12-07
 
 The audit corrections to v0.1.0, Windows x64 as a supported platform, and TLS
