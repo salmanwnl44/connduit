@@ -144,7 +144,7 @@ Fill in when the release is done.
 | npm versions, all six packages | `0.2.0` for the launcher and all five platform packages, `@connduit/win32-x64-msvc` for the first time. The registry took about five minutes to serve two of them |
 | Windows: `--version`, `validate`, Ctrl+C drain | Released archive: `connduit 0.2.0`; `validate` exits 0; storefront check 121 of 121; AI gateway check 47 of 47. `npm install @connduit/connduit@0.2.0`, then `connduit --version`: `connduit 0.2.0`. Ctrl+C drain was not run by hand; `tests/windows_process_tests.rs` covers it in CI |
 | Linux and macOS archives run by hand | Not done: verified by checksum and attestation only |
-| Advisories published | GHSA-vjv2-2x47-hxwf was published on 2026-12-07 before the release existed; its patched version was set to `0.2.0` afterwards. GHSA-jpm6-7v67-fhvv and GHSA-pq2x-f3cq-8j7w have the patched version set and are not yet published |
+| Advisories published | All three published on 2026-12-07 with affected `<= 0.1.0` and patched `0.2.0`. GHSA-vjv2-2x47-hxwf went out before the release existed and had its patched version set afterwards. GHSA-pq2x-f3cq-8j7w needed the stale pull request in its private fork closed (unmerged) first. The npm `0.1.0` deprecation in section 6, step 3, is not done yet |
 | Sign-off (human) | |
 
 Prepared by an agent on the maintainer's instruction. The tag was pushed by
