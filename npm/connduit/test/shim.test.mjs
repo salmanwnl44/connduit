@@ -37,6 +37,12 @@ test("versions are parsed from binary output", () => {
   assert.equal(parseVersion("connduit v1.2.3"), "1.2.3");
   assert.equal(parseVersion("no version here"), null);
   assert.equal(parseVersion(null), null);
+  // A long run of digits is searched in bounded time and yields no version.
+  const started = Date.now();
+  assert.equal(parseVersion("9".repeat(200000)), null);
+  assert.ok(Date.now() - started < 1000, "the search must not be quadratic");
+  // A version beyond the searched prefix is not found.
+  assert.equal(parseVersion(`${" ".repeat(300)}1.2.3`), null);
 });
 
 test("the package declares a version the check can compare against", () => {

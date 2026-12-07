@@ -76,9 +76,16 @@ export function packageFor(platform = process.platform, arch = process.arch, mus
   return PLATFORM_PACKAGES[key] ?? null;
 }
 
-/** Extracts a semantic version from a binary's version output. */
+/**
+ * Extracts a semantic version from a binary's version output.
+ *
+ * The output comes from whatever binary `CONNDUIT_BINARY` points at, so it is
+ * not trusted: only its first 256 characters are searched, and each number is
+ * at most nine digits, which keeps the search linear in the input.
+ */
 export function parseVersion(output) {
-  const match = /(\d+\.\d+\.\d+)/.exec(output ?? "");
+  const text = String(output ?? "").slice(0, 256);
+  const match = /(\d{1,9}\.\d{1,9}\.\d{1,9})/.exec(text);
   return match ? match[1] : null;
 }
 
