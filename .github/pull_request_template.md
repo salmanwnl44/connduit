@@ -39,12 +39,13 @@ Closes #
 
 - **Risk:**
 - **Rollback:**
-- **Security-sensitive** (normalization, header parsing, framing, TLS, authentication, secrets; `AGENTS.md` rule 20): yes / no
-- **If yes, second reviewer or cooling-off ends at** (`SECURITY.md` 4.11):
+- **Waits 24 hours** (`SECURITY.md` 4.11: security-sensitive source under `src/`, or a dependency change that does not fix an advisory): yes / no
+- **If yes, second reviewer or cooling-off ends at:**
+- **If no, why** (documentation, example, test-only, advisory fix, other source):
 
 ## Checklist
 
-- [ ] One logical concern, within the change budget (≤ 400 lines excluding lockfiles/generated).
+- [ ] One logical concern, within the change budget (≤ 400 lines of source and tests), or the description says why it is not split.
 - [ ] Tests cover new behavior and failure modes.
 - [ ] No test was weakened, skipped, or deleted.
 - [ ] Public behavior is documented.
