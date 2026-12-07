@@ -23,6 +23,13 @@
 //! bytes written to the client count as activity for it. Between requests the
 //! pending read is the keep-alive wait, so an idle connection is closed after
 //! `read_idle`.
+//!
+//! "Being uploaded" means the gateway has asked for body bytes and is waiting
+//! for them. Before the forwarder first reads the body (the wait for a
+//! capacity slot, the upstream connection), and between frames while it is
+//! busy with the upstream, the client owes nothing it has been asked for, so
+//! the deadline is suspended then too. Those waits have their own bounds:
+//! `queue_wait`, `upstream_connect`, and `upstream_ttfb`.
 
 use std::future::Future;
 use std::io;
@@ -41,9 +48,11 @@ use tokio::time::{Instant, Sleep};
 
 /// Tells the stream whether the client currently owes the gateway bytes.
 ///
-/// One gate is shared by a connection's stream and its request service. The
-/// read deadline is suspended from the moment a request's body has been fully
-/// received until its response body has been written or abandoned.
+/// One gate is shared by a connection's stream and its request service. While
+/// a request is in flight the read deadline runs only when the gateway is
+/// waiting for request-body bytes it has asked for; it is suspended before the
+/// body is first read, between frames, and from the end of the body until the
+/// response body has been written or abandoned.
 #[derive(Debug, Clone, Default)]
 pub struct ReadIdleGate(Arc<GateState>);
 
@@ -51,6 +60,8 @@ pub struct ReadIdleGate(Arc<GateState>);
 struct GateState {
     in_flight: AtomicBool,
     body_done: AtomicBool,
+    /// The last poll of the request body is still waiting for bytes.
+    body_awaited: AtomicBool,
 }
 
 impl ReadIdleGate {
@@ -63,7 +74,13 @@ impl ReadIdleGate {
     /// Marks the start of request handling.
     pub fn request_started(&self, body_done: bool) {
         self.0.body_done.store(body_done, Ordering::Release);
+        self.0.body_awaited.store(false, Ordering::Release);
         self.0.in_flight.store(true, Ordering::Release);
+    }
+
+    /// Marks whether the gateway is waiting for request-body bytes.
+    pub fn body_awaited(&self, awaited: bool) {
+        self.0.body_awaited.store(awaited, Ordering::Release);
     }
 
     /// Marks that the request body ended, failed, or was dropped.
@@ -77,7 +94,9 @@ impl ReadIdleGate {
     }
 
     fn is_suspended(&self) -> bool {
-        self.0.in_flight.load(Ordering::Acquire) && self.0.body_done.load(Ordering::Acquire)
+        self.0.in_flight.load(Ordering::Acquire)
+            && (self.0.body_done.load(Ordering::Acquire)
+                || !self.0.body_awaited.load(Ordering::Acquire))
     }
 }
 
@@ -114,10 +133,17 @@ where
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
         let this = self.get_mut();
+
+        // Set before the poll, not after: the poll wakes the connection task,
+        // which may look at the gate on another thread straight away. If it
+        // saw "not awaited" it would park the read without a deadline.
+        this.gate.body_awaited(true);
         let frame = Pin::new(&mut this.inner).poll_frame(cx);
 
-        if matches!(frame, Poll::Ready(None | Some(Err(_)))) {
-            this.gate.body_finished();
+        match frame {
+            Poll::Pending => {}
+            Poll::Ready(Some(Ok(_))) => this.gate.body_awaited(false),
+            Poll::Ready(None | Some(Err(_))) => this.gate.body_finished(),
         }
 
         frame
@@ -603,14 +629,87 @@ mod tests {
         let gate = ReadIdleGate::new();
         let mut stream = IdleTimeoutStream::new(input, IDLE, LONG, gate.clone());
 
-        // The upload is still in flight, so a stalled client must time out.
+        // The upload is still in flight and the gateway is waiting for it, so
+        // a stalled client must time out.
         gate.request_started(false);
+        gate.body_awaited(true);
+        let started = tokio::time::Instant::now();
         let mut buffer = [0u8; 1];
         let error = stream
             .read(&mut buffer)
             .await
             .expect_err("a stalled upload must fail");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(started.elapsed(), IDLE);
+    }
+
+    /// Regression for #308: the deadline ran while nothing had asked for the
+    /// request body, so a wait for a slot or a connection reset the client.
+    #[tokio::test(start_paused = true)]
+    async fn a_body_nobody_has_asked_for_does_not_run_the_read_deadline() {
+        let (input, _peer) = duplex(64);
+        let gate = ReadIdleGate::new();
+        let mut stream = IdleTimeoutStream::new(input, IDLE, LONG, gate.clone());
+
+        // A request with a body arrived; the forwarder has not read it yet.
+        gate.request_started(false);
+        let mut buffer = [0u8; 1];
+        let waited = tokio::time::timeout(IDLE * 4, stream.read(&mut buffer)).await;
+        assert!(waited.is_err(), "the read must keep waiting");
+
+        // The forwarder asks for the body: the bound applies, from now.
+        gate.body_awaited(true);
+        let started = tokio::time::Instant::now();
+        let error = stream
+            .read(&mut buffer)
+            .await
+            .expect_err("a body that is asked for and does not come must fail");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(started.elapsed(), IDLE);
+    }
+
+    /// A body that never produces a frame.
+    struct NeverBody;
+
+    impl hyper::body::Body for NeverBody {
+        type Data = axum::body::Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn polling_a_request_body_starts_the_read_deadline() {
+        let (input, _peer) = duplex(64);
+        let gate = ReadIdleGate::new();
+        let mut stream = IdleTimeoutStream::new(input, IDLE, LONG, gate.clone());
+        gate.request_started(false);
+
+        let mut body = super::GatedBody::new(NeverBody, gate.clone());
+        let polled = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(
+                hyper::body::Body::poll_frame(std::pin::Pin::new(&mut body), cx).is_pending(),
+            )
+        })
+        .await;
+        assert!(polled, "the body is waiting for bytes");
+
+        let mut buffer = [0u8; 1];
+        let error = stream
+            .read(&mut buffer)
+            .await
+            .expect_err("an awaited body that does not come must fail");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+
+        // Dropping the body ends the wait for it.
+        drop(body);
+        let waited = tokio::time::timeout(IDLE * 4, stream.read(&mut buffer)).await;
+        assert!(waited.is_err(), "nothing is owed after the body is gone");
     }
 
     /// A stream that yields its items, then stays pending for ever.
