@@ -135,16 +135,20 @@ Fill in when the release is done.
 
 | Item | Result |
 |---|---|
-| Release workflow run URL | |
-| Tag commit | |
-| Checksum of one archive, matched | |
-| Attestation verified (Linux archive, Windows archive) | |
-| SBOM attached | |
-| crates.io version | |
-| npm versions, all six packages | |
-| Windows: `--version`, `validate`, Ctrl+C drain | |
-| Advisories published | |
+| Release workflow run URL | https://github.com/salmanwnl44/connduit/actions/runs/47800354925 (all ten jobs succeeded, 2026-12-07) |
+| Tag commit | `dcb032b` on `main` |
+| Checksum of one archive, matched | `connduit-v0.2.0-x86_64-pc-windows-msvc.zip`: `9794806b563f88411f61715aaea7eeb28f7b1029360b4a55082d3bf68c1a2c07`; `sha256sum -c SHA256SUMS` reports OK for all six files |
+| Attestation verified (Linux archive, Windows archive) | `gh attestation verify` exits 0 for the Linux x64 archive, the Windows archive, the SBOM, and `SHA256SUMS` |
+| SBOM attached | `connduit-v0.2.0.cdx.json`, 219,348 bytes |
+| crates.io version | `0.2.0` |
+| npm versions, all six packages | `0.2.0` for the launcher and all five platform packages, `@connduit/win32-x64-msvc` for the first time. The registry took about five minutes to serve two of them |
+| Windows: `--version`, `validate`, Ctrl+C drain | Released archive: `connduit 0.2.0`; `validate` exits 0; storefront check 121 of 121; AI gateway check 47 of 47. `npm install @connduit/connduit@0.2.0`, then `connduit --version`: `connduit 0.2.0`. Ctrl+C drain was not run by hand; `tests/windows_process_tests.rs` covers it in CI |
+| Linux and macOS archives run by hand | Not done: verified by checksum and attestation only |
+| Advisories published | GHSA-vjv2-2x47-hxwf was published on 2026-12-07 before the release existed; its patched version was set to `0.2.0` afterwards. GHSA-jpm6-7v67-fhvv and GHSA-pq2x-f3cq-8j7w have the patched version set and are not yet published |
 | Sign-off (human) | |
+
+Prepared by an agent on the maintainer's instruction. The tag was pushed by
+the agent after the maintainer confirmed it.
 
 ## 8. Rollback
 
