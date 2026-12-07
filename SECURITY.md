@@ -88,7 +88,7 @@ Every change must satisfy the following:
 8. **Errors.** Client responses must not reveal internal paths, upstream addresses, stack traces, or dependency versions.
 9. **Dependencies.** `cargo deny` and `cargo audit` must pass. New dependencies require an ADR and a license check.
 10. **Unsafe.** Forbidden by default. Any exception requires an ADR, a `// SAFETY:` proof, tests, and Miri coverage.
-11. **Review.** Security-sensitive changes need a second reviewer or a 24-hour cooling-off period for a solo maintainer.
+11. **Review.** A change to security-sensitive source needs a second reviewer or, for a solo maintainer, 24 hours between the pull request opening and its merge. Security-sensitive source is code under `src/` for connection handling and deadlines, TLS, routing and path normalization, request framing, and header policy. A dependency change waits the same 24 hours unless it fixes a published advisory. Documentation, examples, and test-only changes do not wait. The pull request states which case applies.
 
 ---
 

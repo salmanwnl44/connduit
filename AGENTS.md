@@ -87,7 +87,7 @@ There is no `benches/` directory yet; add one with the first benchmark, and befo
 1. **Read before writing.** Read the relevant specification, module, tests, and ADRs. Cite the files you relied on in your handoff.
 2. **Plan multi-file changes.** For any change touching more than one file, write a short plan first: files, approach, tests, risks, rollback.
 3. **Smallest coherent diff.** One logical concern per change. No drive-by refactors, renames, or reformatting.
-4. **Respect the change budget.** Target ≤ 400 changed lines excluding lockfiles and generated files. If you need more, split the work or justify it in the PR.
+4. **Respect the change budget.** Target ≤ 400 changed lines of source and tests, excluding lockfiles, generated files, documentation, and example directories. The budget is a guideline, not a gate: a larger change says in its PR why it is not split.
 5. **Do not invent requirements.** If the spec is silent, mark the assumption explicitly and escalate when it affects observable behavior.
 
 ### Correctness and tests
@@ -211,6 +211,11 @@ Use the template in §11. Do not end with "done" and no evidence.
 | Mechanical refactor | ≤ 600 lines | No behavior change; separate PR |
 | Dependency upgrade | Lockfile + manifest | `cargo deny` + `cargo audit` clean |
 | Documentation | No hard limit | Accurate, linked, no duplication |
+| Example directory (`examples/`) | No hard limit | Its own check script, run in CI |
+
+The budgets are targets. A pull request over its budget is acceptable when its
+description says why the parts do not stand alone; it is not acceptable to
+exceed one silently.
 
 A PR that mixes a refactor with a behavior change is rejected. Split it.
 
@@ -299,7 +304,7 @@ A change is done only when all of the following are true:
 - [ ] Architectural decisions are recorded in an ADR.
 - [ ] No secrets, debug artifacts, or unrelated changes are present.
 - [ ] The diff is within budget or the exception is justified.
-- [ ] A human has reviewed and can explain the change.
+- [ ] The maintainer has reviewed the change, or has delegated the merge to an agent. A delegated merge needs a written self-review posted on the pull request first, and the cooling-off in `SECURITY.md` 4.11 still applies.
 - [ ] AI assistance is disclosed.
 
 ---
