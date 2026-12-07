@@ -372,10 +372,11 @@ async fn request_logs_carry_the_required_fields_and_no_secrets() {
     assert!(line.contains("outcome=forwarded"), "outcome: {line}");
 
     // Redaction: no credential, cookie, or query string may reach the log.
-    for secret in ["SUPERSECRET", "TOPSECRET", "COOKIESECRET", "token="] {
+    // The values are fixed test markers, not credentials.
+    for marker in ["SUPERSECRET", "TOPSECRET", "COOKIESECRET", "token="] {
         assert!(
-            !captured.contains(secret),
-            "logs must not contain {secret:?}"
+            !captured.contains(marker),
+            "logs must not contain the marker {marker:?}"
         );
     }
 
