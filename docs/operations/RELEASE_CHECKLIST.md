@@ -96,6 +96,10 @@ On Linux or macOS, and on Windows:
 - download the archive, run `connduit --version`, expect `connduit 0.2.0`;
 - `connduit validate --config config/connduit.example.toml`, expect exit 0;
 - `npm install --global @connduit/connduit`, then `connduit --version`.
+- from a checkout of the tag: `sh examples/storefront/make-certs.sh`, then
+  `node examples/storefront/check.mjs <path to the downloaded binary>`, expect
+  `0 failed`. This is the released binary against real services, which the
+  two commands above are not.
 
 On Windows also: start it with a configuration, press Ctrl+C, and confirm it
 exits 0 after draining.

@@ -30,6 +30,7 @@ Tests are the evidence that the gateway behaves correctly under conditions we ca
 | Fuzz | `fuzz/` | Parser robustness, panic freedom | min–hours | Before v0.1 |
 | Load/soak | `benches/`, `tests/load/` | Throughput, latency, memory, FDs | min | Before release |
 | Security | `tests/security/` | Smuggling, traversal, injection | s | Security-sensitive change |
+| End to end | `examples/storefront/` | The built binary with config files, real certificates, separate backend processes, and a network client | ~30 s | Every pull request (CI job `Example`) |
 
 ---
 
@@ -247,6 +248,7 @@ Rules:
 | MSRV check | MSRV | Linux | Yes |
 | Docs | stable | Linux | Yes |
 | Deny / audit | stable | Linux | Yes |
+| Example (storefront, end to end) | stable | Linux, Windows | Yes |
 | Fuzz (short) | nightly | Linux | No, until pre-release |
 | Benchmarks | stable | Linux | No, until baseline |
 
