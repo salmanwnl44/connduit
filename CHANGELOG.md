@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-## [0.2.0] - 2026-12-06
+## [0.2.0] - 2026-12-07
 
 The audit corrections to v0.1.0, Windows x64 as a supported platform, and TLS
 on the listener and towards upstreams. Upgrading from v0.1.0:
