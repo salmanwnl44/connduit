@@ -153,8 +153,8 @@ A reviewer must never approve a change they do not understand, regardless of who
 
 A single-maintainer project cannot have independent review. Compensate with process:
 
-- **Cooling-off:** high-risk changes (security, public API, dependencies, concurrency) wait 24 hours between "ready" and merge.
-- **Self-review record:** the PR description includes a completed self-review checklist.
+- **Cooling-off:** a change to security-sensitive source, and a dependency change that does not fix a published advisory, waits 24 hours between the pull request opening and its merge. `SECURITY.md` 4.11 defines security-sensitive source and lists what does not wait (documentation, examples, test-only changes, advisory fixes).
+- **Self-review record:** the PR description includes a completed self-review checklist. When an agent merges under the maintainer's delegation, it posts its self-review as a comment review first; GitHub does not let an account approve its own pull request, and a self-review is not an independent one.
 - **Second-pass diff:** review the diff in a separate session, not immediately after writing it.
 - **External review:** for Critical security changes, request review from a trusted external engineer before release.
 - **CI is non-negotiable:** no local-only merges.

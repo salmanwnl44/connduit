@@ -89,7 +89,7 @@ or has been abandoned.
 | `request_id` | also returned as `X-Request-Id` |
 | `route_id` | matched route, or `-` |
 | `upstream_id` | upstream selected for the request, also when the forward failed; `-` when none was selected |
-| `method`, `status` | what happened; for an aborted stream, the status already sent |
+| `method`, `status` | what happened; for an aborted stream, the status already sent. `499` with `client_abort` means the connection ended before the gateway had a response: the client left, or an idle deadline closed the connection. It is a log value only; nothing was sent |
 | `duration_ms` | the whole exchange, including the response body |
 | `upstream_ttfb_ms` | dispatch to upstream response headers; absent unless forwarded |
 | `bytes_in`, `bytes_out` | request-body bytes sent upstream, response-body bytes relayed |

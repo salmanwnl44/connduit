@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - A request with a body is no longer reset when it waits longer than `read_idle` for a capacity slot or an upstream connection. The client-side `read_idle` ran before the gateway had started reading the body, so the request was dropped without an answer; it now runs only while the gateway is waiting for body bytes it has asked for, and the wait is bounded by `queue_wait` and `upstream_connect` as documented. Reachable only with `read_idle` shorter than those waits (#308).
+- A request whose connection ends before the gateway has a response now produces its access-log line: status `499`, outcome `client_abort`, with the route and upstream it was heading for. Previously it was counted in `requests_total` and left no line and no outcome, so the counters and the log disagreed. `499` is never sent to a client (#311).
 
 ## [0.2.0] - 2026-12-07
 
@@ -19,6 +20,7 @@ on the listener and towards upstreams. Upgrading from v0.1.0:
 ### Added
 
 - `examples/storefront/`: a runnable deployment of the gateway in front of four services (TLS listener, a private-CA `https` upstream, uploads, a static site), with a script that checks about 120 behaviours through the network. CI runs it against the built binary on Linux and Windows (#294).
+- `examples/ai-gateway/`: the gateway in front of four stand-in model providers (chat with token streaming, a private-CA `https` provider, embeddings, a local model with two slots), with a local analytics page that shows each gateway feature, the setting that turns it on, and what it did, built from the access log, `/stats`, and what the providers received. CI runs its check on Linux and Windows. The example is not part of the published crate.
 - A migration guide from v0.1.0: `docs/operations/migration-v0.1.0-to-v0.2.0.md` lists every configuration that no longer validates and every behaviour change (#267).
 - Upstream TLS: a target URL may use `https`. The certificate is always verified against the operating system's trust store and the URL's host name; an optional `ca_file` adds a PEM bundle trusted for that upstream only. A failed handshake is `502 upstream_error` with log outcome `upstream_tls`, and is never retried (#262, #263, #264, #265).
 - Configuration: an optional `[listeners.tls]` table with `certificate` and `private_key`. Both PEM files are read and checked against each other at validation time. (#257).
@@ -44,6 +46,7 @@ on the listener and towards upstreams. Upgrading from v0.1.0:
 
 ### Security
 
+- The npm launcher's version check searches at most the first 256 characters of the binary's `--version` output, with bounded number lengths. The previous pattern could take quadratic time on a long run of digits from a binary named by `CONNDUIT_BINARY` (code scanning alert `js/polynomial-redos`).
 - `serde_json` 1.0.154 to 1.0.157 for RUSTSEC-2026-0649 (deserializing `RawValue` from a map skips JSON validation). The gateway does not use `RawValue`; the update keeps the dependency policy check passing.
 - An HTTP/1.1 request with no `Host`, an empty `Host`, or a `Host` that is not `host[:port]` is refused with `400 bad_request`, as RFC 9112 requires. Such requests were forwarded, and the value was copied into `X-Forwarded-Host`. An HTTP/1.0 request may still omit `Host` (#290).
 - The upstream request carries the gateway's `X-Request-Id`: the generated one, or a trusted proxy's when it was honoured. Previously the gateway sent none of its own and forwarded whatever an untrusted client supplied, so upstream logs could not be joined to gateway logs and carried a client-chosen value (#289).

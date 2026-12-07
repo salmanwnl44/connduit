@@ -1,0 +1,154 @@
+# An AI gateway: one TLS endpoint in front of several model providers.
+#
+# Applications talk to https://localhost:8444 and never to a provider
+# directly. The gateway decides where each call goes, caps what a call may
+# cost in size and time, and writes one log line per call.
+#
+# Run from this directory, because the certificate paths are relative to the
+# working directory:
+#
+#   sh make-certs.sh
+#   node dashboard.mjs ../../target/release/connduit
+#
+# The deadlines are short so the demonstration is quick. A real model can take
+# far longer than three seconds to produce its first token: size `upstream_ttfb`
+# and `read_idle` for the slowest model you serve.
+
+version = 2
+
+[[listeners]]
+name = "edge"
+address = "127.0.0.1:8444"
+# Applications connect directly, so nobody's forwarding headers or request ID
+# are trusted: the gateway writes its own.
+trusted_proxies = []
+
+[listeners.tls]
+certificate = "certs/edge.pem"
+private_key = "certs/edge.key"
+
+[limits]
+max_connections = 200
+max_in_flight = 100
+max_header_bytes = 16384
+max_header_count = 64
+# The largest prompt, with its attachments, that the gateway accepts.
+max_request_body = "256KiB"
+
+[timeouts]
+client_header = "2s"
+upstream_connect = "5s"
+# How long a provider may take to start answering.
+upstream_ttfb = "3s"
+# How long a stream may stay silent between tokens before it is cut. Keep it
+# above `upstream_connect` failures you expect: a call with a body that waits
+# longer than `read_idle` for its provider connection is dropped (issue #308).
+read_idle = "3s"
+write_idle = "3s"
+
+[admin]
+address = "127.0.0.1:9911"
+
+# --- providers --------------------------------------------------------------
+
+[[upstreams]]
+id = "chat"
+[[upstreams.targets]]
+url = "http://127.0.0.1:4001"
+
+# A provider reached over TLS, with a certificate from a private CA.
+[[upstreams]]
+id = "messages"
+[[upstreams.targets]]
+url = "https://localhost:4002"
+ca_file = "certs/ca.pem"
+
+# The same provider without the CA: its certificate cannot be verified, so
+# every call is refused with 502. Verification cannot be switched off.
+[[upstreams]]
+id = "messages-unverified"
+[[upstreams.targets]]
+url = "https://localhost:4002"
+
+[[upstreams]]
+id = "embeddings"
+[[upstreams.targets]]
+url = "http://127.0.0.1:4003"
+
+# A self-hosted model on one GPU: two generations at a time. A third caller
+# waits at most 100 ms for a slot, then is told to retry.
+[[upstreams]]
+id = "local-gpu"
+max_in_flight = 2
+queue_wait = "100ms"
+[[upstreams.targets]]
+url = "http://127.0.0.1:4004"
+
+# A provider that was switched off: nothing listens on its port.
+[[upstreams]]
+id = "retired"
+[[upstreams.targets]]
+url = "http://127.0.0.1:4999"
+
+# --- routes -----------------------------------------------------------------
+
+[[routes]]
+id = "chat"
+methods = ["POST"]
+upstream = "chat"
+[routes.match]
+path_type = "exact"
+path = "/v1/chat/completions"
+
+[[routes]]
+id = "models"
+methods = ["GET"]
+upstream = "chat"
+[routes.match]
+path_type = "exact"
+path = "/v1/models"
+
+[[routes]]
+id = "messages"
+methods = ["POST"]
+upstream = "messages"
+[routes.match]
+path_type = "exact"
+path = "/v1/messages"
+
+[[routes]]
+id = "embeddings"
+methods = ["POST"]
+upstream = "embeddings"
+[routes.match]
+path_type = "exact"
+path = "/v1/embeddings"
+
+# /local/v1/chat/completions reaches the local model as /v1/chat/completions.
+[[routes]]
+id = "local-chat"
+methods = ["POST"]
+upstream = "local-gpu"
+[routes.match]
+path_type = "prefix"
+path = "/local"
+[routes.rewrite]
+strip_prefix = true
+
+[[routes]]
+id = "messages-unverified"
+methods = ["POST"]
+upstream = "messages-unverified"
+[routes.match]
+path_type = "prefix"
+path = "/unverified"
+[routes.rewrite]
+strip_prefix = true
+
+[[routes]]
+id = "retired"
+methods = ["POST"]
+upstream = "retired"
+[routes.match]
+path_type = "prefix"
+path = "/retired"
