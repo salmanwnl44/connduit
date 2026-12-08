@@ -1,0 +1,133 @@
+# The gateway the explorer examines.
+#
+# Every setting connduit has is used here, and each one is exercised by at
+# least one scenario on the explorer page. Deadlines are short so that the
+# scenarios which wait for one finish in a few seconds.
+
+version = 2
+
+[[listeners]]
+name = "edge"
+address = "127.0.0.1:8446"
+trusted_proxies = []
+
+[listeners.tls]
+certificate = "certs/edge.pem"
+private_key = "certs/edge.key"
+
+[limits]
+max_connections = 100
+max_in_flight = 64
+max_header_bytes = 16384
+max_header_count = 64
+max_request_body = "1MiB"
+
+[timeouts]
+client_header = "2s"
+upstream_connect = "3s"
+upstream_ttfb = "3s"
+read_idle = "3s"
+write_idle = "3s"
+
+[admin]
+address = "127.0.0.1:9932"
+
+[[upstreams]]
+id = "echo"
+[[upstreams.targets]]
+url = "http://127.0.0.1:6002"
+
+[[upstreams]]
+id = "reports"
+max_in_flight = 2
+queue_wait = "100ms"
+[[upstreams.targets]]
+url = "http://127.0.0.1:6003"
+
+[[upstreams]]
+id = "secure"
+preserve_host = true
+[[upstreams.targets]]
+url = "https://localhost:6004"
+ca_file = "certs/ca.pem"
+
+[[upstreams]]
+id = "secure-unverified"
+[[upstreams.targets]]
+url = "https://localhost:6004"
+
+[[upstreams]]
+id = "pooled"
+[[upstreams.targets]]
+url = "http://127.0.0.1:6005"
+
+[[upstreams]]
+id = "retired"
+[[upstreams.targets]]
+url = "http://127.0.0.1:6999"
+
+[[routes]]
+id = "api"
+methods = ["GET", "HEAD", "POST"]
+upstream = "echo"
+[routes.match]
+path_type = "prefix"
+path = "/api"
+
+[[routes]]
+id = "status"
+methods = ["GET"]
+upstream = "echo"
+[routes.match]
+path_type = "exact"
+path = "/status"
+
+[[routes]]
+id = "legacy"
+methods = ["GET"]
+upstream = "echo"
+[routes.match]
+path_type = "prefix"
+path = "/old"
+[routes.rewrite]
+strip_prefix = true
+
+[[routes]]
+id = "reports"
+methods = ["GET"]
+upstream = "reports"
+[routes.match]
+path_type = "prefix"
+path = "/reports"
+
+[[routes]]
+id = "partner"
+methods = ["GET"]
+upstream = "secure"
+[routes.match]
+path_type = "prefix"
+path = "/partner"
+
+[[routes]]
+id = "partner-unverified"
+methods = ["GET"]
+upstream = "secure-unverified"
+[routes.match]
+path_type = "prefix"
+path = "/unverified"
+
+[[routes]]
+id = "pooled"
+methods = ["GET"]
+upstream = "pooled"
+[routes.match]
+path_type = "prefix"
+path = "/pooled"
+
+[[routes]]
+id = "retired"
+methods = ["GET"]
+upstream = "retired"
+[routes.match]
+path_type = "prefix"
+path = "/retired"

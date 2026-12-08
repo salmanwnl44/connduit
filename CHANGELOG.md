@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `examples/delivery-platform`: a load and fault lab. It measures throughput, pushes past every limit, restarts a backend under load, and checks that the counters, the access log and memory agree afterwards. CI runs it in a short mode (#326).
+- `examples/explorer`: a page, served through connduit, where each feature is a card that can be run. It shows what was sent, what came back, the access-log line, and whether the behaviour matched. CI runs all 42 scenarios (#331).
 
 ## [0.2.1] - 2026-12-08
 

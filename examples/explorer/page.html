@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>connduit explorer</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1b1f24; --muted: #5b6470; --line: #dfe3e8;
+    --accent: #257de0; --good: #0a8f1f; --good-bg: #e6f6e9; --bad: #c62828; --bad-bg: #fdeaea;
+    --idle: #6b7480; --idle-bg: #eceff2; --code: #f1f3f6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171b; --panel: #1c2026; --text: #e6e9ed; --muted: #9aa4b1; --line: #2c323a;
+      --accent: #5aa2f0; --good: #3ecf55; --good-bg: #173220; --bad: #ff6b6b; --bad-bg: #3a1c1c;
+      --idle: #9aa4b1; --idle-bg: #262b32; --code: #171a1f;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { position: sticky; top: 0; z-index: 2; background: var(--panel); border-bottom: 1px solid var(--line); padding: 12px 24px; display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; }
+  h1 span { color: var(--muted); font-weight: 400; }
+  .summary { display: flex; gap: 8px; align-items: center; margin-left: auto; flex-wrap: wrap; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .pill.pass { color: var(--good); background: var(--good-bg); }
+  .pill.fail { color: var(--bad); background: var(--bad-bg); }
+  .pill.idle, .pill.running { color: var(--idle); background: var(--idle-bg); }
+  button { font: inherit; font-weight: 600; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  button.quiet { background: transparent; color: var(--accent); }
+  button:disabled { opacity: 0.55; cursor: default; }
+  button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 24px; max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
+  nav { position: sticky; top: 76px; align-self: start; }
+  nav a { display: flex; justify-content: space-between; gap: 8px; padding: 6px 10px; border-radius: 6px; color: var(--text); text-decoration: none; }
+  nav a:hover { background: var(--idle-bg); }
+  nav .count { color: var(--muted); font-size: 13px; }
+  .stats { margin-top: 16px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: 13px; }
+  .stats h2 { font-size: 13px; margin: 0 0 6px; color: var(--muted); font-weight: 600; }
+  .stats .row { display: flex; justify-content: space-between; gap: 8px; }
+  .stats .big { font-size: 22px; font-weight: 700; display: block; }
+  main h2 { font-size: 16px; margin: 28px 0 10px; }
+  main h2:first-child { margin-top: 0; }
+  .intro { color: var(--muted); margin: 0 0 18px; max-width: 75ch; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 10px; }
+  .card.fail { border-color: var(--bad); }
+  .card-head { display: flex; gap: 12px; align-items: center; }
+  .card-head h3 { font-size: 15px; margin: 0; flex: 1; }
+  .card p { margin: 6px 0 0; color: var(--muted); max-width: 80ch; }
+  pre { margin: 6px 0 0; padding: 10px 12px; background: var(--code); border: 1px solid var(--line); border-radius: 6px; font: 12.5px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-x: auto; white-space: pre-wrap; word-break: break-word; max-height: 320px; overflow-y: auto; }
+  details { margin-top: 8px; }
+  summary { cursor: pointer; color: var(--accent); font-size: 13px; font-weight: 600; }
+  .label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; margin-top: 12px; }
+  .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+  ul.checks { list-style: none; margin: 10px 0 0; padding: 0; }
+  ul.checks li { padding: 3px 0; display: flex; gap: 8px; }
+  ul.checks .mark { font-weight: 700; width: 1.2em; flex: none; }
+  ul.checks .ok .mark { color: var(--good); }
+  ul.checks .no .mark { color: var(--bad); }
+  ul.checks .detail { color: var(--bad); font-size: 13px; }
+  @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } nav { position: static; } .two { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>connduit explorer <span id="version"></span></h1>
+  <div class="summary" aria-live="polite">
+    <span class="pill pass" id="count-pass">0 passed</span>
+    <span class="pill fail" id="count-fail">0 failed</span>
+    <span class="pill idle" id="count-idle">0 not run</span>
+    <button id="run-all" type="button">Run all</button>
+  </div>
+</header>
+<div class="layout">
+  <nav aria-label="Feature groups">
+    <div id="groups"></div>
+    <div class="stats" aria-label="Live counters of the explored gateway">
+      <h2>Explored gateway, live</h2>
+      <span class="big" id="stat-total">–</span>
+      <div class="row"><span>requests handled</span></div>
+      <div id="stat-outcomes"></div>
+    </div>
+  </nav>
+  <main>
+    <p class="intro">Each card is one feature of connduit. <strong>Run</strong> sends real requests to a gateway on this machine and shows what was sent, what came back, the gateway's own log line, and whether it behaved as documented. This page reaches you through connduit too.</p>
+    <div id="cards"></div>
+    <h2 id="whole-config">The whole configuration</h2>
+    <div class="card"><p>The explored gateway runs with this file, <code>connduit.toml</code>.</p><pre id="config"></pre></div>
+  </main>
+</div>
+<script>
+"use strict";
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+const cards = new Map();
+const state = new Map();
+let busy = false;
+
+function setPill(pill, status) {
+  pill.className = `pill ${status}`;
+  pill.textContent = { pass: "✓ passed", fail: "✗ failed", idle: "not run", running: "running…" }[status];
+}
+
+function block(label, text) {
+  const wrap = el("div");
+  wrap.append(el("div", "label", label), el("pre", "", text));
+  return wrap;
+}
+
+function showResult(id, result) {
+  const card = cards.get(id);
+  state.set(id, result.ok ? "pass" : "fail");
+  setPill(card.pill, result.ok ? "pass" : "fail");
+  card.root.classList.toggle("fail", !result.ok);
+  card.result.replaceChildren();
+  const list = el("ul", "checks");
+  for (const check of result.checks) {
+    const item = el("li", check.ok ? "ok" : "no");
+    item.append(el("span", "mark", check.ok ? "✓" : "✗"));
+    const text = el("span", "", check.name);
+    if (!check.ok && check.detail) text.append(el("span", "detail", `  — got: ${check.detail}`));
+    item.append(text);
+    list.append(item);
+  }
+  const pair = el("div", "two");
+  pair.append(block("Sent", result.sent || "—"), block("Received", result.received || "—"));
+  // The evidence is one click away when all is well, and open when it is not.
+  const evidence = el("details");
+  evidence.open = !result.ok;
+  evidence.append(el("summary", "", `What was sent and received (${result.ms} ms)`), pair);
+  if (result.log) evidence.append(block("The gateway's log line", JSON.stringify(result.log, null, 2)));
+  card.result.append(list, evidence);
+  summarise();
+}
+
+async function run(id) {
+  const card = cards.get(id);
+  setPill(card.pill, "running");
+  card.button.disabled = true;
+  try {
+    const response = await fetch(`/app/run/${encodeURIComponent(id)}`, { method: "POST", headers: { "x-explorer": "1" } });
+    showResult(id, await response.json());
+  } catch (error) {
+    showResult(id, { ok: false, ms: 0, sent: "", received: "", checks: [{ name: "the explorer app answered", ok: false, detail: String(error) }], log: null });
+  } finally {
+    card.button.disabled = busy;
+  }
+}
+
+function summarise() {
+  const values = [...cards.keys()].map((id) => state.get(id) ?? "idle");
+  const count = (status) => values.filter((value) => value === status).length;
+  document.getElementById("count-pass").textContent = `${count("pass")} passed`;
+  document.getElementById("count-fail").textContent = `${count("fail")} failed`;
+  document.getElementById("count-idle").textContent = `${count("idle")} not run`;
+  for (const [group, link] of groupLinks) {
+    const ids = [...cards].filter(([, card]) => card.group === group).map(([id]) => id);
+    const passed = ids.filter((id) => state.get(id) === "pass").length;
+    const failed = ids.filter((id) => state.get(id) === "fail").length;
+    link.textContent = failed > 0 ? `${failed} failed` : `${passed}/${ids.length}`;
+  }
+}
+
+const groupLinks = new Map();
+
+async function load() {
+  const data = await (await fetch("/app/scenarios")).json();
+  document.getElementById("config").textContent = data.config;
+  document.getElementById("version").textContent = data.version;
+  const container = document.getElementById("cards");
+  const nav = document.getElementById("groups");
+  let group = "";
+  for (const scenario of data.scenarios) {
+    if (scenario.group !== group) {
+      group = scenario.group;
+      const anchor = `group-${group.toLowerCase().replace(/[^a-z]+/g, "-")}`;
+      const heading = el("h2", "", group);
+      heading.id = anchor;
+      container.append(heading);
+      const link = el("a");
+      link.href = `#${anchor}`;
+      const count = el("span", "count");
+      link.append(el("span", "", group), count);
+      nav.append(link);
+      groupLinks.set(group, count);
+    }
+    const root = el("section", "card");
+    const head = el("div", "card-head");
+    const pill = el("span", "pill idle");
+    setPill(pill, "idle");
+    const button = el("button", "quiet", "Run");
+    button.type = "button";
+    button.addEventListener("click", () => run(scenario.id));
+    head.append(el("h3", "", scenario.title), pill, button);
+    const details = el("details");
+    details.append(el("summary", "", "Configuration that enables it"), el("pre", "", scenario.config));
+    const result = el("div");
+    root.append(head, el("p", "", scenario.what), details, result);
+    container.append(root);
+    cards.set(scenario.id, { root, pill, button, result, group });
+  }
+  for (const [id, result] of Object.entries(data.results)) if (cards.has(id)) showResult(id, result);
+  summarise();
+}
+
+document.getElementById("run-all").addEventListener("click", async (event) => {
+  busy = true;
+  event.target.disabled = true;
+  for (const card of cards.values()) card.button.disabled = true;
+  for (const id of cards.keys()) await run(id);
+  busy = false;
+  event.target.disabled = false;
+  for (const card of cards.values()) card.button.disabled = false;
+});
+
+async function poll() {
+  try {
+    const live = await (await fetch("/app/state")).json();
+    document.getElementById("stat-total").textContent = String(live.edge.requests_total);
+    const list = document.getElementById("stat-outcomes");
+    list.replaceChildren();
+    for (const entry of live.edge.outcomes.filter((outcome) => outcome.count > 0)) {
+      const row = el("div", "row");
+      row.append(el("span", "", entry.outcome), el("span", "", String(entry.count)));
+      list.append(row);
+    }
+  } catch {
+    // The explorer was stopped; keep the last numbers.
+  }
+}
+
+load().then(() => {
+  poll();
+  setInterval(poll, 2000);
+});
+</script>
+</body>
+</html>

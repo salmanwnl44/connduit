@@ -54,4 +54,5 @@ fuzz/artifacts/
 /examples/storefront/certs/
 /examples/ai-gateway/certs/
 /examples/delivery-platform/certs/
+/examples/explorer/certs/
 /examples/delivery-platform/report.*
