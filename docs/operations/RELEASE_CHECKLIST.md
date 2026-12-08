@@ -150,6 +150,28 @@ Fill in when the release is done.
 Prepared by an agent on the maintainer's instruction. The tag was pushed by
 the agent after the maintainer confirmed it.
 
+### v0.2.1 (2026-12-08)
+
+A patch release: the fix for GHSA-3gfq-p833-x2r9 and the two fixes already on
+`main` (#308, #311). Same checklist; no new artefact types.
+
+| Item | Result |
+|---|---|
+| Release workflow run URL | https://github.com/salmanwnl44/connduit/actions/runs/48123891320 (every job succeeded) |
+| Tag commit | `cc49705` on `main`, the merge of #325 |
+| Checksum of one archive, matched | `connduit-v0.2.1-x86_64-pc-windows-msvc.zip`: `c376bbf04b864f405aecd988dc726167f86bcb7eaa5708d701812ce55f3f472c`; `sha256sum -c SHA256SUMS` reports OK |
+| Attestation verified | `gh attestation verify` exits 0 for the Windows archive. The other archives were not checked |
+| SBOM attached | `connduit-v0.2.1.cdx.json`, 219,348 bytes |
+| crates.io version | `0.2.1` |
+| npm versions, all six packages | `0.2.1` for the launcher and all five platform packages |
+| Windows: released binary | `connduit 0.2.1`; `examples/delivery-platform/lab.mjs --quick` 121 of 121 |
+| Linux and macOS archives run by hand | Not done |
+| Advisory published | GHSA-3gfq-p833-x2r9, 2026-12-08, affected `<= 0.2.0`, patched `0.2.1`. The fix went through public pull request #325 about fifteen minutes before the release, because an advisory fork cannot be merged through the API and has no CI; the maintainer agreed to that |
+| Sign-off (human) | |
+
+Prepared by an agent on the maintainer's instruction. The tag was pushed by
+the agent after the maintainer confirmed it.
+
 ## 8. Rollback
 
 A published npm or crates.io version cannot be replaced. If the release is
