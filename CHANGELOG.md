@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `examples/delivery-platform`: a load and fault lab. It measures throughput, pushes past every limit, restarts a backend under load, and checks that the counters, the access log and memory agree afterwards. CI runs it in a short mode (#326).
+
 ## [0.2.1] - 2026-12-08
 
 A security fix and two corrections to 0.2.0. No configuration changes.
