@@ -175,6 +175,49 @@ async fn a_rewrite_that_would_begin_with_two_slashes_is_refused() {
     );
 }
 
+/// A root route matches such a path too, with no prefix removed: `/.//name/x`
+/// normalizes to `//name/x`. That was refused before this change as well,
+/// though later than routing; the test pins that no layer ever forwards it. A
+/// client library resolves the dot segment away, so the request must be raw.
+#[tokio::test]
+async fn a_root_route_does_not_forward_a_path_that_normalizes_to_two_slashes() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), "/", PathType::Prefix, false)).await;
+
+    let request = format!("GET /.//other.example/x HTTP/1.1@Host: {address}@Connection: close@@")
+        .replace('@', "\r\n");
+    let status_line = raw(address, request.into_bytes()).await;
+
+    assert!(
+        status_line.starts_with("HTTP/1.1 400"),
+        "got: {status_line}"
+    );
+    assert!(
+        upstream.requests().is_empty(),
+        "nothing reaches the upstream: {:?}",
+        upstream.requests()
+    );
+}
+
+/// Sends `request` as it is written and returns the response's status line.
+async fn raw(address: SocketAddr, request: Vec<u8>) -> String {
+    use std::io::{Read, Write};
+
+    tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("read timeout");
+        let _ = socket.write_all(&request);
+        let _ = socket.flush();
+        let mut response = String::new();
+        let _ = socket.read_to_string(&mut response);
+        response.replace("\r\n", " | ")
+    })
+    .await
+    .expect("the blocking client completes")
+}
+
 /// Repeated slashes after the first segment are not a rewrite artefact and
 /// stay as the client sent them.
 #[tokio::test]

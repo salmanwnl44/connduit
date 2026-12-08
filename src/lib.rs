@@ -890,11 +890,13 @@ async fn decide(
                 path.clone()
             };
 
-            // Removing the prefix can leave a target that begins with `//`.
             // Repeated slashes are kept as they are elsewhere in a path, but
             // at the start they change its meaning: common URL handling reads
-            // `//name/rest` as the host `name`. The router itself matches no
-            // such path, so the rewrite must not produce one for an upstream.
+            // `//name/rest` as the host `name`. Removing a prefix is what
+            // produces one, as `/api//name/x` leaves `//name/x`. The check is
+            // on the forwarded value rather than on the rewrite, so a root
+            // route carrying such a path is refused here too instead of
+            // further down the forwarding path.
             if forwarded.as_str().starts_with("//") {
                 return Decision {
                     response: GatewayError::BadRequest.response(request_id),

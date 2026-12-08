@@ -13,7 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- A request whose path would begin with `//` after `strip_prefix` is refused with 400. With a route on `/api`, `/api//other.example/x` was forwarded as `//other.example/x`, which many backends read as a request for the host `other.example`. Repeated slashes later in the path are still forwarded unchanged (#329).
+- A request is refused with 400 when the path it would be forwarded with begins with `//`, which many backends read as a request for another host. With `strip_prefix` on a route on `/api`, `/api//other.example/x` was forwarded as `//other.example/x`. Repeated slashes later in the path are still forwarded unchanged (#329).
 
 ## [0.2.1] - 2026-12-08
 
