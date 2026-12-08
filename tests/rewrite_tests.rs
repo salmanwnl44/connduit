@@ -155,3 +155,36 @@ async fn an_exact_route_without_stripping_forwards_its_own_path() {
         "got: {request}"
     );
 }
+
+/// #329: `/api//name/x` minus `/api` is `//name/x`, which common URL handling
+/// reads as the host `name`. The request is refused and nothing is forwarded.
+#[tokio::test]
+async fn a_rewrite_that_would_begin_with_two_slashes_is_refused() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), "/api", PathType::Prefix, true)).await;
+
+    for path in ["/api//other.example/x?y=1", "/api///a", "/api//"] {
+        let response = get(address, path).await;
+        assert_eq!(response.status(), 400, "{path}");
+    }
+
+    assert!(
+        upstream.requests().is_empty(),
+        "nothing reaches the upstream: {:?}",
+        upstream.requests()
+    );
+}
+
+/// Repeated slashes after the first segment are not a rewrite artefact and
+/// stay as the client sent them.
+#[tokio::test]
+async fn repeated_slashes_inside_the_remaining_path_are_kept() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), "/api", PathType::Prefix, true)).await;
+
+    let response = get(address, "/api/a//b").await;
+    assert_eq!(response.status(), 200);
+
+    let request = forwarded(&upstream);
+    assert!(request.starts_with("GET /a//b HTTP/1.1"), "got: {request}");
+}
