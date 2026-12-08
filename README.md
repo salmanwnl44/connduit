@@ -2,17 +2,16 @@
 
 A small, configurable HTTP reverse proxy, written in Rust.
 
-> **Status: developer preview, v0.1.0.** Pre-1.0, so a minor version may change
+> **Status: developer preview, v0.2.1.** Pre-1.0, so a minor version may change
 > behaviour; every breaking change is listed in the
 > [changelog](CHANGELOG.md). Not security-audited. See
 > [Not in this version](#not-in-this-version).
 >
-> **Latest release:** [v0.1.0](https://github.com/salmanwnl44/connduit/releases/tag/v0.1.0)
+> **Latest release:** [v0.2.1](https://github.com/salmanwnl44/connduit/releases/tag/v0.2.1)
 > — archives, `SHA256SUMS`, and build provenance, for every channel below.
 >
-> **`main` is v0.2.0, not yet released.** It adds the fixes from the v0.1.0
-> audit, Windows x64, and TLS. This README describes `main`; see the
-> [changelog](CHANGELOG.md) and the
+> **Upgrade to v0.2.1.** v0.1.0 and v0.2.0 have published security
+> advisories; see the [changelog](CHANGELOG.md). Coming from v0.1.0, read the
 > [migration guide](docs/operations/migration-v0.1.0-to-v0.2.0.md).
 
 ## Install

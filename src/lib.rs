@@ -471,6 +471,11 @@ where
     loop {
         tokio::select! {
             _ = &mut shutdown => break,
+            // A finished connection stays in the set, with its task's memory,
+            // until it is joined. Join them as they end: otherwise the set
+            // grows by one entry for every connection the process ever
+            // accepted. An empty set disables this branch for the iteration.
+            Some(_) = connections.join_next() => {}
             accepted = listener.accept() => {
                 let (io, remote) = accepted;
                 let remote: SocketAddr = remote.into();

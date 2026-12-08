@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
+A security fix and two corrections to 0.2.0. No configuration changes.
+
+### Security
+
+- The gateway no longer keeps memory for connections that have ended (GHSA-3gfq-p833-x2r9). Every accepted connection left its finished task in the accept loop's set until shutdown, so memory grew with the number of connections ever accepted, about 3 KiB each in a release build, and was never returned; any client able to reach the listener could exhaust it. Finished connections are now released as they end. Affects 0.1.0 and 0.2.0.
+
 ### Fixed
 
 - A request with a body is no longer reset when it waits longer than `read_idle` for a capacity slot or an upstream connection. The client-side `read_idle` ran before the gateway had started reading the body, so the request was dropped without an answer; it now runs only while the gateway is waiting for body bytes it has asked for, and the wait is bounded by `queue_wait` and `upstream_connect` as documented. Reachable only with `read_idle` shorter than those waits (#308).
@@ -147,7 +155,8 @@ excluded features.
   clients, or rate limit.
 
 
-[Unreleased]: https://github.com/salmanwnl44/connduit/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/salmanwnl44/connduit/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/salmanwnl44/connduit/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/salmanwnl44/connduit/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/salmanwnl44/connduit/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/salmanwnl44/connduit/releases/tag/v0.0.1
