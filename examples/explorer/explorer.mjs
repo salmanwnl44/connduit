@@ -99,7 +99,9 @@ export async function start({ binary = "connduit", quiet = false } = {}) {
       try {
         outcome = await scenario.run(ctx);
       } catch (error) {
-        outcome = { sent: "", received: "", checks: [["the scenario ran", false, String(error.stack ?? error)]] };
+        // The details stay in this terminal; the page is told only that it failed.
+        console.error(`scenario ${id} threw:`, error);
+        outcome = { sent: "", received: "", checks: [["the scenario ran", false, "it threw an error; see the explorer's terminal"]] };
       }
       const checks = outcome.checks.map(([name, ok, detail]) => ({ name, ok: Boolean(ok), detail: ok ? "" : String(detail ?? "") }));
       const result = {
@@ -150,7 +152,8 @@ export async function start({ binary = "connduit", quiet = false } = {}) {
       }
       send(response, 404, { error: "not found" });
     } catch (error) {
-      send(response, 500, { error: String(error) });
+      console.error("the explorer app failed:", error);
+      send(response, 500, { error: "internal error; see the explorer's terminal" });
     }
   });
   await new Promise((resolve, reject) => {
