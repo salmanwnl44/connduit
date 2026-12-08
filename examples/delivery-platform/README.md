@@ -78,7 +78,27 @@ The same results go to `report.md` and `report.json` in this directory.
 The load generator is single-threaded Node on the same machine as the gateway
 and the backends, so the throughput figures are a floor and are only comparable
 with each other. Checks never depend on a throughput figure, except that the
-gateway must not be much slower at the end of the run than at the start.
+gateway must not have collapsed by the end of the run; a moderate drop is a
+finding, because two passes a second apart have differed by half on a shared CI
+runner.
+
+How far a floor it is: against the plain listener on a six-core Windows laptop,
+[`oha`](https://github.com/hatoo/oha) at 50 connections measured 22,456
+requests per second through the gateway and 46,922 straight to the backend,
+p50 2.33 ms against 0.93 ms, with the gateway's p99 the lower of the two
+(2.92 ms against 3.42 ms). The same machine through this harness reports a few
+thousand per second, so the figure below is the Node client's ceiling. Raising
+concurrency did not raise the gateway's own rate: 21,217/s at 100 connections
+and 19,725/s at 250, and at 400 it reached `max_in_flight` and shed the excess
+as `503` while still completing about 22,000/s, with no retries and no
+`internal_error`. Use `oha` for any number that is meant to describe the
+gateway, and this harness for whether the gateway behaves.
+
+The harness reports the end-of-run figure as roughly half the first one, on CI
+and on a developer machine alike. That is the client: measured with `oha` on
+the same gateway, 23,019/s before shedding 438,000 requests at 400 connections
+and opening 100,000 fresh connections, then 24,739/s and 23,897/s after it.
+Hence the finding rather than a failed check.
 
 ## What it has found
 
