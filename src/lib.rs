@@ -817,6 +817,13 @@ async fn decide(
     // `Content-Length` together with `Transfer-Encoding` cannot be observed
     // here: the HTTP layer resolves it first (ADR-0014).
 
+    // The HTTP layer accepts any coding list that ends in `chunked`, removes
+    // the chunking, and leaves the other codings on the body. `chunked` is the
+    // only coding supported, so anything else in the list is refused.
+    if !transfer_encoding_is_acceptable(headers) {
+        return Decision::unrouted(GatewayError::BadRequest.response(request_id), "bad_request");
+    }
+
     // A declared length lets the cap be enforced before any byte is forwarded.
     if let Some(length) = headers
         .get(axum::http::header::CONTENT_LENGTH)
@@ -1006,6 +1013,26 @@ fn caused_by_client_abort(error: &reqwest::Error) -> bool {
     }
 
     false
+}
+
+/// True when the request has no `Transfer-Encoding`, or exactly `chunked`.
+///
+/// `gzip, chunked` names a coding the gateway cannot remove, and
+/// `chunked, chunked` a body chunked twice; the HTTP layer would decode one
+/// layer of either and pass the rest on as if it were the content. Two header
+/// lines are one list (RFC 9110 section 5.3), so they are refused as well.
+fn transfer_encoding_is_acceptable(headers: &axum::http::HeaderMap) -> bool {
+    let mut values = headers
+        .get_all(axum::http::header::TRANSFER_ENCODING)
+        .iter();
+
+    match (values.next(), values.next()) {
+        (None, _) => true,
+        (Some(value), None) => value
+            .to_str()
+            .is_ok_and(|coding| coding.trim().eq_ignore_ascii_case("chunked")),
+        (Some(_), Some(_)) => false,
+    }
 }
 
 /// True when the request carries no body, so it can be rebuilt for a retry.

@@ -291,6 +291,41 @@ async fn a_transfer_encoding_that_does_not_end_in_chunked_is_rejected() {
     assert!(status.contains("400"), "got: {status}");
 }
 
+/// #328: the HTTP layer accepts any list that ends in `chunked`. Only
+/// `chunked` alone is a supported transfer coding.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_encoding_list_with_another_coding_is_rejected() {
+    let address = start().await;
+
+    for coding in [
+        "Transfer-Encoding: gzip, chunked",
+        "Transfer-Encoding: chunked, chunked",
+        "Transfer-Encoding: identity, chunked",
+        "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+    ] {
+        let request = format!(
+            "POST /api/users HTTP/1.1\r\nHost: t\r\n{coding}\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        );
+        let status = raw_owned(address, request.into_bytes()).await;
+
+        assert!(status.contains("400"), "{coding} got: {status}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chunked_alone_is_accepted_in_any_case_and_with_padding() {
+    let address = start().await;
+
+    for coding in ["Transfer-Encoding: Chunked", "Transfer-Encoding:\tchunked "] {
+        let request = format!(
+            "POST /api/users HTTP/1.1\r\nHost: t\r\n{coding}\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        );
+        let status = raw_owned(address, request.into_bytes()).await;
+
+        assert!(!status.contains("400"), "{coding} got: {status}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn obsolete_line_folding_is_rejected() {
     let address = start().await;
