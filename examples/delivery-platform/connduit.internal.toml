@@ -1,0 +1,133 @@
+# The same gateway behind a load balancer: plaintext, and the balancer at
+# 127.0.0.1 is trusted, so its X-Forwarded-* headers and request ID are kept.
+# The lab also uses this instance to measure the gateway without TLS.
+
+
+version = 2
+
+[[listeners]]
+name = "edge"
+address = "127.0.0.1:8085"
+trusted_proxies = ["127.0.0.1/32"]
+
+
+[limits]
+max_connections = 400
+max_in_flight = 256
+max_header_bytes = 16384
+max_header_count = 64
+max_request_body = "8MiB"
+
+[timeouts]
+client_header = "2s"
+upstream_connect = "5s"
+upstream_ttfb = "4s"
+read_idle = "3s"
+write_idle = "3s"
+
+[admin]
+address = "127.0.0.1:9922"
+
+# --- services ---------------------------------------------------------------
+
+[[upstreams]]
+id = "api"
+[[upstreams.targets]]
+url = "http://127.0.0.1:5001"
+
+# A quote is expensive: eight at a time, and a caller waits at most 50 ms.
+[[upstreams]]
+id = "pricing"
+max_in_flight = 8
+queue_wait = "50ms"
+[[upstreams.targets]]
+url = "http://127.0.0.1:5002"
+
+[[upstreams]]
+id = "tracking"
+[[upstreams.targets]]
+url = "http://127.0.0.1:5003"
+
+[[upstreams]]
+id = "media"
+[[upstreams.targets]]
+url = "http://127.0.0.1:5004"
+
+[[upstreams]]
+id = "partner"
+preserve_host = true
+[[upstreams.targets]]
+url = "https://localhost:5005"
+ca_file = "certs/ca.pem"
+
+[[upstreams]]
+id = "kitchen"
+[[upstreams.targets]]
+url = "http://127.0.0.1:5006"
+
+[[upstreams]]
+id = "legacy"
+[[upstreams.targets]]
+url = "http://127.0.0.1:5007"
+
+# --- routes -----------------------------------------------------------------
+
+[[routes]]
+id = "api"
+methods = ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"]
+upstream = "api"
+[routes.match]
+path_type = "prefix"
+path = "/v1"
+
+[[routes]]
+id = "quote"
+methods = ["GET"]
+upstream = "pricing"
+[routes.match]
+path_type = "prefix"
+path = "/quote"
+
+[[routes]]
+id = "tracking"
+methods = ["GET"]
+upstream = "tracking"
+[routes.match]
+path_type = "prefix"
+path = "/track"
+[routes.rewrite]
+strip_prefix = true
+
+[[routes]]
+id = "media"
+methods = ["GET", "HEAD", "POST", "PUT"]
+upstream = "media"
+[routes.match]
+path_type = "prefix"
+path = "/media"
+
+[[routes]]
+id = "partner"
+methods = ["GET"]
+upstream = "partner"
+[routes.match]
+path_type = "prefix"
+path = "/partner"
+[routes.rewrite]
+strip_prefix = true
+
+[[routes]]
+id = "kitchen"
+methods = ["GET"]
+upstream = "kitchen"
+[routes.match]
+path_type = "exact"
+path = "/kitchen/status"
+
+[[routes]]
+id = "legacy"
+methods = ["GET", "POST"]
+upstream = "legacy"
+[routes.match]
+path_type = "prefix"
+path = "/legacy"

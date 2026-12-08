@@ -85,7 +85,10 @@ A complete worked example, with TLS, four backend services, and a script that
 checks about 120 behaviours end to end, is in
 [`examples/storefront/`](examples/storefront/). An AI gateway in front of
 several model providers, with a page that shows which features are in use and
-what each one did, is in [`examples/ai-gateway/`](examples/ai-gateway/).
+what each one did, is in [`examples/ai-gateway/`](examples/ai-gateway/). A load and
+fault lab that measures throughput, pushes past every limit, and restarts a
+backend under load is in
+[`examples/delivery-platform/`](examples/delivery-platform/).
 
 ## Configuration
 
