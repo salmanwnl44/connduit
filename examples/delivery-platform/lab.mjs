@@ -706,11 +706,26 @@ async function abuse(edge, internal) {
     socket.on("data", (chunk) => (received += chunk.length));
     socket.on("close", finish);
     socket.on("error", finish);
-    setTimeout(() => socket.resume(), 6000);
-    setTimeout(finish, 12000);
+    // Read again only once the gateway has given up, or after 9 s. Closing a
+    // connection whose socket is full can itself wait for write_idle, so the
+    // log line may come one deadline after the response stopped.
+    const waitForCut = setInterval(() => {
+      if (edge.events.slice(unreadFrom).some((event) => event.route_id === "media")) {
+        clearInterval(waitForCut);
+        socket.resume();
+      }
+    }, 100);
+    setTimeout(() => {
+      clearInterval(waitForCut);
+      socket.resume();
+    }, 9000);
+    setTimeout(finish, 13000);
   });
   const cut = edge.events.slice(unreadFrom).find((event) => event.route_id === "media");
-  check("a client that never reads its download is cut at write_idle (3 s)", cut?.outcome === "client_abort" && cut.duration_ms > 2500 && cut.duration_ms < 5500, JSON.stringify(cut));
+  check("a client that never reads its download is cut by write_idle (3 s), within two deadlines", cut?.outcome === "client_abort" && cut.duration_ms > 2500 && cut.duration_ms < 7500, JSON.stringify(cut));
+  if (cut && cut.duration_ms > 4500) {
+    finding("low", "Closing a connection after write_idle can take a second write_idle", `The response stopped after 3 s but the request was not finished until ${cut.duration_ms} ms: the close has to write too, and waits on the same full socket.`);
+  }
   check("and only what was already in transit is left for it to read", unread.received < 8 * MIB, `${unread.received} bytes arrived after the cut`);
   note("unread download", `cut after ${cut?.duration_ms} ms; the gateway had sent ${cut?.bytes_out} of ${48 * MIB} bytes`);
   const grew = unread.peakMemory !== null && memoryBefore !== null ? unread.peakMemory - memoryBefore : null;

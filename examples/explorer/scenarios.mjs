@@ -474,7 +474,7 @@ export const SCENARIOS = [
   },
   {
     id: "time-write-idle", group: "Deadlines", title: "write_idle",
-    what: "A client asks for 8 MiB and never reads it. After 3 s without being able to write, the gateway gives up on that client. A socket that is not being read does not see the close, so the proof is the gateway's log line.",
+    what: "A client asks for 8 MiB and never reads it. After 3 s without being able to write, the gateway gives up on that client while the client is still connected. A socket that is not being read does not see the close, so the proof is the gateway's log line.",
     config: '[timeouts]\nwrite_idle = "3s"',
     run: async (ctx) => {
       const before = ctx.eventCount();
@@ -484,17 +484,24 @@ export const SCENARIOS = [
           socket.pause();
         });
         socket.on("error", () => {});
-        setTimeout(() => {
-          socket.destroy();
-          resolve();
-        }, 4500);
+        // Wait for the gateway's log line. Closing a connection whose socket
+        // is full can take one more deadline, so allow for two.
+        const started = Date.now();
+        const timer = setInterval(() => {
+          const logged = ctx.eventsSince(before).some((entry) => entry.route_id === "api");
+          if (logged || Date.now() - started > 7500) {
+            clearInterval(timer);
+            socket.destroy();
+            resolve();
+          }
+        }, 100);
       });
       const event = ctx.eventsSince(before).find((entry) => entry.route_id === "api");
       return {
         sent: "GET /api/download HTTP/1.1\nHost: localhost\n\n(and then the client reads nothing)", received: "nothing was read", requestId: event?.request_id,
         checks: [
           ["the gateway ended the response itself", event?.outcome === "client_abort", event?.outcome],
-          ["after about 3 s", event?.duration_ms > 2500 && event?.duration_ms < 4400, `${event?.duration_ms} ms`],
+          ["after 3 s, and within two deadlines", event?.duration_ms > 2500 && event?.duration_ms < 7400, `${event?.duration_ms} ms`],
           ["having sent only part of the 8 MiB", event?.bytes_out < 8 * 1024 * 1024, event?.bytes_out],
         ],
       };
