@@ -88,7 +88,9 @@ several model providers, with a page that shows which features are in use and
 what each one did, is in [`examples/ai-gateway/`](examples/ai-gateway/). A load and
 fault lab that measures throughput, pushes past every limit, and restarts a
 backend under load is in
-[`examples/delivery-platform/`](examples/delivery-platform/).
+[`examples/delivery-platform/`](examples/delivery-platform/). A page where every
+feature can be run and checked in the browser is in
+[`examples/explorer/`](examples/explorer/).
 
 ## Configuration
 

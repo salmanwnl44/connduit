@@ -1,0 +1,57 @@
+# The gateway that serves the explorer page itself.
+#
+# The page and its API reach the browser through connduit, on plain HTTP so
+# that no browser has to be told about the demo certificate authority. This
+# instance also stands in for a gateway behind a load balancer: it trusts
+# 127.0.0.1, which the trusted-proxy scenarios use.
+
+version = 2
+
+[[listeners]]
+name = "site"
+address = "127.0.0.1:8088"
+trusted_proxies = ["127.0.0.1/32"]
+
+[limits]
+max_connections = 200
+max_in_flight = 100
+max_header_bytes = 16384
+max_header_count = 64
+max_request_body = "1MiB"
+
+# Running a scenario can take several seconds before the app answers.
+[timeouts]
+client_header = "10s"
+upstream_connect = "5s"
+upstream_ttfb = "60s"
+read_idle = "60s"
+write_idle = "30s"
+
+[admin]
+address = "127.0.0.1:9931"
+
+[[upstreams]]
+id = "site"
+[[upstreams.targets]]
+url = "http://127.0.0.1:6001"
+
+[[upstreams]]
+id = "echo"
+[[upstreams.targets]]
+url = "http://127.0.0.1:6002"
+
+[[routes]]
+id = "site"
+methods = ["GET", "POST"]
+upstream = "site"
+[routes.match]
+path_type = "prefix"
+path = "/"
+
+[[routes]]
+id = "echo"
+methods = ["GET"]
+upstream = "echo"
+[routes.match]
+path_type = "prefix"
+path = "/api"
