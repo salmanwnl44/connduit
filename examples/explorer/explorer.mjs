@@ -100,7 +100,7 @@ export async function start({ binary = "connduit", quiet = false } = {}) {
         outcome = await scenario.run(ctx);
       } catch (error) {
         // The details stay in this terminal; the page is told only that it failed.
-        console.error(`scenario ${id} threw:`, error);
+        console.error("a scenario threw:", scenario.id, error);
         outcome = { sent: "", received: "", checks: [["the scenario ran", false, "it threw an error; see the explorer's terminal"]] };
       }
       const checks = outcome.checks.map(([name, ok, detail]) => ({ name, ok: Boolean(ok), detail: ok ? "" : String(detail ?? "") }));
