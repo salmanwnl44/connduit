@@ -1199,6 +1199,18 @@ async fn forward(
     match executed {
         Ok((response, retried)) => {
             let status = response.status();
+
+            // An interim status is not an answer. `100` and `103` never get
+            // this far; what does is a `101` nobody asked for, since upgrade
+            // requests are refused before forwarding. Relaying it would tell
+            // the client the protocol had changed when it has not.
+            if status.is_informational() {
+                return (
+                    GatewayError::Upstream.response(request_id),
+                    "upstream_error",
+                );
+            }
+
             let headers = forwarding::filter_response_headers(response.headers());
             // `read_idle` on the upstream side: a body that stops arriving is
             // cut, which releases the permits the stream owns.
