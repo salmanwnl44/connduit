@@ -60,3 +60,10 @@ fuzz/artifacts/
 # Output of a cargo-mutants run (see docs/engineering/TESTING_STRATEGY.md section 10)
 /mutants.out/
 /mutants.out.old/
+
+# Agent worktrees the Claude Code harness creates inside the repo. These
+# carry their own multi-gigabyte target/ directories, and `cargo mutants`
+# copies the source tree honouring .gitignore, so leaving them visible makes
+# a mutation run fill the disk (see docs/engineering/TESTING_STRATEGY.md
+# section 10).
+/.claude/worktrees/
