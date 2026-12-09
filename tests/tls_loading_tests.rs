@@ -145,24 +145,32 @@ fn a_server_certificate_file_with_no_certificate_is_refused() {
 
     // The variant says which file is at fault, which is the part an operator
     // acts on, so both halves are asserted.
+    //
+    // Nothing here prints the error. Its documented contract is to carry a
+    // path and a reason and never file contents, and `tls_config_tests.rs`
+    // pins that; but a test is the wrong place to rely on it, because a
+    // failure message goes to a CI log. The assertions below therefore name
+    // what they expected rather than report what they got.
     let error = tls::load_server(&empty, &key).expect_err("an empty chain must be refused");
-    match error {
-        tls::ServerTlsError::Certificate(message) => assert!(
-            message.contains("contains no certificate") && message.contains("empty.pem"),
-            "got: {message:?}"
-        ),
-        other => panic!("the certificate file is at fault, got: {other:?}"),
-    }
+    let tls::ServerTlsError::Certificate(message) = error else {
+        panic!("an empty certificate file must be blamed on the certificate");
+    };
+    assert!(
+        message.contains("contains no certificate"),
+        "the message says the file holds no certificate"
+    );
+    assert!(message.contains("empty.pem"), "the message names the file");
 
     let error =
         tls::load_server(&certificate, &empty).expect_err("an empty key file must be refused");
-    match error {
-        tls::ServerTlsError::PrivateKey(message) => assert!(
-            message.contains("no usable PEM private key") && message.contains("empty.pem"),
-            "got: {message:?}"
-        ),
-        other => panic!("the key file is at fault, got: {other:?}"),
-    }
+    let tls::ServerTlsError::PrivateKey(message) = error else {
+        panic!("an empty key file must be blamed on the key");
+    };
+    assert!(
+        message.contains("no usable PEM private key"),
+        "the message says the file holds no usable key"
+    );
+    assert!(message.contains("empty.pem"), "the message names the file");
 
     // The pair that belongs together still loads, so the refusals are about
     // the empty file and not about the loading.
