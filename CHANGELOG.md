@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A `Transfer-Encoding` that lists any coding besides `chunked` is refused with 400. `gzip, chunked` and `chunked, chunked` were accepted: one layer of chunking was removed and the rest was forwarded as if it were the content. Only `chunked` alone is supported, as the HTTP contract says (#328).
 - A `101 Switching Protocols` from an upstream is answered `502` (`upstream_error`) instead of being relayed. The gateway refuses upgrade requests, so no client has asked for one (#330).
 
 ## [0.2.1] - 2026-12-08
