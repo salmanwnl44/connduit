@@ -178,6 +178,37 @@ async fn the_request_event_has_every_required_field() {
     );
 }
 
+/// `bytes_in` is produced in one place only: the body limiter adds every byte
+/// it passes on to the upstream. The field's presence is already asserted
+/// above, but nothing asserts the count, so a limiter that forwarded the body
+/// and counted none of it would still look correct to an operator reading the
+/// event.
+#[tokio::test]
+async fn the_request_event_counts_the_body_bytes_that_were_forwarded() {
+    let capture = capture();
+    let upstream = MockUpstream::builder().body("ok").start();
+    let mut config = config(&upstream.url());
+    config.routes[0].methods.push(Method::POST);
+    let address = start(config).await;
+
+    let body = "0123456789abc";
+    let response = client()
+        .post(format!("http://{address}/api/users"))
+        .body(body)
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 200);
+
+    let line = event_for(&capture, &response).await;
+    assert!(
+        line.contains(&format!("\"bytes_in\":{}", body.len())),
+        "the event must report bytes_in={}, the body the gateway forwarded, got: {line}",
+        body.len()
+    );
+}
+
 /// The `request completed` line for the response's request ID.
 async fn event_for(capture: &Capture, response: &reqwest::Response) -> String {
     let id = response
