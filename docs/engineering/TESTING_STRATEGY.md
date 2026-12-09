@@ -204,6 +204,43 @@ Before a release:
 
 Record the environment, tool, command, and variance. A benchmark without a baseline is not evidence.
 
+### 8.1 Tools and commands
+
+`examples/delivery-platform` answers whether the gateway behaves under load and
+fault; its own throughput figures are its single-threaded Node client's ceiling,
+not the gateway's, so do not quote them as the gateway's rate:
+
+```
+node examples/delivery-platform/lab.mjs target/release/connduit[.exe] [--quick]
+```
+
+For a throughput or latency number about the gateway, use a load generator that
+is not the bottleneck, against a release build:
+
+```
+oha -z 20s -c 50 --no-tui --output-format json http://127.0.0.1:8085/v1/restaurants
+```
+
+Baseline, recorded 2026-12-09 on a six-core Windows laptop, plain listener,
+`examples/delivery-platform/connduit.internal.toml`, 48-byte JSON response, best
+of repeated 20-second runs:
+
+| Measurement | Through the gateway | Straight to the backend |
+|---|---|---|
+| Requests per second at 50 connections | 22,456 | 46,922 |
+| p50 | 2.33 ms | 0.93 ms |
+| p99 | 2.92 ms | 3.42 ms |
+
+Concurrency does not raise the gateway's own rate on that machine: 21,217/s at
+100 connections and 19,725/s at 250. At 400 connections, above
+`max_in_flight = 256`, it shed the excess as `503` and still completed about
+22,000/s, with no retries and no `internal_error`. Repeated runs after shedding
+438,038 requests and accepting 100,000 fresh connections measured 24,739/s and
+23,897/s, so the figures are stable across fault traffic.
+
+This is one machine, not a target to defend; compare like with like, and record
+the machine with any new number.
+
 ---
 
 ## 9. Security testing
@@ -235,6 +272,21 @@ Rules:
 - Exclusions require a written justification.
 - A coverage decrease needs an explanation in the PR.
 - Mutation testing is encouraged for critical modules.
+
+Commands:
+
+```
+cargo llvm-cov --all-features --summary-only
+cargo mutants --file src/routing/normalize.rs -- --test normalization_tests --test rewrite_tests --test property_tests --lib
+```
+
+Scope a mutation run to one file and to the tests that cover it: the whole crate
+against the whole suite takes hours, and the connection and memory tests are
+too slow and too timing-dependent to mutate against. Expect to review the
+survivors rather than kill them all. Some cannot be killed, and saying so in the
+pull request saves the next run: `|` and `^` are the same function over two hex
+nibbles that share no bits, and a branch kept for fidelity to a specification
+can be unreachable for every input the type allows.
 
 ---
 
