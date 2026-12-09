@@ -299,6 +299,39 @@ hides the loss the flush exists to report — and
 `tests/telemetry_flush_tests.rs` now pins both. It adds no line coverage,
 which is the point.
 
+A mutation run can also fail quietly, and `unviable` is where it hides.
+`cargo mutants` copies the source tree into the system temp directory, which is
+not necessarily on the drive holding the repository. When that drive fills, a
+mutant whose build died of disk exhaustion is reported as `unviable` — the same
+bucket as a mutant that genuinely does not compile — so the run reports fewer
+survivors than exist. That hid one of the two real survivors in
+`src/telemetry/access.rs` behind a report that otherwise looked finished.
+`-j 1` does not help: the constraint is the temp drive, not parallelism. Point
+the temp directory at a drive with room, and treat an `unviable` count as
+unverified until its logs are clear. The failure wears more than one face, so
+match on all of them: a copy that cannot finish says `os error 112`, a build
+cache corrupted under pressure says `error[E0786] found invalid metadata
+files`, and a linker with nowhere to put its own temp files says
+`link.exe ... exit code 1102`. Only the first names the disk.
+
+```
+TMP=E:/tmp TEMP=E:/tmp cargo mutants --file src/telemetry/access.rs -- --test access_log_tests --lib
+grep -rlE "os error 112|invalid metadata|exit code 1102" mutants.out/log/
+```
+
+Substitute whichever drive has room; the point is only that it need not be the
+default one.
+
+The three ways a run fails are worth telling apart. It can abort while copying,
+which says so. It can fail in the baseline build before any mutant runs, which
+also says so, though not always in the obvious words: one such failure arrived
+as a compiler crash, `cannot determine resolution for the attribute macro
+tokio::test` with `import resolution is stuck`, in a tree where
+`cargo build --tests` succeeded, and a second as a codegen worker crash in
+`rustc_codegen_ssa::back::write` while another mutation run held the machine.
+Or it can finish and miscount. Only the third
+is silent, and only the third invites a false claim in a pull request.
+
 ---
 
 ## 11. CI matrix
