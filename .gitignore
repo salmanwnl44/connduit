@@ -56,3 +56,7 @@ fuzz/artifacts/
 /examples/delivery-platform/certs/
 /examples/explorer/certs/
 /examples/delivery-platform/report.*
+
+# Output of a cargo-mutants run (see docs/engineering/TESTING_STRATEGY.md section 10)
+/mutants.out/
+/mutants.out.old/
