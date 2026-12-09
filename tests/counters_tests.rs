@@ -172,6 +172,27 @@ async fn wait_for(state: &AppState, code: &str) {
     }
 }
 
+/// `Counters::default()` is the set a caller gets without naming `new`. It has
+/// to be the same zeroed, fixed-cardinality set, because `/stats` promises one
+/// entry per outcome and nothing else: a default that pre-counted anything
+/// would show traffic the process never served.
+#[test]
+fn a_default_counter_set_starts_at_zero_with_every_outcome() {
+    let snapshot = connduit::telemetry::counters::Counters::default().snapshot();
+
+    assert_eq!(snapshot.requests_total, 0);
+    assert_eq!(snapshot.retries_total, 0);
+    assert_eq!(snapshot.capacity_rejections_total, 0);
+    assert_eq!(
+        snapshot.outcomes.len(),
+        connduit::telemetry::counters::Outcome::ALL.len(),
+        "the outcome list is the whole cardinality"
+    );
+    for entry in &snapshot.outcomes {
+        assert_eq!(entry.count, 0, "{} must start at zero", entry.outcome);
+    }
+}
+
 /// Regression for #207: the outcome was recorded when headers arrived, so a
 /// response that failed mid-stream was counted as `forwarded`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
