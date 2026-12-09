@@ -120,6 +120,45 @@ fn a_file_larger_than_the_limit_is_refused_without_reading_it() {
     );
 }
 
+/// The limit refuses a file *larger* than 1 MiB, so a file of exactly 1 MiB
+/// has to be read. Mutation testing found this boundary unpinned: turning the
+/// `>` into a `>=` passed the whole suite, and under that change the refusal
+/// tells an operator their 1048576-byte file "is larger than 1048576 bytes",
+/// which is false. `body.rs` pins the same boundary from the other side with
+/// `a_declared_body_at_the_cap_is_forwarded`; this is the TLS equivalent.
+#[test]
+fn a_file_at_exactly_the_limit_is_read() {
+    let files = Files::new("at-limit");
+    let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+        .expect("generate a throwaway certificate");
+
+    // Pad to exactly the cap. Trailing newlines sit outside the PEM block, so
+    // the bundle stays a valid single certificate at precisely 1 MiB.
+    let mut contents = generated.cert.pem();
+    let limit = 1024 * 1024;
+    assert!(
+        contents.len() < limit,
+        "a generated certificate must leave room to pad"
+    );
+    contents.push_str(&"\n".repeat(limit - contents.len()));
+
+    let path = files.write("at-limit.pem", &contents);
+    assert_eq!(
+        std::fs::metadata(&path)
+            .expect("the padded file exists")
+            .len(),
+        limit as u64,
+        "the file has to be exactly at the cap for this test to mean anything"
+    );
+
+    let roots = tls::load_roots(&path).expect("a file at exactly the limit must be read");
+    assert_eq!(
+        format!("{roots:?}"),
+        "TrustRoots(1 certificates)",
+        "the certificate inside the padded file is the one that was loaded"
+    );
+}
+
 /// A path that is not a regular file is refused as such. A directory is the
 /// case an operator meets, by naming the directory the certificate is in.
 #[test]
