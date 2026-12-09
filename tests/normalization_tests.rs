@@ -276,3 +276,23 @@ async fn a_path_the_client_library_would_rewrite_is_refused() {
 
     assert!(upstream.requests().is_empty());
 }
+
+/// `NormalizedPath` is public, and these two implementations are the part of
+/// it nothing inside the crate calls: every caller uses `as_str`. Mutation
+/// testing reached them and no test minded, so they are covered here rather
+/// than left to a downstream user to discover.
+#[test]
+fn the_public_conversions_agree_with_as_str() {
+    for raw in ["/", "/api/users", "/a//b", "/a/./b", "/x/../y"] {
+        let path = connduit::routing::NormalizedPath::parse(raw).expect("a valid path");
+        let expected = path.as_str();
+
+        assert_eq!(path.to_string(), expected, "Display for {raw}");
+        assert_eq!(
+            AsRef::<str>::as_ref(&path),
+            expected,
+            "AsRef<str> for {raw}"
+        );
+        assert!(!expected.is_empty(), "a normalized path is never empty");
+    }
+}
