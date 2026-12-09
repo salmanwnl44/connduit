@@ -276,3 +276,48 @@ async fn a_path_the_client_library_would_rewrite_is_refused() {
 
     assert!(upstream.requests().is_empty());
 }
+
+/// `NormalizedPath` is public, and these two implementations are the part of
+/// it nothing inside the crate calls: every caller uses `as_str`. Mutation
+/// testing reached them and no test minded, so they are covered here rather
+/// than left to a downstream user to discover.
+#[test]
+fn the_public_conversions_agree_with_as_str() {
+    for raw in ["/", "/api/users", "/a//b", "/a/./b", "/x/../y"] {
+        let path = connduit::routing::NormalizedPath::parse(raw).expect("a valid path");
+        let expected = path.as_str();
+
+        assert_eq!(path.to_string(), expected, "Display for {raw}");
+        assert_eq!(
+            AsRef::<str>::as_ref(&path),
+            expected,
+            "AsRef<str> for {raw}"
+        );
+        assert!(!expected.is_empty(), "a normalized path is never empty");
+    }
+}
+
+/// The byte scan steps over a percent-encoded sequence by three. Mutation
+/// testing showed nothing noticed when that step was wrong in a way that
+/// jumps further: the bytes it skipped were never scanned. A forbidden byte
+/// sitting just past an encoded sequence is the case that tells.
+#[test]
+fn a_forbidden_byte_after_an_encoded_sequence_is_still_refused() {
+    use connduit::routing::NormalizedPath;
+
+    // `%41` is `A`, so these differ from a plain path only in the step the
+    // scan takes over it.
+    for raw in ["/a%41BS", "/ab%41xBS", "/a%41%41BS"] {
+        let raw = raw.replace("BS", "\\");
+        assert!(
+            NormalizedPath::parse(&raw).is_err(),
+            "a backslash after an encoding must be refused: {raw:?}"
+        );
+    }
+
+    // The same positions without the forbidden byte stay valid, so the test
+    // above is about the byte and not about the encoding.
+    for raw in ["/a%41", "/ab%41x", "/a%41%41"] {
+        assert!(NormalizedPath::parse(raw).is_ok(), "{raw:?}");
+    }
+}

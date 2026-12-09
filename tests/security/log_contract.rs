@@ -178,15 +178,55 @@ async fn the_request_event_has_every_required_field() {
     );
 }
 
+/// `bytes_in` is produced in one place only: the body limiter adds every byte
+/// it passes on to the upstream. The field's presence is already asserted
+/// above, but nothing asserts the count, so a limiter that forwarded the body
+/// and counted none of it would still look correct to an operator reading the
+/// event.
+#[tokio::test]
+async fn the_request_event_counts_the_body_bytes_that_were_forwarded() {
+    let capture = capture();
+    let upstream = MockUpstream::builder().body("ok").start();
+    let mut config = config(&upstream.url());
+    config.routes[0].methods.push(Method::POST);
+    let address = start(config).await;
+
+    let body = "0123456789abc";
+    let response = client()
+        .post(format!("http://{address}/api/users"))
+        .body(body)
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 200);
+
+    let line = event_for(&capture, &response).await;
+    assert!(
+        line.contains(&format!("\"bytes_in\":{}", body.len())),
+        "the event must report bytes_in={}, the body the gateway forwarded, got: {line}",
+        body.len()
+    );
+}
+
 /// The `request completed` line for the response's request ID.
 async fn event_for(capture: &Capture, response: &reqwest::Response) -> String {
-    let id = response
+    event_for_id(capture, &request_id_of(response)).await
+}
+
+/// The correlation ID the gateway put on the response.
+fn request_id_of(response: &reqwest::Response) -> String {
+    response
         .headers()
         .get("x-request-id")
         .expect("the request id header is present")
         .to_str()
         .expect("the id is visible ASCII")
-        .to_owned();
+        .to_owned()
+}
+
+/// The `request completed` line for one request ID.
+async fn event_for_id(capture: &Capture, id: &str) -> String {
     let needle = format!("\"request_id\":\"{id}\"");
     let deadline = Instant::now() + Duration::from_secs(5);
 
@@ -395,6 +435,38 @@ async fn secrets_never_appear_in_a_log_line() {
     assert!(
         !contents.contains("QUERYSECRET"),
         "a query value reached the log"
+    );
+}
+
+/// A path segment is as sensitive as a query value: it carries account numbers,
+/// invoice identifiers, and single-use tokens. The access event names the route
+/// instead, which is the bounded label, so no part of the path may appear.
+#[tokio::test]
+async fn the_request_event_never_carries_the_request_path() {
+    let capture = capture();
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url())).await;
+
+    // A segment that belongs to this test alone, so the absence assertion is
+    // about this request and cannot be satisfied by another test's line.
+    let response = client()
+        .get(format!("http://{address}/api/users/PATHSECRET"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 200);
+    let id = request_id_of(&response);
+    // A forwarded request is logged when its body ends, so the body is read
+    // first: an absence proves nothing until the line exists.
+    let _ = response.bytes().await.expect("the body arrives");
+    let line = event_for_id(&capture, &id).await;
+
+    assert!(line.contains("\"outcome\":\"forwarded\""), "got: {line}");
+    assert!(line.contains("\"route_id\":\"users-api\""), "got: {line}");
+    assert!(
+        !capture.contents().contains("PATHSECRET"),
+        "a request path reached the log"
     );
 }
 

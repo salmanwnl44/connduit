@@ -129,6 +129,61 @@ fn every_line_is_a_complete_json_document() {
     }
 }
 
+/// `spawn_drain` is the plain drain an embedder gets: one thread, one sink, no
+/// progress reporting. It owns the only receiver, so a line it fails to write
+/// is a line nobody else can recover, and a thread that outlived its senders
+/// would keep the process from exiting.
+///
+/// This writer is its own channel and sink, so the test shares nothing with the
+/// global capture above.
+#[test]
+fn spawn_drain_writes_every_queued_line_and_then_ends() {
+    let sink = Capture::default();
+    let (mut writer, receiver, dropped) =
+        connduit::telemetry::BoundedWriter::channel(connduit::telemetry::DEFAULT_QUEUE_CAPACITY);
+    let drain = connduit::telemetry::spawn_drain(receiver, Box::new(sink.clone()));
+
+    for line in ["alpha\n", "beta\n", "gamma\n"] {
+        writer
+            .write_all(line.as_bytes())
+            .expect("the queue accepts the line");
+    }
+
+    // The drain stops when the last sender goes, which is how the thread is
+    // joined without a timer.
+    drop(writer);
+    drain.join().expect("the drain thread does not panic");
+
+    assert_eq!(dropped.dropped(), 0, "the queue had room for every line");
+    assert_eq!(
+        sink.contents(),
+        "alpha\nbeta\ngamma\n",
+        "every queued line reaches the sink, in order"
+    );
+}
+
+/// Flushing the writer must not wait for the sink. The drain thread owns the
+/// sink, so there is nothing here to push; a flush that blocked or failed would
+/// put log I/O back on the caller's thread, which is the one thing the bounded
+/// writer exists to prevent.
+#[test]
+fn flushing_the_bounded_writer_does_not_wait_for_a_drain() {
+    // Capacity one and no drain at all: the queue is stuck full on purpose.
+    let (mut writer, _receiver, dropped) = connduit::telemetry::BoundedWriter::channel(1);
+    writer.write_all(b"queued\n").expect("the queue takes one");
+    writer.write_all(b"lost\n").expect("a drop is not an error");
+    assert_eq!(dropped.dropped(), 1, "the second line was dropped");
+
+    let started = std::time::Instant::now();
+    writer.flush().expect("flushing the queue cannot fail");
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < std::time::Duration::from_millis(100),
+        "a flush must not wait on the sink, took {elapsed:?}"
+    );
+}
+
 #[test]
 fn the_drop_counter_is_available_to_operators() {
     // The binary holds this counter so the admin listener can expose it; the value

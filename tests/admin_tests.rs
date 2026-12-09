@@ -74,6 +74,22 @@ async fn livez_stays_up_while_readyz_reports_draining() {
     assert!(stats.contains("\"ready\":false"), "got: {stats}");
 }
 
+/// `Readiness::default()` is what a composition root gets when it builds the
+/// flag without naming a state. It must accept work: a default that started
+/// draining would keep the process out of rotation for ever, and readiness is
+/// one-way, so nothing could put it back.
+#[tokio::test]
+async fn a_default_readiness_flag_reports_ready() {
+    let (address, _stop) = start_admin(Readiness::default()).await;
+
+    let (ready, body) = status(address, "/readyz").await;
+    assert_eq!(ready, 200, "a default flag must accept work");
+    assert!(body.contains("ready"), "got: {body}");
+
+    let (_, stats) = status(address, "/stats").await;
+    assert!(stats.contains("\"ready\":true"), "got: {stats}");
+}
+
 fn config() -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
