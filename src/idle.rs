@@ -858,4 +858,121 @@ mod tests {
 
         assert_eq!(started.elapsed(), Duration::ZERO);
     }
+
+    /// Stands in for a TLS layer over a socket that takes nothing: `poll_write`
+    /// keeps accepting plaintext into a bounded buffer and reports progress,
+    /// while `poll_flush` can never complete. `tokio-rustls` behaves this way,
+    /// returning `Ready(Ok(n))` once it has copied plaintext into its own
+    /// buffer whether or not the socket accepted any of it.
+    struct BufferedWriter {
+        room: usize,
+    }
+
+    impl tokio::io::AsyncRead for BufferedWriter {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buffer: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl tokio::io::AsyncWrite for BufferedWriter {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buffer: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            if self.room == 0 {
+                return std::task::Poll::Pending;
+            }
+            let taken = buffer.len().min(self.room);
+            self.room -= taken;
+            std::task::Poll::Ready(Ok(taken))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Pending
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// One frame written and then flushed, in a single task poll, the way a
+    /// server fills a connection it is streaming a body to.
+    async fn write_until_cut(
+        stream: &mut IdleTimeoutStream<BufferedWriter>,
+        frame: &[u8],
+    ) -> io::Error {
+        use std::task::Poll;
+        use tokio::io::AsyncWrite;
+
+        std::future::poll_fn(|cx| {
+            let mut pinned = std::pin::Pin::new(&mut *stream);
+            match pinned.as_mut().poll_write(cx, frame) {
+                Poll::Ready(Err(error)) => return Poll::Ready(error),
+                Poll::Ready(Ok(_)) | Poll::Pending => {}
+            }
+            match pinned.poll_flush(cx) {
+                Poll::Ready(Err(error)) => Poll::Ready(error),
+                Poll::Ready(Ok(())) => panic!("this writer never flushes"),
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await
+    }
+
+    const WRITE: Duration = Duration::from_secs(3);
+
+    /// The deadline does fire, so a client that stops reading is always cut.
+    /// How long that takes is the subject of the next test.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_the_socket_never_takes_is_cut() {
+        let inner = BufferedWriter { room: 8 };
+        let mut stream = IdleTimeoutStream::new(inner, LONG, WRITE, ReadIdleGate::new());
+        let started = tokio::time::Instant::now();
+
+        let error = write_until_cut(&mut stream, b"frame").await;
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() >= WRITE, "{:?}", started.elapsed());
+    }
+
+    /// #333: `write_idle` is meant to bound the time a client can go without
+    /// taking bytes. This writer's socket takes none from the first poll, yet
+    /// each write still reports progress until its buffer fills, and progress
+    /// clears the deadline. So the cut comes one period late for every frame
+    /// the buffer still had room for.
+    ///
+    /// Run with `cargo test -- --ignored` to see it; it is the regression test
+    /// for the fix, which is to apply the deadline below the TLS layer.
+    #[tokio::test(start_paused = true)]
+    #[ignore = "#333: buffered plaintext counts as progress"]
+    async fn a_write_the_socket_never_takes_is_cut_after_one_period() {
+        // Room for two frames: two polls report progress before the buffer is
+        // full, and today each one costs a further period.
+        let inner = BufferedWriter {
+            room: b"frame".len() * 2,
+        };
+        let mut stream = IdleTimeoutStream::new(inner, LONG, WRITE, ReadIdleGate::new());
+        let started = tokio::time::Instant::now();
+
+        let error = write_until_cut(&mut stream, b"frame").await;
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            started.elapsed(),
+            WRITE,
+            "the socket took nothing from the start, so one period is the bound"
+        );
+    }
 }
