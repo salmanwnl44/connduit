@@ -622,3 +622,94 @@ async fn a_client_disconnect_does_not_break_the_proxy() {
     server.abort();
     let _ = backend_thread.join();
 }
+
+/// A backend that answers with a valid head and then a chunk length that is
+/// not hex. `together` puts both in one packet, which is what a client sees
+/// when the head and the broken body arrive at once.
+fn broken_chunk_backend(together: bool) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let address = listener.local_addr().expect("read the backend address");
+
+    let handle = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+
+        let head = b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n";
+        let broken = b"zzzz not a chunk length\r\n";
+        if together {
+            let mut packet = Vec::from(&head[..]);
+            packet.extend_from_slice(broken);
+            let _ = socket.write_all(&packet);
+        } else {
+            let _ = socket.write_all(head);
+            let _ = socket.flush();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            let _ = socket.write_all(broken);
+        }
+        let _ = socket.flush();
+    });
+
+    (address, handle)
+}
+
+/// #330: an upstream that breaks chunk framing after a valid head cannot be
+/// turned into a `502`, because the head is already the client's answer. What
+/// the gateway owes is a record: the exchange is logged as `upstream_abort`,
+/// not as an internal error, and the client is never left waiting.
+#[tokio::test]
+async fn a_malformed_chunk_after_the_head_is_logged_as_an_upstream_abort() {
+    let logs = capture_logs();
+
+    for together in [true, false] {
+        let (backend, backend_thread) = broken_chunk_backend(together);
+
+        // Another test in this file also aborts a response, and both write to
+        // the one log buffer. A route id of its own identifies this record.
+        let route_id = format!("broken-chunk-{together}");
+        let mut config = config_with(&backend, &backend);
+        config.routes[0].id = route_id.clone();
+        let state = AppState::new(config, client());
+        let (base, server) = start_proxy(state).await;
+
+        // Either the response head reaches the client and its body then fails,
+        // or the connection ends before the head does. Both are the upstream's
+        // doing; neither may hang, so the absence of a timeout here is the
+        // assertion.
+        let sent = connduit::forwarding::build_client()
+            .expect("the test client builds")
+            .get(format!("{base}/api/users"))
+            .send()
+            .await;
+        if let Ok(response) = sent {
+            assert_eq!(response.status(), StatusCode::OK, "together={together}");
+            assert!(
+                response.text().await.is_err(),
+                "a broken body must not read as complete, together={together}"
+            );
+        }
+
+        // The record travels with the body, so it is written as the stream ends.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let text = String::from_utf8(logs.lock().expect("the log buffer is readable").clone())
+            .expect("the log is text");
+        let completed: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("request completed") && line.contains(&route_id))
+            .collect();
+
+        assert_eq!(
+            completed.len(),
+            1,
+            "one record for {route_id}, together={together}: {text}"
+        );
+        assert!(
+            completed[0].contains("outcome=upstream_abort"),
+            "together={together}, got: {}",
+            completed[0]
+        );
+
+        server.abort();
+        let _ = backend_thread.join();
+    }
+}
