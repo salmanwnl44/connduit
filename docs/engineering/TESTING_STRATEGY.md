@@ -288,6 +288,17 @@ pull request saves the next run: `|` and `^` are the same function over two hex
 nibbles that share no bits, and a branch kept for fidelity to a specification
 can be unreachable for every input the type allows.
 
+A mutation run is worth most where the coverage report looks finished. The
+shutdown drain is the example: `telemetry::flush` sat at 100% line coverage,
+because `main` calls it on every run, while nothing asserted what it returned.
+Replacing its body with `true` or with `false` passed the whole suite, so the
+coverage figure said the line was exercised and nothing said the answer was
+right. The two mutants are the two ways the operator warning misleads — `false`
+with nothing queued cries wolf on every clean exit, `true` with a stuck sink
+hides the loss the flush exists to report — and
+`tests/telemetry_flush_tests.rs` now pins both. It adds no line coverage,
+which is the point.
+
 ---
 
 ## 11. CI matrix
