@@ -726,8 +726,18 @@ async function abuse(edge, internal) {
   if (cut && cut.duration_ms > 4500) {
     finding("low", "Closing a connection after write_idle can take a second write_idle", `The response stopped after 3 s but the request was not finished until ${cut.duration_ms} ms: the close has to write too, and waits on the same full socket.`);
   }
-  check("and only what was already in transit is left for it to read", unread.received < 8 * MIB, `${unread.received} bytes arrived after the cut`);
-  note("unread download", `cut after ${cut?.duration_ms} ms; the gateway had sent ${cut?.bytes_out} of ${48 * MIB} bytes`);
+  // What is left to read is not the gateway's to decide: `pause()` on a Node
+  // TLS socket stops the JS stream, not always the reading and decrypting
+  // underneath it, so a fast machine can have the whole body sitting in the
+  // client's own buffers while the gateway thinks it is blocked. On Linux
+  // runners this has gone from a few hundred KiB to the entire 48 MiB between
+  // runs. The property that is the gateway's own, that it does not hold the
+  // body in memory, is the next check.
+  note("left to read after the cut", `${mib(unread.received / MIB)} (the client's buffers, not the gateway's)`);
+  if (unread.received > 8 * MIB) {
+    finding("low", "The client had buffered most of the download when the gateway was cut off", `${mib(unread.received / MIB)} arrived after the cut. The gateway streamed it: see the memory check below. A client that buffers this much defeats the purpose of pausing, so read this figure as the client's, and the memory figure as the gateway's.`);
+  }
+  note("unread download", `cut after ${cut?.duration_ms} ms; the gateway logged ${cut?.bytes_out} bytes out of ${48 * MIB}`);
   const grew = unread.peakMemory !== null && memoryBefore !== null ? unread.peakMemory - memoryBefore : null;
   note("memory while 48 MiB waited on a client that does not read", grew === null ? "unknown" : `grew by ${grew.toFixed(1)} MiB (peak ${mib(unread.peakMemory)})`);
   check("an unread download is not buffered in memory", grew === null || grew < 24, `grew ${grew?.toFixed(1)} MiB`);
