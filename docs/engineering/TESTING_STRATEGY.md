@@ -319,6 +319,28 @@ TMP=E:/tmp TEMP=E:/tmp cargo mutants --file src/telemetry/access.rs -- --test ac
 grep -rlE "os error 112|invalid metadata|exit code 1102" mutants.out/log/
 ```
 
+A run can also fail quietly in the opposite direction, and the `--` arguments
+above are where that hides. Narrowing the test command to a subset of targets
+makes the run faster, but a mutant whose only killing test lives outside that
+subset is reported as `MISSED` when the full suite would catch it. The run
+reports *more* survivors than exist, and every one costs triage time.
+
+The `src/config/validation.rs` pass is the measured case: 9 survivors under
+`-- --lib --test config_tests`, of which **4 were killed by the full suite** —
+`ValidatedConfig::trusts` replaced with both `true` and `false`, `index == 0`
+in `validate_listeners`, and the `%2f`/`%5c`/`%00` check in `validate_path`.
+All four are covered by integration tests the scope excluded;
+`header_contract_tests` alone kills the first two. That is a 44 % false-positive
+rate, and the two `trusts` mutants are the alarming kind — a function deciding
+whether inbound forwarding headers are honoured, apparently unprotected.
+
+The tell is cheap: **when both a function's `-> true` and `-> false` mutants
+survive, the function is probably not being exercised at all**, which points at
+the scope rather than at the tests. Confirm a survivor against the full suite
+before believing it. The two failure modes pull in opposite directions, so a
+scoped run's survivor count is an upper bound and its `unviable` count a lower
+one, and neither number is a result until checked.
+
 Substitute whichever drive has room; the point is only that it need not be the
 default one.
 
