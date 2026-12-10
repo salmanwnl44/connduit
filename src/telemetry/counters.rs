@@ -142,7 +142,9 @@ impl Counters {
         }
     }
 
-    /// Records one stale-connection retry attempt.
+    /// Records one retry attempt: a stale-connection retry on the same target
+    /// (ADR-0012) or a cross-target fail-over after a connect failure
+    /// (ADR-0022).
     pub fn record_retry(&self) {
         self.retries.fetch_add(1, Ordering::Relaxed);
     }
@@ -180,7 +182,7 @@ impl Default for Counters {
 pub struct Snapshot {
     /// Requests that reached the handler.
     pub requests_total: u64,
-    /// Stale-connection retries attempted.
+    /// Retries attempted: stale connections and cross-target fail-overs.
     pub retries_total: u64,
     /// Capacity refusals.
     pub capacity_rejections_total: u64,

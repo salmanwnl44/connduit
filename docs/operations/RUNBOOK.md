@@ -204,7 +204,7 @@ anything. Use `curl --ssl-no-revoke --cacert ca.pem ...`.
 |---|---|---|
 | `requests_total` | requests entering the handler | rate anomaly only |
 | `outcomes[]` | fixed per-outcome counts, recorded when each exchange ends | sustained `internal_error`; a rise in `upstream_abort` means responses are being cut mid-stream |
-| `retries_total` | stale-connection retries | a spike means a backend closes pooled connections |
+| `retries_total` | second attempts: a stale-connection retry on the same target, or a cross-target fail-over after a connect failure | a spike means a backend closes pooled connections, or — on an upstream with several targets — that one of them is refusing them |
 | `capacity_rejections_total` | 503 refusals | sustained: limits too low or a flood |
 | `log_drops_total` | dropped log lines | **any** increase: audit data is being lost |
 

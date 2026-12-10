@@ -98,7 +98,13 @@ impl Upstream {
         &self.client
     }
 
-    /// Records that the single stale-connection retry was attempted.
+    /// Records that the one retry a request is allowed was attempted.
+    ///
+    /// Either kind: the stale-connection retry against the same target
+    /// (ADR-0012) or the cross-target fail-over after a connect failure
+    /// (ADR-0022). They share one budget, so this cannot be incremented twice
+    /// for one request, and the count is therefore also the number of requests
+    /// that needed a second attempt.
     pub fn record_retry(&self) {
         self.retries.fetch_add(1, Ordering::Relaxed);
     }
