@@ -81,6 +81,7 @@ A good ADR can be read in five minutes and still explain the trade-off a year la
 | [0002](0002-ai-assisted-development-governance.md) | Govern AI-assisted development | Accepted | 2026-11-26 |
 | [0003](0003-specification-before-implementation.md) | Specification before implementation | Accepted | 2026-11-26 |
 | [0004](0004-rust-toolchain-baseline.md) | Adopt Rust 2024 edition, MSRV 1.85, and a stable toolchain | Accepted | 2026-11-26 |
+| [0020](0020-framing-refusals-answer-400.md) | Every request-framing refusal answers `400`, not `501` | Accepted | 2026-12-10 |
 | [0019](0019-tls-stack.md) | rustls with the aws-lc-rs provider is the TLS stack | Accepted | 2026-12-06 |
 | [0018](0018-windows-tier-1.md) | Windows x64 is a Tier 1 target from v0.2.0 | Accepted | 2026-12-06 |
 | [0017](0017-retry-only-idempotent-methods.md) | The stale-connection retry applies only to idempotent methods | Accepted | 2026-12-05 |
