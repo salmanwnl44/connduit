@@ -15,9 +15,24 @@ use connduit::config::{
     Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use http::Method;
-use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+
+/// A throwaway certificate and the key that signed it.
+///
+/// Held apart from the listener so a second listener can present the same
+/// certificate. Two backends presenting one certificate are trusted by one
+/// `ca_file`, which is what the asymmetric-trust test needs: without it the
+/// second backend's certificate would be rejected for its own reasons and the
+/// test would pass whether trust leaked between targets or not.
+#[derive(Clone)]
+struct Identity {
+    /// The certificate as PEM, which is also the bundle that trusts it.
+    pem: String,
+    der: CertificateDer<'static>,
+    key_der: Vec<u8>,
+}
 
 /// A TLS upstream that answers every request with a fixed body.
 struct TlsUpstream {
@@ -27,6 +42,8 @@ struct TlsUpstream {
     /// Requests that completed a handshake and were read.
     served: Arc<AtomicUsize>,
     directory: PathBuf,
+    /// Kept so [`TlsUpstream::sibling`] can present the same certificate.
+    identity: Identity,
 }
 
 impl TlsUpstream {
@@ -54,13 +71,37 @@ impl TlsUpstream {
             .self_signed(&key)
             .expect("sign a throwaway certificate");
 
+        Self::serve(
+            label,
+            body,
+            Identity {
+                pem: certificate.pem(),
+                der: certificate.der().clone(),
+                key_der: key.serialize_der(),
+            },
+        )
+        .await
+    }
+
+    /// Starts a second listener presenting this upstream's certificate.
+    ///
+    /// The sibling is therefore trusted by this upstream's `ca_file` as well as
+    /// its own. A client carrying the first target's roots would reach it, so a
+    /// test that expects the sibling to be refused fails the moment a target
+    /// without a `ca_file` inherits a sibling's roots.
+    async fn sibling(&self, label: &str, body: &'static str) -> Self {
+        Self::serve(label, body, self.identity.clone()).await
+    }
+
+    /// Binds a listener that presents `identity` and answers with `body`.
+    async fn serve(label: &str, body: &'static str, identity: Identity) -> Self {
         let directory = std::env::temp_dir().join(format!(
             "connduit-tls-upstream-{}-{label}",
             std::process::id()
         ));
         std::fs::create_dir_all(&directory).expect("create the temporary directory");
         let ca_file = directory.join("ca.pem");
-        std::fs::write(&ca_file, certificate.pem()).expect("write the CA file");
+        std::fs::write(&ca_file, &identity.pem).expect("write the CA file");
 
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
@@ -68,8 +109,8 @@ impl TlsUpstream {
             .expect("the provider supports the default protocol versions")
             .with_no_client_auth()
             .with_single_cert(
-                vec![certificate.der().clone()],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+                vec![identity.der.clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key_der.clone())),
             )
             .expect("the certificate and key match");
         let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
@@ -120,6 +161,7 @@ impl TlsUpstream {
             ca_file,
             served,
             directory,
+            identity,
         }
     }
 
@@ -140,16 +182,53 @@ impl Drop for TlsUpstream {
 
 /// One upstream entry; `ca_file` is loaded the way validation loads it.
 fn upstream(id: &str, url: &str, ca_file: Option<&PathBuf>) -> ValidatedUpstream {
+    upstream_with_targets(id, &[(url, ca_file)])
+}
+
+/// An upstream with several targets, each with its own optional `ca_file`.
+///
+/// The targets keep the order given, which is the order rotation visits them.
+fn upstream_with_targets(id: &str, targets: &[(&str, Option<&PathBuf>)]) -> ValidatedUpstream {
     ValidatedUpstream {
         id: id.to_owned(),
-        targets: vec![ValidatedTarget {
-            url: url::Url::parse(url).expect("the upstream URL parses"),
-            ca: ca_file.map(|path| connduit::tls::load_roots(path).expect("the CA file loads")),
-        }],
+        targets: targets
+            .iter()
+            .map(|(url, ca_file)| ValidatedTarget {
+                url: url::Url::parse(url).expect("the upstream URL parses"),
+                ca: ca_file.map(|path| connduit::tls::load_roots(path).expect("the CA file loads")),
+            })
+            .collect(),
         preserve_host: false,
         max_in_flight: None,
         queue_wait: Duration::ZERO,
     }
+}
+
+/// Starts a plaintext backend that answers every request with `body`.
+async fn plaintext_backend(body: &'static str) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a plaintext upstream");
+    let address = listener.local_addr().expect("read the address");
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 2048];
+                let _ = socket.read(&mut buffer).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+
+    address
 }
 
 fn route(id: &str, path: &str, upstream: &str) -> ValidatedRoute {
@@ -180,13 +259,13 @@ fn config(upstreams: Vec<ValidatedUpstream>, routes: Vec<ValidatedRoute>) -> Val
 
 /// Starts a plaintext gateway wired the way `run` wires it.
 async fn start(config: ValidatedConfig) -> (SocketAddr, AppState) {
-    let clients = connduit::forwarding::clients_for_upstreams(
+    let clients = connduit::forwarding::clients_for_targets(
         &config.upstreams,
         config.timeouts.upstream_connect,
     )
-    .expect("the per-upstream clients build");
+    .expect("the per-target clients build");
     let default = connduit::forwarding::build_client().expect("the default client builds");
-    let state = AppState::new(config, default).with_upstream_clients(clients);
+    let state = AppState::new(config, default).with_target_clients(clients);
 
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -340,27 +419,7 @@ async fn a_ca_file_is_trusted_only_by_its_own_upstream() {
 /// A plaintext upstream next to a TLS one behaves exactly as before.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plaintext_upstream_is_unaffected() {
-    let plain = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind a plaintext upstream");
-    let plain_address = plain.local_addr().expect("read the address");
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = plain.accept().await else {
-                return;
-            };
-            tokio::spawn(async move {
-                let mut buffer = [0u8; 2048];
-                let _ = socket.read(&mut buffer).await;
-                let _ = socket
-                    .write_all(
-                        b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nplain",
-                    )
-                    .await;
-            });
-        }
-    });
-
+    let plain_address = plaintext_backend("plain").await;
     let secure = TlsUpstream::start("mixed", "localhost", "secure").await;
     let (gateway, _) = start(config(
         vec![
@@ -381,4 +440,167 @@ async fn a_plaintext_upstream_is_unaffected() {
     let secure_response = get(gateway, "/secure/x").await;
     assert_eq!(secure_response.status(), 200);
     assert_eq!(secure_response.text().await.expect("the body"), "secure");
+}
+
+/// Target 2's own `ca_file` is the one used when target 2 is dialled.
+///
+/// Target 1 is plaintext and names no bundle, so a client keyed by upstream was
+/// built from `targets.first()` -- no extra roots at all -- and target 2's
+/// certificate was rejected however its own `ca_file` read. Keyed by target,
+/// the request that dials target 2 carries target 2's roots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_targets_own_ca_file_is_used_when_that_target_is_dialled() {
+    let plain = plaintext_backend("plain").await;
+    let secure = TlsUpstream::start("second-target", "localhost", "over tls").await;
+    let (plain_url, secure_url) = (format!("http://{plain}"), secure.url());
+
+    let (gateway, state) = start(config(
+        vec![upstream_with_targets(
+            "mixed",
+            &[(&plain_url, None), (&secure_url, Some(&secure.ca_file))],
+        )],
+        vec![route("mixed-api", "/api", "mixed")],
+    ))
+    .await;
+
+    // Rotation starts at target 1 and these requests are sequential, so the
+    // second one is the request that dials target 2.
+    let first = get(gateway, "/api/users").await;
+    assert_eq!(first.status(), 200);
+    assert_eq!(first.text().await.expect("the body arrives"), "plain");
+
+    let second = get(gateway, "/api/users").await;
+    assert_eq!(
+        second.status(),
+        200,
+        "target 2 must be dialled with its own ca_file, not with target 1's"
+    );
+    assert_eq!(second.text().await.expect("the body arrives"), "over tls");
+    assert_eq!(secure.served(), 1);
+    assert_eq!(counted(&state, "upstream_tls"), 0);
+}
+
+/// Two targets of one upstream naming **different** `ca_file` values each get
+/// their own trust.
+///
+/// Each backend's certificate is its own trust anchor, so neither bundle
+/// verifies the other's certificate: both requests succeed only if each target
+/// was dialled with a client built from that target's roots. This is the
+/// configuration validation refused until per-target keying existed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_targets_with_different_ca_files_each_get_their_own_trust() {
+    let first = TlsUpstream::start("different-first", "localhost", "first").await;
+    let second = TlsUpstream::start("different-second", "localhost", "second").await;
+    let (first_url, second_url) = (first.url(), second.url());
+
+    let (gateway, state) = start(config(
+        vec![upstream_with_targets(
+            "pair",
+            &[
+                (&first_url, Some(&first.ca_file)),
+                (&second_url, Some(&second.ca_file)),
+            ],
+        )],
+        vec![route("pair-api", "/api", "pair")],
+    ))
+    .await;
+
+    let one = get(gateway, "/api/users").await;
+    assert_eq!(one.status(), 200);
+    assert_eq!(one.text().await.expect("the body arrives"), "first");
+
+    let two = get(gateway, "/api/users").await;
+    assert_eq!(two.status(), 200);
+    assert_eq!(two.text().await.expect("the body arrives"), "second");
+
+    assert_eq!(first.served(), 1);
+    assert_eq!(second.served(), 1);
+    assert_eq!(counted(&state, "upstream_tls"), 0);
+}
+
+/// The asymmetric case: target 1 names a `ca_file`, target 2 names none.
+///
+/// Both backends present the **same** certificate, so target 1's bundle would
+/// verify target 2 as well. Target 2 must still be refused: it asked for no
+/// extra roots, so it is dialled with the shared client and the platform trust
+/// store alone. Falling back to the upstream's override client instead -- the
+/// trust-scope hole the validation guard stood in for -- answers `200` here,
+/// which is why this test is the one that proves the fix.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_without_a_ca_file_does_not_inherit_a_siblings_roots() {
+    let trusted = TlsUpstream::start("asymmetric-trusted", "localhost", "trusted").await;
+    let bare = trusted.sibling("asymmetric-bare", "bare").await;
+    let (trusted_url, bare_url) = (trusted.url(), bare.url());
+
+    let (gateway, state) = start(config(
+        vec![upstream_with_targets(
+            "asymmetric",
+            &[(&trusted_url, Some(&trusted.ca_file)), (&bare_url, None)],
+        )],
+        vec![route("asymmetric-api", "/api", "asymmetric")],
+    ))
+    .await;
+
+    let allowed = get(gateway, "/api/users").await;
+    assert_eq!(allowed.status(), 200);
+    assert_eq!(allowed.text().await.expect("the body arrives"), "trusted");
+
+    let refused = get(gateway, "/api/users").await;
+    assert_eq!(
+        refused.status(),
+        502,
+        "a target naming no ca_file must not be verified against a sibling's roots"
+    );
+    assert_eq!(bare.served(), 0, "no request may cross a failed handshake");
+    assert_eq!(counted(&state, "upstream_tls"), 1);
+}
+
+/// A target that names no `ca_file` gets no client, and so no pool, of its own.
+///
+/// It needs nothing beyond the platform roots, so a second connection pool
+/// would be pure cost; absence from the map is also what makes its fallback the
+/// shared client rather than a sibling's.
+#[tokio::test]
+async fn a_target_without_a_ca_file_builds_no_client_of_its_own() {
+    let secure = TlsUpstream::start("pools", "localhost", "over tls").await;
+    let secure_url = secure.url();
+
+    // No request is sent here: this asserts which clients exist.
+    let upstreams = vec![
+        upstream_with_targets(
+            "mixed",
+            &[
+                ("http://plain.internal", None),
+                (&secure_url, Some(&secure.ca_file)),
+            ],
+        ),
+        upstream_with_targets("bare", &[("http://other.internal", None)]),
+    ];
+
+    let clients = connduit::forwarding::clients_for_targets(&upstreams, Duration::from_secs(1))
+        .expect("the per-target clients build");
+
+    let keyed = |url: &str| {
+        url::Url::parse(url)
+            .expect("the target URL parses")
+            .to_string()
+    };
+
+    assert!(
+        !clients.contains_key("bare"),
+        "an upstream whose targets all name no ca_file needs no entry"
+    );
+    let mixed = clients
+        .get("mixed")
+        .expect("the upstream with a ca_file is keyed");
+    assert_eq!(
+        mixed.len(),
+        1,
+        "only the target that named a ca_file gets a client"
+    );
+    assert!(mixed.contains_key(&keyed(&secure_url)));
+    assert!(
+        !mixed.contains_key(&keyed("http://plain.internal")),
+        "a target with no ca_file must not build a redundant pool"
+    );
 }

@@ -692,30 +692,11 @@ fn validate_upstreams(
             targets.push(ValidatedTarget { url, ca });
         }
 
-        // Every target of one upstream must declare the same `ca_file`.
-        //
-        // `forwarding::clients_for_upstreams` keys clients per upstream and
-        // builds each from its *first* target's roots, and
-        // `tls::client_config_with` **adds** those roots to the native set
-        // rather than replacing it. So a `ca_file` on one target widens the
-        // trust used to dial every other target in the same upstream.
-        //
-        // That was unreachable while only `targets.first()` was ever dialled.
-        // Round-robin selection dials them all, which would start using one
-        // target's roots against another's certificate -- a trust the operator
-        // never configured. Refuse the configuration instead of widening trust
-        // silently; keying clients per target lifts the restriction (#395).
-        if let Some(first) = upstream.targets.first() {
-            for (position, target) in upstream.targets.iter().enumerate().skip(1) {
-                if target.ca_file != first.ca_file {
-                    errors.push(ValidationError::new(
-                        format!("upstreams[{index}].targets[{position}].ca_file"),
-                        "every target of one upstream must declare the same ca_file: one client serves them all, so one target's extra roots would be trusted when dialling the others"
-                            .to_owned(),
-                    ));
-                }
-            }
-        }
+        // Deliberately unchecked: targets of one upstream may name different
+        // `ca_file` values, and one may name a bundle while another names none.
+        // Each target is dialled with a client built from its own roots (#395),
+        // so a bundle is never trusted when dialling a sibling target, and
+        // there is nothing for a cross-target rule to protect.
 
         if !targets.is_empty() {
             parsed.push(ValidatedUpstream {
@@ -1495,33 +1476,12 @@ path = "/api/catalog"
         assert!(has_field(&errors_of(config), "upstreams[0].targets[1].url"));
     }
 
+    /// Targets of one upstream are no longer required to agree on `ca_file`:
+    /// each is dialled with a client built from its own roots (#395). The two
+    /// paths are still refused, because neither file exists, so this asserts
+    /// on the messages rather than the fields.
     #[test]
-    fn rejects_targets_of_one_upstream_declaring_different_ca_files() {
-        // One client serves every target of an upstream and is built from the
-        // first target's roots, which are *added* to the native set. So a
-        // `ca_file` on one target would be trusted when dialling the others --
-        // reachable now that rotation dials them all. Refused rather than
-        // widened; #395 keys clients per target and lifts this.
-        let mut config = valid_config();
-        config.upstreams[0].targets[0].url = "https://a.internal".to_owned();
-        config.upstreams[0].targets[0].ca_file = Some("a.pem".into());
-        config.upstreams[0]
-            .targets
-            .push(crate::config::TargetConfig {
-                url: "https://b.internal".to_owned(),
-                ca_file: Some("b.pem".into()),
-            });
-
-        assert!(has_field(
-            &errors_of(config),
-            "upstreams[0].targets[1].ca_file"
-        ));
-    }
-
-    #[test]
-    fn rejects_a_ca_file_on_only_one_of_two_targets() {
-        // The asymmetric case, and the dangerous one: target 1's roots widen
-        // the trust used for target 2, whose operator asked for none.
+    fn accepts_targets_of_one_upstream_declaring_different_ca_files() {
         let mut config = valid_config();
         config.upstreams[0].targets[0].url = "https://a.internal".to_owned();
         config.upstreams[0].targets[0].ca_file = Some("a.pem".into());
@@ -1532,35 +1492,12 @@ path = "/api/catalog"
                 ca_file: None,
             });
 
-        assert!(has_field(
-            &errors_of(config),
-            "upstreams[0].targets[1].ca_file"
-        ));
-    }
-
-    #[test]
-    fn accepts_two_targets_declaring_the_same_ca_file() {
-        // Agreeing targets are safe: the one client's roots are exactly the
-        // roots every target of the upstream asked for.
-        let mut config = valid_config();
-        config.upstreams[0].targets[0].url = "https://a.internal".to_owned();
-        config.upstreams[0].targets[0].ca_file = Some("shared.pem".into());
-        config.upstreams[0]
-            .targets
-            .push(crate::config::TargetConfig {
-                url: "https://b.internal".to_owned(),
-                ca_file: Some("shared.pem".into()),
-            });
-
-        // Both paths are still refused, because neither file exists -- so the
-        // field alone cannot tell the two rules apart. Assert on the message:
-        // agreement must not be what is complained about.
         let errors = errors_of(config);
         assert!(
             !errors
                 .iter()
                 .any(|error| error.message.contains("same ca_file")),
-            "agreeing targets must not be refused for disagreeing: {errors:?}"
+            "targets need not agree on ca_file: {errors:?}"
         );
     }
 

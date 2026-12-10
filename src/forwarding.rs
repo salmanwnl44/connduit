@@ -255,37 +255,52 @@ pub fn build_client_with_roots(
         .build()?)
 }
 
-/// Builds one client for every upstream that has its own trust roots.
+/// Clients for the targets that carry their own trust roots, keyed by upstream
+/// id and then by target URL.
+pub type TargetClients =
+    std::collections::HashMap<String, std::collections::HashMap<String, Client>>;
+
+/// Builds one client for every target that has its own trust roots.
 ///
-/// An upstream's `ca_file` must be trusted for that upstream only, so it
-/// cannot share the default client. Upstreams without one are absent from the
-/// map and use the default client.
+/// A target's `ca_file` must be trusted when dialling that target and nowhere
+/// else, so the key is the target and not its upstream. The inner key is the
+/// target URL, which is the target's identity within its upstream: validation
+/// refuses two targets of one upstream naming the same origin, and the reload
+/// fingerprint is keyed on the same value.
+///
+/// # Why a target without a `ca_file` is absent from the map
+///
+/// Such a target must use the *shared* client.
+/// [`crate::tls::client_config_with`] **adds** a `ca_file`'s roots to the
+/// platform set rather than replacing it, so dialling a target with a sibling
+/// target's client would verify it against roots its operator never configured.
+/// Absence from this map is what makes the fallback the shared client, and it
+/// also means no second connection pool is built for a target that needs
+/// nothing beyond the platform roots.
 ///
 /// # Errors
 ///
 /// Returns [`ClientError`] when a client cannot be built.
-pub fn clients_for_upstreams(
+pub fn clients_for_targets(
     upstreams: &[crate::config::ValidatedUpstream],
     connect_timeout: Duration,
-) -> Result<std::collections::HashMap<String, Client>, ClientError> {
-    upstreams
-        .iter()
-        // One client per upstream, built from its first target's roots. While
-        // an upstream carries a single target this is exactly the old
-        // behaviour; keying clients per distinct trust configuration is a
-        // separate change, because `ca_file` is a per-target field and one
-        // client per upstream cannot honour two different sets of roots.
-        .filter_map(|upstream| {
-            let target = upstream.targets.first()?;
-            Some((upstream, target.ca.as_ref()?))
-        })
-        .map(|(upstream, roots)| {
-            Ok((
-                upstream.id.clone(),
+) -> Result<TargetClients, ClientError> {
+    let mut clients = TargetClients::new();
+
+    for upstream in upstreams {
+        for target in &upstream.targets {
+            let Some(roots) = target.ca.as_ref() else {
+                continue;
+            };
+
+            clients.entry(upstream.id.clone()).or_default().insert(
+                target.url.as_str().to_owned(),
                 build_client_with_roots(connect_timeout, Some(roots))?,
-            ))
-        })
-        .collect()
+            );
+        }
+    }
+
+    Ok(clients)
 }
 
 /// Combines a configured origin with a normalized request path and query.
