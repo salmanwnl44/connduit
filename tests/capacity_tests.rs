@@ -6,7 +6,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use connduit::{AppState, serve};
 use http::Method;
@@ -33,11 +33,13 @@ fn config(
         },
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
-            url: url::Url::parse(upstream).expect("the test URL parses"),
+            targets: vec![ValidatedTarget {
+                url: url::Url::parse(upstream).expect("the test URL parses"),
+                ca: None,
+            }],
             preserve_host: false,
             max_in_flight: per_upstream,
             queue_wait,
-            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

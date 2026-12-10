@@ -118,21 +118,36 @@ impl Default for Limits {
     }
 }
 
-/// An upstream whose origin URL is parsed and origin-only.
+/// One target of an upstream: a parsed origin and the roots trusted for it.
+///
+/// The URL is also the target's identity. The reload fingerprint includes it
+/// (design section 10.1), so changing a target's URL resets that target's
+/// runtime state, which is what the design requires of a stable identifier.
+#[derive(Debug)]
+pub struct ValidatedTarget {
+    /// Parsed origin URL. The path is always `/`.
+    pub url: Url,
+    /// Extra certificate authorities trusted for this target only.
+    pub ca: Option<crate::tls::TrustRoots>,
+}
+
+/// An upstream and its targets, each with a parsed origin-only URL.
 #[derive(Debug)]
 pub struct ValidatedUpstream {
     /// Identifier referenced by routes.
     pub id: String,
-    /// Parsed origin URL. The path is always `/`.
-    pub url: Url,
+    /// The upstream's targets, in document order.
+    ///
+    /// Validation never produces an empty list, but the field is public, so a
+    /// caller that builds the type by hand can. Read it with `first` rather
+    /// than by index; a gateway must not panic on a hand-built value.
+    pub targets: Vec<ValidatedTarget>,
     /// Whether the inbound `Host` is preserved instead of rewritten.
     pub preserve_host: bool,
     /// Per-upstream in-flight limit, when configured.
     pub max_in_flight: Option<usize>,
     /// Maximum time a request may wait for a per-upstream permit.
     pub queue_wait: Duration,
-    /// Extra certificate authorities trusted for this upstream only.
-    pub ca: Option<crate::tls::TrustRoots>,
 }
 
 /// A route whose path, methods, and upstream reference are valid.
@@ -643,23 +658,31 @@ fn validate_upstreams(
             None => Duration::ZERO,
         };
 
-        if let Some(target) = upstream.targets.first() {
-            let ca = validate_ca_file(index, target, errors);
+        // Every target is validated, not only the first: the list is still
+        // capped at one above, but an upstream whose second target is
+        // malformed must say so rather than ignore it.
+        let mut targets = Vec::with_capacity(upstream.targets.len());
+
+        for (position, target) in upstream.targets.iter().enumerate() {
+            let ca = validate_ca_file(index, position, target, errors);
 
             match parse_origin(&target.url) {
-                Ok(url) => parsed.push(ValidatedUpstream {
-                    id: upstream.id.clone(),
-                    url,
-                    preserve_host: upstream.preserve_host,
-                    max_in_flight: upstream.max_in_flight,
-                    queue_wait,
-                    ca,
-                }),
+                Ok(url) => targets.push(ValidatedTarget { url, ca }),
                 Err(message) => errors.push(ValidationError::new(
-                    format!("upstreams[{index}].targets[0].url"),
+                    format!("upstreams[{index}].targets[{position}].url"),
                     message,
                 )),
             }
+        }
+
+        if !targets.is_empty() {
+            parsed.push(ValidatedUpstream {
+                id: upstream.id.clone(),
+                targets,
+                preserve_host: upstream.preserve_host,
+                max_in_flight: upstream.max_in_flight,
+                queue_wait,
+            });
         }
     }
 
@@ -881,11 +904,12 @@ fn validate_methods(
 /// Loads a target's `ca_file`, which is only meaningful for an `https` URL.
 fn validate_ca_file(
     index: usize,
+    position: usize,
     target: &super::TargetConfig,
     errors: &mut Vec<ValidationError>,
 ) -> Option<crate::tls::TrustRoots> {
     let path = target.ca_file.as_ref()?;
-    let field = format!("upstreams[{index}].targets[0].ca_file");
+    let field = format!("upstreams[{index}].targets[{position}].ca_file");
 
     // A CA bundle on a plaintext target would be silently unused, which reads
     // as protection that is not there.
@@ -1018,7 +1042,7 @@ path = "/api/catalog"
         assert_eq!(validated.address.to_string(), "127.0.0.1:8080");
         assert_eq!(validated.upstreams.len(), 2);
         assert_eq!(
-            validated.upstreams[0].url.as_str(),
+            validated.upstreams[0].targets[0].url.as_str(),
             "http://127.0.0.1:3001/"
         );
         assert_eq!(validated.routes[0].methods, [Method::GET, Method::POST]);
@@ -1389,8 +1413,8 @@ path = "/api/catalog"
         config.upstreams[0].targets[0].url = "https://users.internal:8443".to_owned();
 
         let validated = validate_config(config).expect("https is a supported scheme");
-        assert_eq!(validated.upstreams[0].url.scheme(), "https");
-        assert!(validated.upstreams[0].ca.is_none());
+        assert_eq!(validated.upstreams[0].targets[0].url.scheme(), "https");
+        assert!(validated.upstreams[0].targets[0].ca.is_none());
     }
 
     #[test]

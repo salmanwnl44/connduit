@@ -1140,7 +1140,18 @@ async fn forward(
         );
     };
 
-    let target = match forwarding::build_upstream_uri(&upstream.url, path, query) {
+    // Validation guarantees at least one target; treat a miss as internal, the
+    // same way an unresolvable upstream reference is treated above. This is not
+    // the "no eligible target" case that target health introduces later: that
+    // one is a 503 and is decided separately.
+    let Some(chosen) = upstream.targets.first() else {
+        return (
+            GatewayError::Internal.response(request_id),
+            "internal_error",
+        );
+    };
+
+    let target = match forwarding::build_upstream_uri(&chosen.url, path, query) {
         Ok(target) => target,
         Err(_) => return (GatewayError::BadRequest.response(request_id), "bad_request"),
     };
@@ -1150,7 +1161,7 @@ async fn forward(
     // a method that is safe to repeat (ADR-0017).
     let replayable = is_bodyless(&parts.headers) && is_idempotent(&parts.method);
     let context = forwarding::ForwardContext {
-        target: &upstream.url,
+        target: &chosen.url,
         peer,
         trusted: state.config().trusts(peer),
         preserve_host: upstream.preserve_host,
@@ -1337,7 +1348,8 @@ mod tests {
         AppState, StartupError, generate_request_id, is_host_and_port, is_identifier, run,
     };
     use crate::config::{
-        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget,
+        ValidatedUpstream,
     };
 
     const VALID: &str = r#"
@@ -1408,11 +1420,13 @@ path = "/api/users"
             tls: None,
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
-                url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                targets: vec![ValidatedTarget {
+                    url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                    ca: None,
+                }],
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
-                ca: None,
             }],
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),

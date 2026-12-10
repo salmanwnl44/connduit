@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (library).** `ValidatedUpstream` carries `targets: Vec<ValidatedTarget>` in place of its `url` and `ca` fields, so an upstream can hold more than one target. `ValidatedTarget` is a new public type with the `url` and `ca` of one target. Only the Rust API changes: the configuration file, the HTTP behaviour and the operational contract are unchanged, and a configuration is still limited to one target per upstream until that is lifted separately. Code reading `upstream.url` reads `upstream.targets.first()` instead; `ca_file` was always a per-target field in the configuration, and the type now matches. Permitted before `1.0.0` (#376).
+
 ### Added
 
 - `examples/delivery-platform`: a load and fault lab. It measures throughput, pushes past every limit, restarts a backend under load, and checks that the counters, the access log and memory agree afterwards. CI runs it in a short mode (#326).

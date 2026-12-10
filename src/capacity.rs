@@ -146,16 +146,18 @@ mod tests {
     use std::time::Duration;
 
     use super::Capacity;
-    use crate::config::{Limits, ValidatedUpstream};
+    use crate::config::{Limits, ValidatedTarget, ValidatedUpstream};
 
     fn upstream(id: &str, limit: Option<usize>, wait: Duration) -> ValidatedUpstream {
         ValidatedUpstream {
             id: id.to_owned(),
-            url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+            targets: vec![ValidatedTarget {
+                url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                ca: None,
+            }],
             preserve_host: false,
             max_in_flight: limit,
             queue_wait: wait,
-            ca: None,
         }
     }
 

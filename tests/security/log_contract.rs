@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use connduit::AppState;
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use http::Method;
 use tokio::net::TcpListener;
@@ -84,11 +84,13 @@ fn config(upstream: &str) -> ValidatedConfig {
         limits: Limits::default(),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
-            url: url::Url::parse(upstream).expect("the test URL parses"),
+            targets: vec![ValidatedTarget {
+                url: url::Url::parse(upstream).expect("the test URL parses"),
+                ca: None,
+            }],
             preserve_host: false,
             max_in_flight: None,
             queue_wait: Duration::ZERO,
-            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
