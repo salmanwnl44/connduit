@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `examples/delivery-platform`: a load and fault lab. It measures throughput, pushes past every limit, restarts a backend under load, and checks that the counters, the access log and memory agree afterwards. CI runs it in a short mode (#326).
 - `examples/explorer`: a page, served through connduit, where each feature is a card that can be run. It shows what was sent, what came back, the access-log line, and whether the behaviour matched. CI runs all 42 scenarios (#331).
 
+### Removed
+
+- Four public items that nothing called: `listener::DEFAULT_MAX_CONNECTIONS`, `serve_limited`, `tls::client_config()` and `AppState::client()`. Each was reachable only from its own definition; `serve_limited_with_drain_timeout`, `tls::client_config_with(None)` and `AppState::upstream().client()` do the same work and are already what the gateway uses. Permitted before 1.0 under ADR-0021, which makes the public API a compatibility commitment at 1.0 and not before (#358).
+
 ### Fixed
 
 - A `Transfer-Encoding` that lists any coding besides `chunked` is refused with 400. `gzip, chunked` and `chunked, chunked` were accepted: one layer of chunking was removed and the rest was forwarded as if it were the content. Only `chunked` alone is supported, as the HTTP contract says (#328).

@@ -19,10 +19,6 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// A connection limit for callers without a configuration. The binary uses
-/// `limits.max_connections`.
-pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
-
 /// A listener that accepts at most `limit` connections at a time.
 #[derive(Debug)]
 pub struct LimitedListener {
@@ -160,7 +156,13 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Limi
     }
 }
 
-/// The same mapping for the unlimited listener the tests and `serve` use.
+/// The same mapping for a plain `TcpListener`.
+///
+/// Neither this impl nor the one above runs in this repository. Reaching
+/// either needs `into_make_service_with_connect_info`, which appears nowhere,
+/// and `axum::serve::IncomingStream` has no public constructor. They are kept
+/// for an embedder serving one of these listeners through `axum::serve`;
+/// whether that is a supported story is #350.
 impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TcpListener>>
     for PeerAddr
 {
