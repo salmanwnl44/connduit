@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `write_idle` now bounds a client that stops reading over TLS. The deadline was cleared by any ready write, but above TLS a ready write means the TLS layer buffered the plaintext, not that the socket took it -- `tokio-rustls` documents exactly that. A client that stopped reading could clear the deadline once per frame its buffer still had room for, measured at 6005 ms against a 3 s bound, and in one run was never cut at all. Only a completed flush clears it now, which is the poll that drives the socket write and reports `Pending` when it would block. A client that is draining slowly is unaffected (#333).
 - A `Transfer-Encoding` that lists any coding besides `chunked` is refused with 400. `gzip, chunked` and `chunked, chunked` were accepted: one layer of chunking was removed and the rest was forwarded as if it were the content. Only `chunked` alone is supported, as the HTTP contract says (#328).
 - A request is refused with 400 when the path it would be forwarded with begins with `//`, which many backends read as a request for another host. With `strip_prefix` on a route on `/api`, `/api//other.example/x` was forwarded as `//other.example/x`. Repeated slashes later in the path are still forwarded unchanged (#329).
 - A `101 Switching Protocols` from an upstream is answered `502` (`upstream_error`) instead of being relayed. The gateway refuses upgrade requests, so no client has asked for one (#330).

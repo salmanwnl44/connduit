@@ -372,7 +372,10 @@ impl<S> IdleTimeoutStream<S> {
         }
     }
 
-    /// Applies the write deadline to one write-side poll result.
+    /// Applies the write deadline to a poll that proves the socket moved.
+    ///
+    /// Use this for a flush or a shutdown, never for a write: see
+    /// [`Self::after_buffered_write`] for why.
     fn after_write<T>(
         &mut self,
         cx: &mut Context<'_>,
@@ -383,6 +386,37 @@ impl<S> IdleTimeoutStream<S> {
                 self.write.clear();
                 Poll::Ready(result)
             }
+            Poll::Pending if self.write.expired(cx) => {
+                Poll::Ready(Err(timed_out("write idle timeout")))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    /// Applies the write deadline to a `poll_write`, which is not progress.
+    ///
+    /// This wrapper sits above the TLS layer, where `Ready(Ok(n))` from a
+    /// write means the TLS layer took `n` bytes of plaintext into its own
+    /// buffer -- not that the socket accepted anything. `tokio-rustls` says so
+    /// itself: "it does not guarantee the final data to be sent. To be
+    /// cautious, you must manually call `flush`."
+    ///
+    /// Clearing the deadline here is what let a client that stops reading hold
+    /// the connection for a further period per frame the buffer still had room
+    /// for, which #333 measured at 6005 ms against a 3 s bound. So a write
+    /// never clears it; only a flush that completes does, because
+    /// `Stream::poll_flush` drives `write_io` and that returns `Pending` on
+    /// `WouldBlock` from the socket.
+    ///
+    /// A write that is itself `Pending` still arms the deadline: the TLS layer
+    /// would not even buffer, so nothing is moving.
+    fn after_buffered_write<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        result: Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        match result {
+            Poll::Ready(result) => Poll::Ready(result),
             Poll::Pending if self.write.expired(cx) => {
                 Poll::Ready(Err(timed_out("write idle timeout")))
             }
@@ -434,7 +468,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
             this.read.touch();
         }
 
-        this.after_write(cx, result)
+        this.after_buffered_write(cx, result)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -859,6 +893,93 @@ mod tests {
         assert_eq!(started.elapsed(), Duration::ZERO);
     }
 
+    /// Stands in for a TLS layer over a socket that is draining, just not
+    /// instantly: every flush refuses once and then completes.
+    ///
+    /// This is what backpressure from a client that *is* reading looks like,
+    /// and it is the case the #333 fix must not turn into a cut. Clearing the
+    /// deadline on a completed flush rather than on a write is only safe if a
+    /// client like this one keeps its connection however long the transfer
+    /// takes in total.
+    struct DrainingWriter {
+        refusing: bool,
+    }
+
+    impl tokio::io::AsyncRead for DrainingWriter {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buffer: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl tokio::io::AsyncWrite for DrainingWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buffer: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            std::task::Poll::Ready(Ok(buffer.len()))
+        }
+
+        fn poll_flush(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            if self.refusing {
+                self.refusing = false;
+                return std::task::Poll::Pending;
+            }
+            self.refusing = true;
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// #333, the other direction: a client that keeps draining is never cut,
+    /// however long the whole transfer takes.
+    ///
+    /// Each round costs a full `write_idle` period, because the refused flush
+    /// is woken by the deadline itself, so five rounds run well past the bound
+    /// in total. Nothing is cut, because a flush that completes clears the
+    /// deadline and the next round starts from zero. This is the assumption
+    /// the fix rests on: clearing on flush catches a stalled client without
+    /// turning a slow one into a false positive.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_keeps_draining_is_never_cut() {
+        let mut stream = IdleTimeoutStream::new(
+            DrainingWriter { refusing: true },
+            LONG,
+            WRITE,
+            ReadIdleGate::new(),
+        );
+        let started = tokio::time::Instant::now();
+
+        for round in 0..5 {
+            stream
+                .write_all(b"frame")
+                .await
+                .unwrap_or_else(|error| panic!("round {round} writes: {error}"));
+            stream.flush().await.unwrap_or_else(|error| {
+                panic!("a draining socket is not idle, round {round}: {error}")
+            });
+        }
+
+        assert!(
+            started.elapsed() > WRITE * 2,
+            "the transfer must outlast the bound for this to prove anything, took {:?}",
+            started.elapsed()
+        );
+    }
+
     /// Stands in for a TLS layer over a socket that takes nothing: `poll_write`
     /// keeps accepting plaintext into a bounded buffer and reports progress,
     /// while `poll_flush` can never complete. `tokio-rustls` behaves this way,
@@ -947,16 +1068,15 @@ mod tests {
         assert!(started.elapsed() >= WRITE, "{:?}", started.elapsed());
     }
 
-    /// #333: `write_idle` is meant to bound the time a client can go without
-    /// taking bytes. This writer's socket takes none from the first poll, yet
-    /// each write still reports progress until its buffer fills, and progress
-    /// clears the deadline. So the cut comes one period late for every frame
-    /// the buffer still had room for.
+    /// #333: `write_idle` bounds the time a client can go without taking
+    /// bytes, and buffered plaintext is not taking bytes.
     ///
-    /// Run with `cargo test -- --ignored` to see it; it is the regression test
-    /// for the fix, which is to apply the deadline below the TLS layer.
+    /// This writer's socket takes none from the first poll, though its buffer
+    /// has room for two frames. Before the fix each of those writes reported
+    /// progress and cleared the deadline, so the cut came a period late for
+    /// every frame the buffer still had room for. Now only a completed flush
+    /// clears it, and this writer never flushes, so one period is the bound.
     #[tokio::test(start_paused = true)]
-    #[ignore = "#333: buffered plaintext counts as progress"]
     async fn a_write_the_socket_never_takes_is_cut_after_one_period() {
         // Room for two frames: two polls report progress before the buffer is
         // full, and today each one costs a further period.
