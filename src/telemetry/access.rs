@@ -169,6 +169,11 @@ pub(crate) struct Exchange {
     /// `false` for `HEAD` and for statuses that never carry a body; the HTTP
     /// layer drops such a body without reading it.
     pub body_expected: bool,
+    /// The connection's response throughput floor, when one is configured.
+    ///
+    /// A connection the floor cut and one the client abandoned both end as a
+    /// response that stopped mid-stream; this is what tells them apart.
+    pub floor: Option<crate::throughput::ResponseFloor>,
 }
 
 /// A response stream that reports how the exchange ended when it is dropped.
@@ -233,7 +238,17 @@ impl<S> Drop for RecordedStream<S> {
             || !exchange.body_expected
             || exchange.declared_length == Some(self.bytes_out);
 
-        let outcome = if self.failed {
+        // The floor comes first: the gateway cut this connection itself, so
+        // whatever else the exchange looked like, that is how it ended. The
+        // response head was sent long before, so no status accompanies it.
+        let too_slow = exchange
+            .floor
+            .as_ref()
+            .is_some_and(crate::throughput::ResponseFloor::was_cut);
+
+        let outcome = if too_slow {
+            "client_too_slow"
+        } else if self.failed {
             "upstream_abort"
         } else if !complete {
             "client_abort"
@@ -286,6 +301,16 @@ mod tests {
         declared_length: Option<u64>,
         body_expected: bool,
     ) -> RecordedStream<Items> {
+        stream_floored(items, counters, declared_length, body_expected, None)
+    }
+
+    fn stream_floored(
+        items: &[Result<&'static str, &'static str>],
+        counters: &Arc<Counters>,
+        declared_length: Option<u64>,
+        body_expected: bool,
+        floor: Option<crate::throughput::ResponseFloor>,
+    ) -> RecordedStream<Items> {
         let items = items
             .iter()
             .map(|item| item.map(|chunk| Bytes::from_static(chunk.as_bytes())))
@@ -307,6 +332,7 @@ mod tests {
                 upstream_ttfb: Duration::ZERO,
                 declared_length,
                 body_expected,
+                floor,
             },
         )
     }
@@ -389,6 +415,53 @@ mod tests {
 
         assert_eq!(counted(&counters, "client_abort"), 1);
         assert_eq!(counted(&counters, "forwarded"), 0);
+    }
+
+    /// A connection the throughput floor cut is not the same event as a client
+    /// that left, and ADR-0023 gives it its own outcome.
+    #[tokio::test]
+    async fn a_stream_cut_by_the_throughput_floor_is_client_too_slow() {
+        let counters = Arc::new(Counters::new());
+        let floor = crate::throughput::ResponseFloor::new();
+        let mut body = stream_floored(
+            &[Ok("ab"), Ok("cd")],
+            &counters,
+            None,
+            true,
+            Some(floor.clone()),
+        );
+
+        let _ = next(&mut body).await;
+        // What the stream does when the client misses the floor.
+        floor.record_cut();
+        drop(body);
+
+        assert_eq!(counted(&counters, "client_too_slow"), 1);
+        assert_eq!(
+            counted(&counters, "client_abort"),
+            0,
+            "the floor's cut must not be reported as the client leaving"
+        );
+    }
+
+    /// With a floor configured but never missed, nothing changes.
+    #[tokio::test]
+    async fn a_floor_that_was_never_missed_leaves_the_outcome_alone() {
+        let counters = Arc::new(Counters::new());
+        let floor = crate::throughput::ResponseFloor::new();
+        let mut body = stream_floored(
+            &[Ok("ab"), Ok("cd")],
+            &counters,
+            None,
+            true,
+            Some(floor.clone()),
+        );
+
+        while next(&mut body).await.is_some() {}
+        drop(body);
+
+        assert_eq!(counted(&counters, "forwarded"), 1);
+        assert_eq!(counted(&counters, "client_too_slow"), 0);
     }
 
     #[tokio::test]

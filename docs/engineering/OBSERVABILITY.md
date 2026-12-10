@@ -50,6 +50,12 @@ The exact exporters are an open decision in `ARCHITECTURE.md`. The field contrac
 - Do not use user-controlled values as metric labels or log field keys.
 - Include a correlation ID on every request-scoped event.
 - Errors include a stable `error_code`; messages may change, codes may not.
+- A request outcome is one of a fixed, enumerated set (`Outcome` in
+  `src/telemetry/counters.rs`), so no request can create a new series. A new
+  outcome is appended to the enum, never inserted: the discriminant is the
+  counter index and `Outcome::ALL` fixes the order `/stats` reports. The newest
+  is `client_too_slow`, for a connection cut by the response throughput floor
+  (ADR-0023).
 
 ### 2.4 Example
 
@@ -175,6 +181,7 @@ Every alert must be actionable, owned, and linked to a runbook section.
 | Retry spike | Retries > 1% of requests for 10 min | Ticket | Check stale connection churn |
 | Config reload failure | Any failure | Ticket | Validate config; previous snapshot remains active |
 | Certificate expiry | < 14 days | Ticket | Rotate certificate |
+| Slow-client cuts | `client_too_slow` > 0.1% of requests for 10 min | Ticket | The response throughput floor is cutting real clients: compare with `client_abort`, then lower `limits.min_response_rate`. The 10 s window is fixed (ADR-0023) |
 | Cost anomaly (AI tooling) | > 150% of daily budget | Ticket | See `docs/llmops/OBSERVABILITY_AND_COST.md` |
 
 Alerts must include a link to the runbook, the affected SLO, and the dashboard panel.

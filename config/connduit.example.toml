@@ -38,6 +38,13 @@ max_header_bytes = 16384
 max_header_count = 100
 # Byte-size strings accept a unit suffix: B, KiB, MiB, GiB.
 max_request_body = "10MiB"
+# Slow-client protection: bytes per second a client must take while a response
+# body is written to it, measured over a fixed 10-second window whose first
+# window of each response is exempt. A client below the floor has its
+# connection cut and its request logged `client_too_slow`. 0 is off, which is
+# the default; set it an order of magnitude below your slowest real client.
+# See docs/operations/CONFIG_VALIDATION.md and ADR-0023.
+min_response_rate = 0
 
 [timeouts]
 client_header = "10s"

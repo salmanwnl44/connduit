@@ -91,6 +91,14 @@ pub const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// The smallest request-head cap the HTTP layer supports.
 pub const MIN_HEADER_BYTES: usize = 8192;
 
+/// The largest response throughput floor accepted, in bytes per second.
+///
+/// A gibibyte a second is not a protection setting: no client reaching this
+/// gateway over a network can sustain it, so a floor at or above it cuts every
+/// client, healthy or not, and is a typo rather than a policy. The ceiling
+/// also keeps the per-window requirement (`rate * 10`) far inside a `u64`.
+pub const MAX_RESPONSE_RATE: u64 = 1024 * 1024 * 1024;
+
 /// Parsed capacity limits from the `[limits]` table.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -104,6 +112,9 @@ pub struct Limits {
     pub max_header_count: usize,
     /// Maximum request body size in bytes.
     pub max_request_body: u64,
+    /// Bytes per second a client must take while a response body is written.
+    /// `0` is off, which is the default (ADR-0023).
+    pub min_response_rate: u64,
 }
 
 impl Default for Limits {
@@ -114,6 +125,7 @@ impl Default for Limits {
             max_header_bytes: 16_384,
             max_header_count: 100,
             max_request_body: 10 * 1024 * 1024,
+            min_response_rate: 0,
         }
     }
 }
@@ -502,6 +514,16 @@ fn validate_limits(
         }
     };
 
+    // The one field in this table where `0` is meaningful rather than wrong:
+    // it is the default and it turns the response throughput floor off
+    // (ADR-0023). A negative value never reaches here; the schema takes it.
+    if limits.min_response_rate > MAX_RESPONSE_RATE {
+        errors.push(ValidationError::new(
+            "limits.min_response_rate",
+            format!("must be at most {MAX_RESPONSE_RATE} bytes per second, or 0 to turn it off"),
+        ));
+    }
+
     if limits.max_connections != 0 {
         if let Err(message) = budget::check(limits.max_connections, fd_budget) {
             errors.push(ValidationError::new("limits.max_connections", message));
@@ -514,6 +536,7 @@ fn validate_limits(
         max_header_bytes: limits.max_header_bytes,
         max_header_count: limits.max_header_count,
         max_request_body: max_request_body?,
+        min_response_rate: limits.min_response_rate,
     })
 }
 
@@ -1171,6 +1194,38 @@ path = "/api/catalog"
         let errors = errors_of(config);
         assert!(has_field(&errors, "limits.max_in_flight"));
         assert!(has_field(&errors, "upstreams[0].max_in_flight"));
+    }
+
+    /// `0` is the default and means off (ADR-0023), so unlike every other
+    /// field in `[limits]` it must not be refused for being zero.
+    #[test]
+    fn the_response_rate_floor_is_off_by_default_and_zero_is_accepted() {
+        let config = valid_config();
+        assert_eq!(
+            config.limits.min_response_rate, 0,
+            "a document that omits the field gets the floor off"
+        );
+
+        let validated = validate_config(config).expect("zero is off, not an error");
+        assert_eq!(validated.limits.min_response_rate, 0);
+    }
+
+    #[test]
+    fn accepts_a_response_rate_floor_up_to_the_ceiling() {
+        let mut config = valid_config();
+        config.limits.min_response_rate = super::MAX_RESPONSE_RATE;
+
+        let validated = validate_config(config).expect("the ceiling itself is usable");
+        assert_eq!(validated.limits.min_response_rate, super::MAX_RESPONSE_RATE);
+    }
+
+    /// A floor no client can meet cuts every client, so it is a typo rather
+    /// than a policy.
+    #[test]
+    fn rejects_a_response_rate_floor_above_the_ceiling() {
+        let mut config = valid_config();
+        config.limits.min_response_rate = super::MAX_RESPONSE_RATE + 1;
+        assert!(has_field(&errors_of(config), "limits.min_response_rate"));
     }
 
     #[test]

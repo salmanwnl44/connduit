@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Slow-client protection: `limits.min_response_rate`, in bytes per second, requires a client to take at least that much while a response body is being written to it. It is measured over a tumbling 10-second window, fixed and not configurable, and the first window of each response is exempt. A client that misses it has its connection cut and its request logged with a new outcome, `client_too_slow`; no status is sent, because the response head has gone already. Bytes are counted where the socket takes them, not where the TLS layer accepts plaintext, so a stalled TLS client cannot look fast (#333). The floor runs only while the gateway owes the client bytes: not between requests, and not while the gateway is waiting for the upstream. **The default is `0`, which is off**, and off installs nothing on the write path. ADR-0023 records the decision, including why this is a tumbling window and not Apache-style deadline credit (#407).
 - `examples/delivery-platform`: a load and fault lab. It measures throughput, pushes past every limit, restarts a backend under load, and checks that the counters, the access log and memory agree afterwards. CI runs it in a short mode (#326).
 - `examples/explorer`: a page, served through connduit, where each feature is a card that can be run. It shows what was sent, what came back, the access-log line, and whether the behaviour matched. CI runs all 42 scenarios (#331).
 

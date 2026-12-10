@@ -53,6 +53,7 @@ const INVALID: &[(&str, &str)] = &[
     ("bad-trusted-proxy.toml", "listeners[0].trusted_proxies[0]"),
     ("bad-timeout.toml", "timeouts.client_header"),
     ("bad-size.toml", "limits.max_request_body"),
+    ("response-rate-ceiling.toml", "limits.min_response_rate"),
     ("fd-budget.toml", "limits.max_connections"),
     ("rewrite-root.toml", "routes[0].rewrite.strip_prefix"),
     ("path-dot-segment.toml", "routes[0].match.path"),
