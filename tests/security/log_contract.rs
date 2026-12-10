@@ -548,3 +548,95 @@ path = "/api"
 "#
     .to_owned()
 }
+
+/// A refused transfer coding is the gateway's answer, not the HTTP layer's.
+///
+/// ADR-0020 separates two cases and this pins the second. A list that does not
+/// end in `chunked` is refused by Hyper before the handler ever runs, and #372
+/// pinned that one by its connection lifecycle. A list that *does* end in
+/// `chunked` while carrying an unsupported coding is parsed by Hyper and
+/// reaches the gateway, which refuses it at `src/lib.rs:824`.
+///
+/// The access-log record is the discriminator, because Hyper does not write
+/// connduit's access log: a record at all means the gateway answered. That it
+/// carries no route shows the refusal happens before routing, even though the
+/// path would have matched `users-api`.
+///
+/// The record is found by the request id from the response rather than by
+/// position, because every test in this binary shares one capture and they run
+/// in parallel.
+///
+/// The ordering claim was checked by removing the gateway's check: the same
+/// request then reaches routing and is answered `405`, because `users-api`
+/// allows only `GET`. So the `400` and the absent route are the framing check
+/// running first, not the path failing to match.
+#[tokio::test]
+async fn a_refused_transfer_coding_is_logged_by_the_gateway_without_a_route() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let capture = capture();
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url())).await;
+
+    let mut socket = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect to the gateway");
+    socket
+        .write_all(
+            b"POST /api/users HTTP/1.1\r\nHost: probe.test\r\n\
+              Transfer-Encoding: gzip, chunked\r\n\r\n",
+        )
+        .await
+        .expect("write the request");
+
+    let mut buffer = vec![0u8; 2048];
+    let read = tokio::time::timeout(Duration::from_secs(3), socket.read(&mut buffer))
+        .await
+        .expect("the gateway answers within the timeout")
+        .expect("the response reads");
+    let head = String::from_utf8_lossy(&buffer[..read]).to_string();
+
+    assert!(
+        head.starts_with("HTTP/1.1 400 "),
+        "an unsupported coding is refused with 400; got: {head}"
+    );
+
+    let id = head
+        .lines()
+        .find_map(|line| line.strip_prefix("x-request-id: "))
+        .expect("the refusal carries a request id")
+        .trim()
+        .to_owned();
+
+    // The record is written as the exchange ends, so wait for it rather than
+    // sleeping a fixed amount and hoping.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let record = loop {
+        let contents = capture.contents();
+        if let Some(line) = contents.lines().find(|line| line.contains(&id)) {
+            break line.to_owned();
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the gateway logged no access record for {id}, which would mean the \
+             HTTP layer answered instead"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+
+    assert!(
+        record.contains(r#""outcome":"bad_request""#),
+        "the refusal is recorded as bad_request; got: {record}"
+    );
+    assert!(
+        record.contains(r#""status":400"#),
+        "the recorded status is the one sent; got: {record}"
+    );
+    // `/api/users` matches the `users-api` prefix route, so an empty route here
+    // is evidence the framing check runs before routing, not that the path
+    // failed to match.
+    assert!(
+        record.contains(r#""route_id":"-""#),
+        "a framing refusal is answered before routing, so it carries no route; got: {record}"
+    );
+}
