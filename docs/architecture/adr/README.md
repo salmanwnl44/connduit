@@ -85,6 +85,7 @@ There is no ADR-0009. The number was skipped, never used, and is referenced nowh
 | [0004](0004-rust-toolchain-baseline.md) | Adopt Rust 2024 edition, MSRV 1.85, and a stable toolchain | Accepted | 2026-11-26 |
 | [0021](0021-milestone-structure-to-1.0.md) | Milestone structure from 0.3.0 to 1.0 | Accepted | 2026-12-10 |
 | [0022](0022-cross-target-failover-on-connect.md) | Cross-target fail-over happens on connect failures only | Accepted | 2026-12-10 |
+| [0023](0023-minimum-response-throughput.md) | Slow-client protection measures response throughput over a tumbling window | Accepted | 2026-12-10 |
 | [0020](0020-framing-refusals-answer-400.md) | Every request-framing refusal answers `400`, not `501` | Accepted | 2026-12-10 |
 | [0019](0019-tls-stack.md) | rustls with the aws-lc-rs provider is the TLS stack | Accepted | 2026-12-06 |
 | [0018](0018-windows-tier-1.md) | Windows x64 is a Tier 1 target from v0.2.0 | Accepted | 2026-12-06 |
