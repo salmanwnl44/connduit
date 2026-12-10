@@ -623,6 +623,30 @@ async fn a_client_disconnect_does_not_break_the_proxy() {
     let _ = backend_thread.join();
 }
 
+/// #330: the gateway refuses upgrade requests, so a `101` from an upstream
+/// answers a question nobody asked. The client gets 502, not the 101.
+#[tokio::test]
+async fn an_unsolicited_101_from_the_upstream_is_a_502() {
+    let users = Backend::start("raw bytes", "HTTP/1.1 101 Switching Protocols");
+    let catalog = Backend::start("unused", "HTTP/1.1 200 OK");
+
+    let state = AppState::new(config_with(&users.address, &catalog.address), client());
+    let (base, server) = start_proxy(state).await;
+
+    let response = connduit::forwarding::build_client()
+        .expect("the test client builds")
+        .get(format!("{base}/api/users"))
+        .send()
+        .await
+        .expect("the proxy answers");
+
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let body = response.text().await.expect("the error body is readable");
+    assert!(body.contains("upstream_error"), "got: {body}");
+
+    server.abort();
+}
+
 /// A backend that answers with a valid head and then a chunk length that is
 /// not hex. `together` puts both in one packet, which is what a client sees
 /// when the head and the broken body arrive at once.
