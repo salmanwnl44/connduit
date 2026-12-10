@@ -9,7 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
-use connduit::config::{ConfigFailure, load_and_validate, load_config, validate_config};
+use connduit::config::{
+    ConfigFailure, load_and_validate, load_config, parse_and_validate, validate_config,
+};
 
 /// Valid fixtures that must load and validate.
 const VALID: &[&str] = &[
@@ -364,4 +366,156 @@ fn a_cidr_whose_host_bits_are_zero_is_accepted() {
             "\"{value}\" has no host bits and must be accepted"
         );
     }
+}
+
+/// A complete v2 document with three insertion points, so a test can
+/// introduce exactly one error and attribute any rejection to it. Every
+/// section is spelled out because the v2 schema requires them and has no
+/// per-field defaults: a partial document is a parse error, which would make a
+/// test pass for the wrong reason.
+fn config_text(header_bytes: &str, upstream: &str, url: &str) -> String {
+    format!(
+        r#"version = 2
+
+[[listeners]]
+name = "public"
+address = "127.0.0.1:8080"
+
+[limits]
+max_connections = 1000
+max_in_flight = 800
+max_header_bytes = {header_bytes}
+max_header_count = 100
+max_request_body = "10MiB"
+
+[timeouts]
+client_header = "10s"
+upstream_connect = "5s"
+upstream_ttfb = "60s"
+read_idle = "60s"
+write_idle = "30s"
+
+[admin]
+address = "127.0.0.1:9901"
+
+[[upstreams]]
+id = "users"
+{upstream}
+[[upstreams.targets]]
+url = "{url}"
+
+[[routes]]
+id = "users-api"
+methods = ["GET"]
+upstream = "users"
+[routes.match]
+path_type = "prefix"
+path = "/api/users"
+"#
+    )
+}
+
+/// The fields a document is rejected for, or an empty list when it validates.
+fn rejected_fields(text: &str) -> Vec<String> {
+    match parse_and_validate(text, Path::new("inline.toml")) {
+        Ok(_) => Vec::new(),
+        Err(ConfigFailure::Invalid { errors, .. }) => {
+            errors.into_iter().map(|error| error.field).collect()
+        }
+        Err(ConfigFailure::Load(error)) => {
+            panic!("the document must parse; only validation is under test: {error}")
+        }
+    }
+}
+
+/// A target URL carrying user information is refused, whichever half is
+/// present.
+///
+/// Mutation testing replaced the `||` at `src/config/validation.rs:925` with
+/// `&&` and the whole suite passed. Under that mutant the check fires only
+/// when a username *and* a password are both present, so
+/// `http://user@host/` validates and the gateway would carry credentials in
+/// the target it dials. The username-only case is the one that pins it; the
+/// other two are here so the test documents the whole rule.
+#[test]
+fn an_upstream_target_url_with_user_information_is_refused() {
+    for url in [
+        // Username with no password: accepted under `&&`, which is the gap.
+        "http://user@127.0.0.1:3001",
+        "http://user:pass@127.0.0.1:3001",
+        "http://:pass@127.0.0.1:3001",
+    ] {
+        let fields = rejected_fields(&config_text("16384", "", url));
+
+        assert!(
+            fields
+                .iter()
+                .any(|field| field == "upstreams[0].targets[0].url"),
+            "\"{url}\" carries user information and must be refused; got {fields:?}"
+        );
+    }
+}
+
+/// A `queue_wait` above the 24-hour ceiling is refused.
+///
+/// Mutation testing replaced the match guard at
+/// `src/config/validation.rs:627` with `false` and the suite passed, so
+/// nothing exercised the ceiling on this field. The equivalent guard at
+/// `:551` is covered; this one was not. `max_in_flight` is set because
+/// `queue_wait` without it is a different error, and the point is to attribute
+/// the rejection to the ceiling.
+#[test]
+fn an_upstream_queue_wait_above_the_ceiling_is_refused() {
+    let upstream = "max_in_flight = 10\nqueue_wait = \"25h\"";
+    let fields = rejected_fields(&config_text("16384", upstream, "http://127.0.0.1:3001"));
+
+    assert!(
+        fields
+            .iter()
+            .any(|field| field == "upstreams[0].queue_wait"),
+        "a queue_wait of 25h exceeds the 24h ceiling and must be refused; got {fields:?}"
+    );
+
+    // The counterpart, so the test cannot pass by refusing every duration.
+    let allowed = "max_in_flight = 10\nqueue_wait = \"24h\"";
+    let fields = rejected_fields(&config_text("16384", allowed, "http://127.0.0.1:3001"));
+
+    assert!(
+        fields.is_empty(),
+        "a queue_wait of exactly 24h is at the ceiling and must be accepted; got {fields:?}"
+    );
+}
+
+/// The header-byte ceiling is pinned to its literal value, not to the constant
+/// that defines it.
+///
+/// Mutation testing replaced `16 * 1024 * 1024` at
+/// `src/config/validation.rs:83` with `16 + 1024 * 1024` and with
+/// `16 * 1024 + 1024`; both survived the whole suite. The in-module tests at
+/// `:1179` and `:1203` compare against `super::MAX_HEADER_BYTES` itself, so
+/// both sides of the comparison move together and the constant's value is
+/// unasserted. A typo lowering the documented 16 MiB cap to 17 KiB would pass
+/// every test in the repository.
+///
+/// The literals below are deliberate. Writing `MAX_HEADER_BYTES` here would
+/// reproduce the gap this test exists to close.
+#[test]
+fn the_header_byte_ceiling_is_sixteen_mebibytes_exactly() {
+    let at_ceiling = config_text("16777216", "", "http://127.0.0.1:3001");
+    let fields = rejected_fields(&at_ceiling);
+
+    assert!(
+        fields.is_empty(),
+        "16777216 is 16 MiB, the documented ceiling, and must be accepted; got {fields:?}"
+    );
+
+    let over = config_text("16777217", "", "http://127.0.0.1:3001");
+    let fields = rejected_fields(&over);
+
+    assert!(
+        fields
+            .iter()
+            .any(|field| field == "limits.max_header_bytes"),
+        "one byte above 16 MiB must be refused; got {fields:?}"
+    );
 }

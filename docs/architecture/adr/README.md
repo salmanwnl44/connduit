@@ -75,12 +75,16 @@ A good ADR can be read in five minutes and still explain the trade-off a year la
 
 ## 6. Index
 
+There is no ADR-0009. The number was skipped, never used, and is referenced nowhere; it is not a missing document.
+
 | ADR | Title | Status | Date |
 |---|---|---|---|
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted | 2026-11-26 |
 | [0002](0002-ai-assisted-development-governance.md) | Govern AI-assisted development | Accepted | 2026-11-26 |
 | [0003](0003-specification-before-implementation.md) | Specification before implementation | Accepted | 2026-11-26 |
 | [0004](0004-rust-toolchain-baseline.md) | Adopt Rust 2024 edition, MSRV 1.85, and a stable toolchain | Accepted | 2026-11-26 |
+| [0021](0021-milestone-structure-to-1.0.md) | Milestone structure from 0.3.0 to 1.0 | Accepted | 2026-12-10 |
+| [0022](0022-cross-target-failover-on-connect.md) | Cross-target fail-over happens on connect failures only | Accepted | 2026-12-10 |
 | [0020](0020-framing-refusals-answer-400.md) | Every request-framing refusal answers `400`, not `501` | Accepted | 2026-12-10 |
 | [0019](0019-tls-stack.md) | rustls with the aws-lc-rs provider is the TLS stack | Accepted | 2026-12-06 |
 | [0018](0018-windows-tier-1.md) | Windows x64 is a Tier 1 target from v0.2.0 | Accepted | 2026-12-06 |
@@ -88,6 +92,14 @@ A good ADR can be read in five minutes and still explain the trade-off a year la
 | [0016](0016-npm-latest-dist-tag.md) | Publish npm packages to the `latest` dist-tag before 1.0 | Accepted | 2026-12-05 |
 | [0015](0015-preserve-content-length.md) | Forward a declared `Content-Length` when the body is relayed unchanged | Accepted | 2026-12-05 |
 | [0014](0014-content-length-with-transfer-encoding.md) | `Content-Length` with `Transfer-Encoding` is resolved, not rejected | Accepted | 2026-12-05 |
+| [0013](0013-sbom-generation.md) | Generate a CycloneDX SBOM with `cargo cyclonedx` | Accepted | 2026-12-03 |
+| [0012](0012-stale-connection-retry.md) | The observable predicate for the single stale-connection retry | Accepted | 2026-12-02 |
+| [0011](0011-futures-core-guarded-stream.md) | Use `futures-core` for a permit-holding response stream | Accepted | 2026-12-01 |
+| [0010](0010-own-http1-connection-loop.md) | Own the HTTP/1 connection loop to enforce the client-header deadline | Accepted | 2026-12-01 |
+| [0008](0008-v0.1-test-and-telemetry-dependencies.md) | v0.1.0 test and telemetry dependencies | Accepted | 2026-12-01 |
+| [0007](0007-v0.1-pack-reconciliation.md) | Reconcile the v0.1.0 pack's internal conflicts | Accepted | 2026-11-30 |
+| [0006](0006-windows-not-a-v0.1-target.md) | Windows is not a v0.1.0 release target | Accepted | 2026-11-30 |
+| [0005](0005-v0.1-config-schema-version.md) | v0.1.0 configuration schema becomes version 2 | Accepted | 2026-11-30 |
 
 ---
 
