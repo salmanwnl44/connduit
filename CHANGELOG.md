@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A `Transfer-Encoding` whose list carries an empty element before or between codings is no longer refused. `, chunked` is the same request as `chunked`, which RFC 9110 section 5.6.1.2 requires a recipient to accept. A list naming no coding at all, such as a bare `,`, is still refused, as that section's own examples require. A *trailing* empty element, as in `chunked,`, is still refused by the HTTP layer before the gateway sees it, so this corrects the cases the gateway controls and not that one (#364).
 - A `Transfer-Encoding` that lists any coding besides `chunked` is refused with 400. `gzip, chunked` and `chunked, chunked` were accepted: one layer of chunking was removed and the rest was forwarded as if it were the content. Only `chunked` alone is supported, as the HTTP contract says (#328).
 - A request is refused with 400 when the path it would be forwarded with begins with `//`, which many backends read as a request for another host. With `strip_prefix` on a route on `/api`, `/api//other.example/x` was forwarded as `//other.example/x`. Repeated slashes later in the path are still forwarded unchanged (#329).
 - A `101 Switching Protocols` from an upstream is answered `502` (`upstream_error`) instead of being relayed. The gateway refuses upgrade requests, so no client has asked for one (#330).
