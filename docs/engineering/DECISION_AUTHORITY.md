@@ -145,12 +145,63 @@ They are listed because section 14 previously appeared to forbid them.
 - Adding a test, including one that proves an existing defect, and marking it
   `#[ignore]` with the issue number if the fix is not in scope.
 
+## Merging
+
+An agent may merge a pull request only when **every** one of these holds:
+
+1. **It changes nothing a client or operator can observe.** In practice that
+   means one of four things: documentation, tests, a mechanical refactor with
+   no behaviour change, or the removal of code nothing can reach.
+2. **Every required check is green** — all of them, not the ones that look
+   relevant — and the branch is up to date with `main`.
+3. **Any cooling-off under `SECURITY.md` 4.11 has elapsed**, measured from the
+   pull request's opening. Documentation, examples and test-only changes do not
+   wait. Anything touching `src/` does, including a change that only adds a doc
+   comment to a source file.
+4. **A self-review has been posted as a comment review**, never an approval.
+   Section 13 prohibits self-approving without exception.
+5. **The pull request body names which of the four categories in (1) it falls
+   in**, so the claim is checkable by whoever reads it later rather than
+   asserted once and forgotten.
+
+A human merges everything else, and every release.
+
+### The tie-break
+
+**If there is doubt about whether a change is observable, it is a behaviour
+change.** This category exists to clear mechanical work off a human's queue,
+not to give an agent room to reason its way into merging something that
+reaches a client.
+
+Things that are observable, and therefore are never in it: a status code, a
+header, a log outcome or counter label, a configuration default, a timeout, an
+error message, anything on the wire, and anything that changes when or whether
+a connection closes.
+
+### Why the line is drawn here
+
+Human sign-off protects against a change that reaches someone. A doc comment
+and an unreachable-code removal reach nobody, and holding them behind the same
+gate as a wire change spends the scarcest resource -- review attention -- on
+the work that needs it least, while the queue it creates pushes the behaviour
+changes further back.
+
+### Two pull requests an agent must not merge even so
+
+The documents that define an agent's own authority -- this one and
+`AGENTS.md` -- are documentation, so they satisfy (1). Merging them under the
+authority they themselves create is circular, and an agent should leave them to
+a human regardless of category.
+
+---
+
 ## Never, regardless of tier
 
 Section 13's prohibitions are unchanged and this document does not soften any
 of them. The ones that bear on decision-making:
 
-- Merging, self-approving, or releasing without human sign-off.
+- Self-approving a pull request, or cutting a release.
+- Merging anything observable; see **Merging** above for the one exception.
 - Weakening or deleting a test to get a green build.
 - Adding a module- or crate-level `#[allow(...)]` to silence a lint.
 - Inventing specification, measurements, or test output.
