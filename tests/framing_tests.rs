@@ -531,3 +531,165 @@ async fn trace_is_answered_405_whether_or_not_a_route_matches() {
         assert!(head.contains("\r\nallow:"), "405 carries Allow: {head}");
     }
 }
+
+/// One response read from a connection that is left open.
+struct Response {
+    /// The status line and headers, as received.
+    head: String,
+    /// True when the peer closed instead of sending anything more.
+    closed: bool,
+}
+
+/// Sends `request`, reads exactly one response, and reports whether the server
+/// then closed the connection.
+///
+/// `raw` above reads to end of file, which cannot distinguish "the server
+/// closed" from "the server is waiting for another request". These tests turn
+/// on exactly that distinction, so this reads the head, consumes the declared
+/// body, and then looks for end of file.
+///
+/// The second request, when given, is sent on the same connection and its
+/// status line is returned too.
+async fn exchange(
+    address: SocketAddr,
+    first: &'static [u8],
+    second: Option<&'static [u8]>,
+) -> (Response, Option<String>) {
+    tokio::task::spawn_blocking(move || {
+        let mut socket = std::net::TcpStream::connect(address).expect("connect");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("read timeout");
+        socket.write_all(first).expect("write the request");
+        socket.flush().expect("flush");
+
+        let read_one = |socket: &mut std::net::TcpStream| -> (String, bool) {
+            let mut buffer = Vec::new();
+            let mut byte = [0_u8; 1];
+            // Read to the end of the head one byte at a time, so no part of a
+            // following response is consumed by accident.
+            loop {
+                match socket.read(&mut byte) {
+                    Ok(0) | Err(_) => return (String::from_utf8_lossy(&buffer).into_owned(), true),
+                    Ok(_) => buffer.push(byte[0]),
+                }
+                if buffer.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let head = String::from_utf8_lossy(&buffer).into_owned();
+
+            // Consume exactly the declared body, so the connection is left at a
+            // message boundary and a reuse attempt is meaningful.
+            let length = head
+                .lines()
+                .find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.trim()
+                        .eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())?
+                })
+                .unwrap_or(0);
+            if length > 0 {
+                let mut body = vec![0_u8; length];
+                if socket.read_exact(&mut body).is_err() {
+                    return (head, true);
+                }
+            }
+            (head, false)
+        };
+
+        let (head, closed_while_reading) = read_one(&mut socket);
+
+        // Nothing more is expected on a connection the server is keeping: a
+        // zero-length read here means it closed after answering.
+        let closed = closed_while_reading || {
+            socket
+                .set_read_timeout(Some(Duration::from_millis(250)))
+                .expect("short read timeout");
+            let mut probe = [0_u8; 1];
+            matches!(socket.read(&mut probe), Ok(0))
+        };
+
+        let reused = second.and_then(|request| {
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+            socket.write_all(request).ok()?;
+            socket.flush().ok()?;
+            let (head, _) = read_one(&mut socket);
+            head.lines().next().map(str::to_owned)
+        });
+
+        (Response { head, closed }, reused)
+    })
+    .await
+    .expect("the blocking client completes")
+}
+
+/// RFC 9112 section 6.3, item 4: "If a Transfer-Encoding header field is
+/// present in a request and the chunked transfer coding is not the final
+/// encoding, the message body length cannot be determined reliably; the server
+/// MUST respond with the 400 (Bad Request) status code and then close the
+/// connection."
+///
+/// The status was already pinned. The close was not, and ADR-0020 reasons about
+/// which layer answers without evidence, so this records what actually happens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_not_ending_in_chunked_is_refused_and_the_connection_closes() {
+    let address = start().await;
+
+    let (response, _) = exchange(
+        address,
+        b"POST /api/users HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked, gzip\r\n\r\n0\r\n\r\n",
+        None,
+    )
+    .await;
+
+    let status = response.head.lines().next().unwrap_or_default();
+    assert!(
+        status.contains("400"),
+        "a list not ending in chunked must be refused with 400, got: {status}"
+    );
+    assert!(
+        response.closed,
+        "RFC 9112 section 6.3 requires the connection to close after this \
+         refusal; it stayed open. Head was: {head}",
+        head = response.head
+    );
+}
+
+/// The counterpart, and the claim ADR-0020 actually rests on: a refusal whose
+/// list *does* end in `chunked` leaves the framing unambiguous, so the
+/// connection should still be usable. If this fails, ADR-0020's reasoning is
+/// wrong and the ADR needs amending, not this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_survives_a_transfer_coding_refusal() {
+    let address = start().await;
+
+    let (response, reused) = exchange(
+        address,
+        b"POST /api/users HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+        Some(b"GET /nope HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n"),
+    )
+    .await;
+
+    let status = response.head.lines().next().unwrap_or_default();
+    assert!(
+        status.contains("400"),
+        "an unsupported coding must be refused with 400, got: {status}"
+    );
+
+    match reused {
+        Some(second) => assert!(
+            second.contains("404"),
+            "the connection must stay usable after this refusal, and the second \
+             request must be routed normally, got: {second}"
+        ),
+        None => panic!(
+            "the connection did not survive the refusal, so ADR-0020's \
+             reasoning needs amending. Head was: {head}",
+            head = response.head
+        ),
+    }
+}
