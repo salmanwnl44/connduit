@@ -1256,10 +1256,48 @@ async fn forward(
             }
 
             let headers = forwarding::filter_response_headers(response.headers());
+
+            // A body that is already broken when the head arrives can still be
+            // answered, because the status is only fixed once this function
+            // returns a response. The HTTP layer has not flushed anything yet,
+            // so relaying a `200` and then failing leaves the client with no
+            // answer at all (#330).
+            //
+            // The stream is polled once with a waker that wakes nothing. An
+            // error sitting in the buffer -- which is where it is when the
+            // chunk shared a packet with the head -- is seen now, and a body
+            // whose first chunk has not arrived reads as `Pending` and is
+            // relayed unchanged. Nothing waits for a chunk, so a response that
+            // sends its head early and its first chunk much later, as a
+            // server-sent-events stream does, is not held back.
+            //
+            // `Pending` here leaves the no-op waker registered, which wakes
+            // nothing. That is safe because the stream is handed straight to
+            // the HTTP layer, whose first poll registers the real waker before
+            // anything can be missed.
+            let mut upstream_body = Box::pin(response.bytes_stream());
+            let mut peek = std::task::Context::from_waker(std::task::Waker::noop());
+            let (first, rest) =
+                match futures_core::Stream::poll_next(upstream_body.as_mut(), &mut peek) {
+                    std::task::Poll::Ready(Some(Err(_))) => {
+                        return (
+                            GatewayError::Upstream.response(request_id),
+                            "upstream_error",
+                        );
+                    }
+                    std::task::Poll::Ready(Some(chunk)) => (Some(chunk), Some(upstream_body)),
+                    // The body ended on the first poll: there is nothing to relay
+                    // and nothing left to poll.
+                    std::task::Poll::Ready(None) => (None, None),
+                    std::task::Poll::Pending => (None, Some(upstream_body)),
+                };
+
             // `read_idle` on the upstream side: a body that stops arriving is
             // cut, which releases the permits the stream owns.
-            let body =
-                idle::IdleStream::new(response.bytes_stream(), state.config().timeouts.read_idle);
+            let body = idle::IdleStream::new(
+                body::Prepended::new(first, rest),
+                state.config().timeouts.read_idle,
+            );
             let body = capacity::GuardedStream::new(body, guard);
 
             // The exchange is final only when this body ends, so the record
