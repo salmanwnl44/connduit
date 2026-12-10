@@ -17,6 +17,9 @@ const VALID: &[&str] = &[
     "valid-two-routes.toml",
     "valid-admin-public.toml",
     "no-admin.toml",
+    // Two distinct targets under one upstream. This was an invalid fixture
+    // until more than one target was accepted.
+    "multi-target.toml",
 ];
 
 /// Invalid fixtures paired with the field path the error must name.
@@ -32,7 +35,7 @@ const INVALID: &[(&str, &str)] = &[
     ("no-routes.toml", "routes"),
     ("empty-upstream-id.toml", "upstreams[0].id"),
     ("duplicate-upstream-id.toml", "upstreams[1].id"),
-    ("multi-target.toml", "upstreams[1].targets"),
+    ("duplicate-target-url.toml", "upstreams[1].targets[1].url"),
     ("empty-route-id.toml", "routes[0].id"),
     ("duplicate-route-id.toml", "routes[1].id"),
     ("path-no-slash.toml", "routes[0].match.path"),
