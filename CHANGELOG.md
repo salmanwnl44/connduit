@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A `Transfer-Encoding` that lists any coding besides `chunked` is refused with 400. `gzip, chunked` and `chunked, chunked` were accepted: one layer of chunking was removed and the rest was forwarded as if it were the content. Only `chunked` alone is supported, as the HTTP contract says (#328).
 - A request is refused with 400 when the path it would be forwarded with begins with `//`, which many backends read as a request for another host. With `strip_prefix` on a route on `/api`, `/api//other.example/x` was forwarded as `//other.example/x`. Repeated slashes later in the path are still forwarded unchanged (#329).
 - A `101 Switching Protocols` from an upstream is answered `502` (`upstream_error`) instead of being relayed. The gateway refuses upgrade requests, so no client has asked for one (#330).
+- `connduit validate`, and a run with no `--config`, wait for the log queue to be written out before the process exits, as a served run already did. Nothing was observed to be lost — the queue drained in time under the timing that exists today — but nothing enforced it, and the lines at risk are the diagnostics the command exists to report (#404).
 
 ## [0.2.1] - 2026-12-08
 
