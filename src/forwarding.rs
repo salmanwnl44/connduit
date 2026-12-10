@@ -456,7 +456,7 @@ fn forwarded() -> HeaderName {
 /// Inbound `Forwarded` and `X-Forwarded-*` values are overwritten or removed
 /// unless the peer is a trusted proxy, because an untrusted client must not be
 /// able to claim an identity or a protocol it did not use. The same applies to
-/// the conventional address headers in [`CONVENTIONAL_ADDRESS_HEADERS`].
+/// the conventional address headers in `CONVENTIONAL_ADDRESS_HEADERS`.
 ///
 /// `Via` is appended to rather than replaced, whatever the peer: see
 /// `with_forwarded` for why, and note that an untrusted client's `Via` entries
