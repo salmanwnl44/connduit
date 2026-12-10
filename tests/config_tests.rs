@@ -332,13 +332,13 @@ fn a_cidr_with_host_bits_is_rejected_and_the_message_names_the_network() {
         let error = connduit::config::units::parse_cidr(value)
             .expect_err(&format!("\"{value}\" sets host bits and must be refused"));
 
-        assert!(
-            error.contains("host bits must be zero"),
-            "\"{value}\" must be refused for its host bits, got: {error}"
-        );
-        assert!(
-            error.contains(suggested),
-            "the message must name {suggested} for \"{value}\", got: {error}"
+        // The whole message, not a substring of it: `contains(suggested)` would
+        // also accept a message naming a longer address that happens to contain
+        // the expected one, since "110.0.0.0/8" contains "10.0.0.0/8".
+        assert_eq!(
+            error,
+            format!("host bits must be zero; use {suggested}"),
+            "\"{value}\" must be refused for its host bits, naming {suggested}"
         );
     }
 }
