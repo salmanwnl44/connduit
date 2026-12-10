@@ -50,7 +50,7 @@ pub enum Outcome {
     /// The client stopped sending its request body past `read_idle`.
     ///
     /// Appended rather than placed beside [`Outcome::ClientAbort`], which
-    /// would read better, because [`Outcome::index`] is the discriminant and
+    /// would read better, because `Outcome::index` is the discriminant and
     /// `ALL` fixes the order the snapshot reports. Inserting would renumber
     /// every counter after it.
     ClientTimeout,
