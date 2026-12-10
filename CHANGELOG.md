@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- Forwarding metadata from an untrusted client no longer reaches the upstream (GHSA-rjmc-4vp8-37w5). `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` and `Forwarded` were already replaced or removed for a peer outside `trusted_proxies`, but every other `X-Forwarded-*` header was relayed verbatim, as were the conventional address headers `X-Real-IP`, `True-Client-IP` and `X-Client-IP`. An upstream reading any of them saw a value the client chose. Every `X-Forwarded-*` header is now removed from an untrusted peer, by prefix rather than by a list of names, so `X-Forwarded-Port` and `X-Forwarded-Server` are covered along with anything not enumerated; the three conventional names are removed as well. Underscores are folded to hyphens before matching, because CGI and FastCGI map both `X-Forwarded-For` and `X_Forwarded_For` to `HTTP_X_FORWARDED_FOR`, so a PHP or CGI upstream cannot tell the two spellings apart. A trusted proxy's values are unchanged. `Via` continues to be appended rather than replaced, because RFC 9110 defines that behaviour and a client may itself be a proxy, so an untrusted client's `Via` entries are unverified and `SECURITY.md` now records that they must not be used for access decisions. Affects 0.1.0, 0.2.0 and 0.2.1 (#366).
+
 ### Added
 
 - `examples/delivery-platform`: a load and fault lab. It measures throughput, pushes past every limit, restarts a backend under load, and checks that the counters, the access log and memory agree afterwards. CI runs it in a short mode (#326).

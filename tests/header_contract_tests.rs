@@ -185,3 +185,99 @@ async fn a_trusted_forwarded_for_is_extended_and_forwarded_is_kept() {
         "a trusted proxy's Forwarded header is preserved"
     );
 }
+
+/// Address headers the gateway does not set do not survive an untrusted peer.
+///
+/// GHSA-rjmc-4vp8-37w5. `X-Forwarded-For`, `-Proto`, `-Host` and `Forwarded`
+/// were already trust-gated; these were relayed verbatim, so a backend reading
+/// any of them saw a value the client chose. `X-Forwarded-*` is removed by its
+/// prefix rather than by a list of names, which is why `X-Forwarded-Port` and
+/// `X-Forwarded-Server` are both covered without being enumerated in the code.
+#[tokio::test]
+async fn untrusted_address_headers_do_not_reach_the_upstream() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), &[], false)).await;
+
+    client()
+        .get(format!("http://{address}/api/users"))
+        .header("x-forwarded-port", "8443")
+        .header("x-forwarded-server", "attacker.test")
+        .header("x-real-ip", "1.2.3.4")
+        .header("true-client-ip", "1.2.3.4")
+        .header("x-client-ip", "1.2.3.4")
+        // The underscore spelling is the same claim to a CGI or FastCGI
+        // upstream, which maps both to `HTTP_X_FORWARDED_FOR`.
+        .header("x_forwarded_for", "1.2.3.4")
+        .header("x_real_ip", "1.2.3.4")
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    let request = forwarded(&upstream);
+
+    for name in [
+        "x-forwarded-port",
+        "x-forwarded-server",
+        "x-real-ip",
+        "true-client-ip",
+        "x-client-ip",
+        "x_forwarded_for",
+        "x_real_ip",
+    ] {
+        assert!(
+            request_header(&request, name).is_none(),
+            "{name} from an untrusted peer must not reach the upstream: {:?}",
+            request_header(&request, name)
+        );
+    }
+
+    // The three the gateway does set are still present, so the removal did not
+    // take the authoritative values with it.
+    assert_eq!(
+        request_header(&request, "x-forwarded-for").as_deref(),
+        Some("127.0.0.1"),
+        "removing supplied headers must not remove the observed peer"
+    );
+    assert_eq!(
+        request_header(&request, "x-forwarded-proto").as_deref(),
+        Some("http")
+    );
+    assert!(
+        request_header(&request, "x-forwarded-host").is_some(),
+        "the host the client addressed is still forwarded"
+    );
+}
+
+/// The removal is trust-gated, not unconditional.
+///
+/// A trusted proxy's `X-Forwarded-Port` is information the gateway cannot
+/// reconstruct -- it knows its own listener's port, not the one the client
+/// addressed on the proxy -- so stripping it from a trusted peer would lose
+/// something real. This is the counterpart that keeps the fix from becoming
+/// "always remove".
+#[tokio::test]
+async fn a_trusted_proxy_may_still_supply_other_forwarded_headers() {
+    let upstream = MockUpstream::builder().body("ok").start();
+    let address = start(config(&upstream.url(), &["127.0.0.1/32"], false)).await;
+
+    client()
+        .get(format!("http://{address}/api/users"))
+        .header("x-forwarded-port", "8443")
+        .header("x-real-ip", "1.2.3.4")
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    let request = forwarded(&upstream);
+
+    assert_eq!(
+        request_header(&request, "x-forwarded-port").as_deref(),
+        Some("8443"),
+        "a trusted proxy's port must be preserved"
+    );
+    assert_eq!(
+        request_header(&request, "x-real-ip").as_deref(),
+        Some("1.2.3.4"),
+        "a trusted proxy's address headers must be preserved"
+    );
+}

@@ -453,9 +453,14 @@ fn forwarded() -> HeaderName {
 /// inbound `Host`; then sets the upstream `Host`, generates forwarding
 /// metadata, and appends `Via`.
 ///
-/// Inbound `Forwarded` and `X-Forwarded-*` values are overwritten unless the
-/// peer is a trusted proxy, because an untrusted client must not be able to
-/// claim an identity or a protocol it did not use.
+/// Inbound `Forwarded` and `X-Forwarded-*` values are overwritten or removed
+/// unless the peer is a trusted proxy, because an untrusted client must not be
+/// able to claim an identity or a protocol it did not use. The same applies to
+/// the conventional address headers in [`CONVENTIONAL_ADDRESS_HEADERS`].
+///
+/// `Via` is appended to rather than replaced, whatever the peer: see
+/// `with_forwarded` for why, and note that an untrusted client's `Via` entries
+/// are unverified.
 #[must_use]
 pub fn filter_request_headers(headers: &HeaderMap, context: &ForwardContext<'_>) -> HeaderMap {
     let mut filtered = filter(headers, true);
@@ -477,8 +482,58 @@ pub fn filter_request_headers(headers: &HeaderMap, context: &ForwardContext<'_>)
     filtered
 }
 
+/// Client-address headers that are conventions rather than standards.
+///
+/// A backend may read any of these as the client address, so an untrusted
+/// client that sets one can claim an address it does not have. They are not a
+/// complete list of such conventions and cannot be: that is why
+/// `HTTP_CONTRACT.md` also states that a backend must not trust an address
+/// header the gateway does not set itself.
+const CONVENTIONAL_ADDRESS_HEADERS: [&str; 3] = ["x-real-ip", "true-client-ip", "x-client-ip"];
+
+/// True for a header name that carries forwarding metadata a client supplied.
+///
+/// Underscores are folded to hyphens before matching, because the two
+/// spellings are the same claim to some upstreams. CGI and FastCGI map a
+/// header name to an environment variable by upper-casing it and replacing
+/// `-` with `_`, so `X-Forwarded-For` and `X_Forwarded_For` both arrive as
+/// `HTTP_X_FORWARDED_FOR` -- a PHP or CGI backend cannot tell them apart.
+/// Matching only the hyphenated spelling would leave the underscore one to
+/// pass through and be read as the real thing.
+fn is_supplied_forwarding_metadata(name: &str) -> bool {
+    let normalised = name.replace('_', "-");
+
+    normalised.starts_with("x-forwarded-")
+        || normalised == "forwarded"
+        || CONVENTIONAL_ADDRESS_HEADERS
+            .iter()
+            .any(|known| *known == normalised)
+}
+
 /// Rewrites the forwarding metadata from what this hop actually observed.
 fn with_forwarded(filtered: &mut HeaderMap, incoming: &HeaderMap, context: &ForwardContext<'_>) {
+    // An untrusted client must not be able to supply forwarding metadata the
+    // gateway does not set itself (GHSA-rjmc-4vp8-37w5). The whole
+    // `x-forwarded-` prefix goes rather than a list of names, so
+    // `X-Forwarded-Port`, `X-Forwarded-Server` and any convention nobody
+    // enumerated are covered by the shape instead of by enumeration. The three
+    // the gateway does set are re-inserted below from what this hop observed.
+    //
+    // `Via` is deliberately not removed here: RFC 9110 defines it, an
+    // intermediary is expected to append its own entry, and a client that is
+    // itself a proxy may legitimately send one. An untrusted client's entries
+    // are therefore unverified, which `HTTP_CONTRACT.md` records.
+    if !context.trusted {
+        let supplied: Vec<_> = filtered
+            .keys()
+            .filter(|name| is_supplied_forwarding_metadata(name.as_str()))
+            .cloned()
+            .collect();
+        for name in supplied {
+            filtered.remove(&name);
+        }
+    }
+
     // A trusted proxy's existing list is extended; anything else starts fresh.
     let inherited = if context.trusted {
         incoming
