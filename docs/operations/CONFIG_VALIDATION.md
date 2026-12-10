@@ -59,6 +59,7 @@ reports its line.
 | Target count | none | `upstreams[i].targets` |
 | Target URL | scheme not `http` or `https`, missing host, port `0`, credentials, path, query, or fragment; or naming the same origin as an earlier target of the same upstream (`http://host:80` and `http://host` are one origin) | `upstreams[i].targets[j].url` |
 | Target CA bundle | set on a target whose URL is not `https`; file missing, not a regular file, over 1 MiB, holding no PEM certificate, or holding one that cannot be a trust anchor | `upstreams[i].targets[j].ca_file` |
+| Target CA agreement | two targets of one upstream naming different `ca_file` values, including one naming a file and another naming none. Temporary: one client serves all of an upstream's targets, so one target's extra roots would be trusted when dialling the rest (#395) | `upstreams[i].targets[j].ca_file` |
 | Route count | none | `routes` |
 | Route id | empty or duplicated | `routes[i].id` |
 | Route path | no leading `/`; query or fragment; trailing `/` (except root); empty segment; backslash; control character; `%2F`, `%5C`, or `%00`; a non-ASCII character (percent-encode it); `.` or `..` segment; duplicate `(path_type, path)` | `routes[i].match.path` |
@@ -77,6 +78,27 @@ to that upstream are then sent to its targets in rotation, one per request, in
 the order the file lists them. Each upstream rotates independently, and nothing
 about a request — path, method, headers, or client address — influences which
 target it gets.
+
+### Every target of one upstream needs the same `ca_file`
+
+Validation refuses an upstream whose targets name different `ca_file` values,
+and that includes the asymmetric case: target 1 naming a bundle and target 2
+naming none is refused too.
+
+One HTTP client serves all of an upstream's targets, and it is built from the
+first target's trust settings; a `ca_file` **adds** its roots to the operating
+system's trust store rather than replacing it. So a bundle written for one
+target would also be trusted when dialling every other target of that upstream,
+and in the asymmetric case target 2 would be verified against roots nobody
+configured for it. While only the first target was ever dialled this could not
+happen; rotation dials them all, so the configuration is refused rather than
+trust widened silently.
+
+A single target, several targets naming the same `ca_file`, and targets naming
+none at all all validate as before. **This is a temporary restriction, not a
+design rule:** #395 gives each target its own client and lifts it. Until then,
+put a private-CA target and a public-CA target under separate upstreams — which
+also keeps each one's trust where an operator can see it.
 
 ### A target that is down keeps its share
 
