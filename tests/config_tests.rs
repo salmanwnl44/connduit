@@ -303,3 +303,65 @@ fn a_diagnostic_prints_a_windows_path_unchanged() {
         "got: {failure}"
     );
 }
+
+/// A CIDR with host bits set is a configuration error, and the message has to
+/// name the block the operator meant. `trusted_proxies` is built from these
+/// (`src/config/validation.rs:27`), and that list decides whether inbound
+/// forwarding headers and request IDs are honoured, so a block that parses to
+/// the wrong network is a security question, not a formatting one.
+///
+/// Mutation testing found ten survivors across `has_host_bits` and
+/// `network_address`. The existing in-module test asserted only `is_err()` for
+/// `10.0.0.1/8`, and that one input is still rejected under a broken mask, so
+/// nothing pinned either function.
+#[test]
+fn a_cidr_with_host_bits_is_rejected_and_the_message_names_the_network() {
+    for (value, suggested) in [
+        ("10.0.0.1/8", "10.0.0.0/8"),
+        // Host bits outside the lowest byte: `10.1.0.0/8` is accepted when the
+        // host mask is built with `+ 1` instead of `- 1`, while `10.0.0.1/8`
+        // is rejected either way.
+        ("10.1.0.0/8", "10.0.0.0/8"),
+        ("192.168.1.5/24", "192.168.1.0/24"),
+        ("2001:db8::1/32", "2001:db8::/32"),
+        // Prefix 0 takes the wide branch in both functions, where the whole
+        // address is host bits.
+        ("2001:db8::1/0", "::/0"),
+        ("10.0.0.1/0", "0.0.0.0/0"),
+    ] {
+        let error = connduit::config::units::parse_cidr(value)
+            .expect_err(&format!("\"{value}\" sets host bits and must be refused"));
+
+        // The whole message, not a substring of it: `contains(suggested)` would
+        // also accept a message naming a longer address that happens to contain
+        // the expected one, since "110.0.0.0/8" contains "10.0.0.0/8".
+        assert_eq!(
+            error,
+            format!("host bits must be zero; use {suggested}"),
+            "\"{value}\" must be refused for its host bits, naming {suggested}"
+        );
+    }
+}
+
+/// The counterpart: a block whose host bits are already zero is accepted, at
+/// both ends of the prefix range and in both families. `172.16.0.0/12` is here
+/// deliberately — a prefix that is not a byte boundary, where the host bits
+/// span part of a byte, is the case a mask built the wrong way would refuse.
+#[test]
+fn a_cidr_whose_host_bits_are_zero_is_accepted() {
+    for value in [
+        "0.0.0.0/0",
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.1.0/24",
+        "192.168.1.5/32",
+        "::/0",
+        "2001:db8::/32",
+        "2001:db8::1/128",
+    ] {
+        assert!(
+            connduit::config::units::parse_cidr(value).is_ok(),
+            "\"{value}\" has no host bits and must be accepted"
+        );
+    }
+}
