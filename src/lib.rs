@@ -1178,6 +1178,16 @@ async fn forward(
         );
     };
 
+    // The chosen target goes on the access event and nowhere else. It is not a
+    // counter label: the number of targets is configuration, so labelling by
+    // target would make metric cardinality grow with the config file, which is
+    // what `Outcome::ALL` being a fixed array prevents. Recorded before the
+    // request is dispatched, so a forward that fails still names the target it
+    // failed on -- which is the question rotation creates.
+    if let Some(record) = record.as_mut() {
+        record.selected(chosen.url.as_str());
+    }
+
     let target = match forwarding::build_upstream_uri(&chosen.url, path, query) {
         Ok(target) => target,
         Err(_) => return (GatewayError::BadRequest.response(request_id), "bad_request"),
