@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `client_timeout`: a distinct log outcome and `/stats` counter for a client that stops sending its request body past `read_idle`. It was previously reported as `client_abort`, the same outcome as a client that hung up, which hid the difference between a `read_idle` set tighter than the clients in front of the gateway -- a tuning problem -- and a client or network that went away. The status is unchanged at `400`: a client that has stopped sending is unlikely to read any status, so the outcome is where the operational value is (#322). `docs/operations/RUNBOOK.md` claimed this case failed before a response, which was never true.
 - `examples/delivery-platform`: a load and fault lab. It measures throughput, pushes past every limit, restarts a backend under load, and checks that the counters, the access log and memory agree afterwards. CI runs it in a short mode (#326).
 - `examples/explorer`: a page, served through connduit, where each feature is a card that can be run. It shows what was sent, what came back, the access-log line, and whether the behaviour matched. CI runs all 42 scenarios (#331).
 
