@@ -710,7 +710,7 @@ fn validate_upstreams(
                 if target.ca_file != first.ca_file {
                     errors.push(ValidationError::new(
                         format!("upstreams[{index}].targets[{position}].ca_file"),
-                        "every target of one upstream must declare the same ca_file,                          because one client serves them all and its extra roots would                          be trusted when dialling the others"
+                        "every target of one upstream must declare the same ca_file: one client serves them all, so one target's extra roots would be trusted when dialling the others"
                             .to_owned(),
                     ));
                 }
