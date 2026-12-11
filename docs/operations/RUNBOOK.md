@@ -93,7 +93,13 @@ or has been abandoned.
 | `duration_ms` | the whole exchange, including the response body |
 | `upstream_ttfb_ms` | dispatch to upstream response headers; absent unless forwarded |
 | `bytes_in`, `bytes_out` | request-body bytes sent upstream, response-body bytes relayed |
-| `outcome` | `forwarded`, `forwarded_after_retry`, `client_abort`, `upstream_abort`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_tls`, `upstream_connect_timeout`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented` |
+| `outcome` | `forwarded`, `forwarded_after_retry`, `client_abort`, `upstream_abort`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_tls`, `upstream_connect_timeout`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented`, `client_too_slow` |
+
+`client_too_slow` means the gateway cut the connection because the client took
+bytes more slowly than `limits.min_response_rate` while a response was being
+written to it. It appears only when that floor is configured; it is off by
+default. The logged `status` is the one already sent, because the response head
+had gone before the floor could trigger, and nothing further was sent.
 
 Paths, queries, headers, and bodies are never logged. Credentials, cookies, and
 query values cannot leak through a line
@@ -148,6 +154,7 @@ bytes (`src/idle.rs`):
 | Situation | Bound | Log outcome |
 |---|---|---|
 | A write to the client makes no progress | `write_idle`, then the connection is aborted | `client_abort` |
+| The client takes bytes, but below the configured floor | `limits.min_response_rate` over a fixed 10 s window, the first window of each response exempt; then the connection is cut | `client_too_slow` |
 | The client stalls while sending a request body the gateway is reading | `read_idle` | the request fails before a response |
 | A request with a body waits for a capacity slot or an upstream connection | `queue_wait`, `upstream_connect`; `read_idle` does not run until the body is read | `capacity_exceeded`, `upstream_connect`, `upstream_connect_timeout` |
 | The upstream stops sending a response body | `read_idle` between chunks, then the client connection is aborted | `upstream_abort` |
@@ -156,6 +163,16 @@ bytes (`src/idle.rs`):
 
 An upstream that stops reading a request body is covered by the last row until
 it answers, and by the response rows afterwards.
+
+The throughput floor in the second row is the one bound here that is not an
+inactivity timer: `write_idle` cannot catch a client that takes a byte every
+few seconds, because every byte resets it. The floor is off unless
+`limits.min_response_rate` is set; see
+`docs/operations/CONFIG_VALIDATION.md` for how to set it and what the fixed
+window means. A rise in `client_too_slow` on `/stats` after a change to that
+setting means the floor is now catching real clients: compare it with
+`client_abort` before and after, and lower the rate rather than widening the
+window, which is not configurable.
 
 ### TLS
 

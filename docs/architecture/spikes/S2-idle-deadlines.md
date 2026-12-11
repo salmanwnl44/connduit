@@ -48,6 +48,23 @@ of how many bytes the kernel accepted. Therefore a `write_idle` expiry must **ab
 the connection**, never retry the write — the downstream is gone either way, and
 retrying could duplicate or reorder bytes.
 
+**Later finding, from #333: above TLS, a ready write is not progress.**
+This spike measured the wrapper over a plain socket, where `Ready(Ok(n))` from
+`poll_write` means the kernel accepted `n` bytes -- so treating a ready write as
+progress was correct. With a TLS layer between the wrapper and the socket it is
+not: `tokio-rustls` returns `Ready(Ok(n))` once it has copied plaintext into its
+own buffer, and documents that "it does not guarantee the final data to be sent.
+To be cautious, you must manually call `flush`." A client that stopped reading
+could therefore clear the deadline once per buffered frame, measured at 6005 ms
+against a 3 s bound.
+
+The write deadline is now cleared by a completed **flush** rather than by a
+write, because `Stream::poll_flush` drives `write_io`, which returns `Pending`
+on `WouldBlock` from the socket. So "at the I/O layer" is satisfied at the TLS
+layer's boundary with the socket rather than at the socket itself. A ready
+**read** is still progress and is unchanged: TLS yields plaintext only after
+decrypting a complete record, which requires bytes off the socket.
+
 **3. The feature flag is part of the finding.**
 `AsyncReadExt` / `AsyncWriteExt` require tokio's `io-util` feature, which the crate
 did not enable. It is added here. This is a feature on an approved dependency, not

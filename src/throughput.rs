@@ -1,0 +1,800 @@
+//! Minimum response throughput: the slow-client floor (ADR-0023).
+//!
+//! `write_idle` bounds how long a client may take *nothing*. It cannot bound a
+//! client that takes a byte every few seconds, which resets an inactivity timer
+//! for ever while holding a connection, a buffer and an upstream slot. This
+//! module adds the other bound: while a response is being written, the client
+//! must take at least `min_response_rate` bytes per second.
+//!
+//! Three properties, all from ADR-0023:
+//!
+//! - **A tumbling window, not deadline credit.** Each window of [`WINDOW`]
+//!   requires `min_response_rate * WINDOW` bytes of its own. Nothing carries
+//!   forward, so a client cannot buy silence with an earlier burst -- which on
+//!   a response is exactly the attacker's move. Apache's `MinRate` grants
+//!   credit per byte with no window and no decay, and its uncapped body stage
+//!   therefore banks on the order of 2,100 seconds of silence per megabyte.
+//! - **Bytes count where the socket takes them.** Above TLS an accepted write
+//!   means the plaintext was buffered, not sent (#333), so [`RateMeter::wrote`]
+//!   only parks bytes and [`RateMeter::flushed`] is what credits them.
+//! - **The floor runs only while the gateway owes the client bytes.** Not
+//!   between requests, and not while the gateway is itself waiting for the
+//!   upstream: see [`RateMeter::observe`].
+//!
+//! The first window of each response is exempt. That is the grace period, so a
+//! response whose first bytes are small or slow is not cut for it.
+
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use hyper::body::{Body, Frame, SizeHint};
+use tokio::time::{Instant, Sleep};
+
+use crate::idle::due;
+
+/// The tumbling window the floor is measured over.
+///
+/// Fixed, and documented rather than configured (ADR-0023): one knob is easy
+/// to add later and hard to remove. The value assumes ten seconds is long
+/// enough to ride out a congestion-window dip or a retransmit on a healthy
+/// connection. That is an assumption, not a measurement; if healthy clients
+/// are cut in the field, this constant is the first thing to re-examine, by
+/// superseding the ADR rather than quietly changing it.
+pub const WINDOW: Duration = Duration::from_secs(10);
+
+/// Shared state between a connection's stream and the responses it writes.
+///
+/// One floor is created per connection when `min_response_rate` is set, and
+/// none at all when it is `0`. The stream owns the window itself
+/// ([`RateMeter`]); this handle carries only what the two sides must agree on:
+/// whether a response is being written, which response it is, and whether the
+/// connection was cut for failing the floor.
+#[derive(Debug, Clone, Default)]
+pub struct ResponseFloor(Arc<FloorState>);
+
+#[derive(Debug, Default)]
+struct FloorState {
+    /// A response is being written to the client.
+    writing: AtomicBool,
+    /// Counts responses, so a new one starts a new window and a new grace
+    /// period even when the window of the last one never ended.
+    response: AtomicU64,
+    /// The connection was cut for failing the floor.
+    cut: AtomicBool,
+}
+
+impl ResponseFloor {
+    /// Creates a floor with no response in flight.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Marks the start of a response: the gateway now owes this client bytes.
+    pub fn response_started(&self) {
+        self.0.response.fetch_add(1, Ordering::Release);
+        self.0.writing.store(true, Ordering::Release);
+    }
+
+    /// Marks the response fully written, failed, or abandoned.
+    pub fn response_finished(&self) {
+        self.0.writing.store(false, Ordering::Release);
+    }
+
+    /// True when the connection was cut for failing the floor.
+    ///
+    /// The access record reads this to log `client_too_slow` instead of
+    /// `client_abort`: both are a connection cut mid-response, and only this
+    /// says the gateway cut it.
+    #[must_use]
+    pub fn was_cut(&self) -> bool {
+        self.0.cut.load(Ordering::Acquire)
+    }
+
+    fn is_writing(&self) -> bool {
+        self.0.writing.load(Ordering::Acquire)
+    }
+
+    fn response(&self) -> u64 {
+        self.0.response.load(Ordering::Acquire)
+    }
+
+    /// Records that this connection was cut for failing the floor.
+    pub(crate) fn record_cut(&self) {
+        self.0.cut.store(true, Ordering::Release);
+    }
+}
+
+/// A response body that keeps the floor armed while it is being written.
+///
+/// Wrapping is what arms the floor, and dropping is what disarms it: the body
+/// is dropped when the response has been relayed, has failed, or has been
+/// abandoned, which is also when the gateway stops owing the client bytes.
+#[derive(Debug)]
+pub struct MeteredResponse<B> {
+    inner: B,
+    floor: ResponseFloor,
+}
+
+impl<B> MeteredResponse<B> {
+    /// Wraps `inner`, arming `floor` for the length of the response.
+    #[must_use]
+    pub fn new(inner: B, floor: ResponseFloor) -> Self {
+        floor.response_started();
+        Self { inner, floor }
+    }
+}
+
+impl<B> Drop for MeteredResponse<B> {
+    fn drop(&mut self) {
+        self.floor.response_finished();
+    }
+}
+
+impl<B> Body for MeteredResponse<B>
+where
+    B: Body + Unpin,
+{
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        Pin::new(&mut self.get_mut().inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+/// One connection's tumbling window.
+///
+/// The meter lives in the stream, which is the only place that sees bytes
+/// reach the socket, and is polled from the connection's own task: all of its
+/// state is plain, not atomic.
+#[derive(Debug)]
+pub struct RateMeter {
+    /// Bytes that must reach the socket in each window.
+    required: u64,
+    floor: ResponseFloor,
+    /// Fires at the end of the current window, so a client that stops reading
+    /// is noticed while the connection is parked on its pending write.
+    sleep: Pin<Box<Sleep>>,
+    /// Bytes the socket has taken in the current window.
+    flushed: u64,
+    /// Bytes the layer below accepted but has not proved it flushed.
+    buffered: u64,
+    /// Time already charged to the current window.
+    elapsed: Duration,
+    /// When the span that is now ending began.
+    since: Option<Instant>,
+    /// The previous poll left the write pending, so the time since then was
+    /// spent waiting for this client.
+    blocked: bool,
+    /// Which response the current window belongs to.
+    response: u64,
+    /// This response's first window is its grace period.
+    grace: bool,
+}
+
+impl RateMeter {
+    /// Creates a meter requiring `rate` bytes per second.
+    ///
+    /// `rate` is validated at startup, so the multiplication cannot overflow;
+    /// it saturates rather than panicking for a configuration built in code.
+    #[must_use]
+    pub fn new(rate: u64, floor: ResponseFloor) -> Self {
+        Self {
+            required: rate.saturating_mul(WINDOW.as_secs()),
+            floor,
+            sleep: Box::pin(tokio::time::sleep(WINDOW)),
+            flushed: 0,
+            buffered: 0,
+            elapsed: Duration::ZERO,
+            since: None,
+            blocked: false,
+            response: 0,
+            grace: true,
+        }
+    }
+
+    /// Records bytes the layer below accepted, which do not count yet.
+    ///
+    /// Above TLS this means the plaintext was copied into the TLS layer's own
+    /// buffer. `tokio-rustls` says so itself: a write "does not guarantee the
+    /// final data to be sent. To be cautious, you must manually call `flush`."
+    /// Counting here would report a client that takes nothing as fast (#333).
+    pub fn wrote(&mut self, bytes: usize) {
+        self.buffered = self
+            .buffered
+            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
+    }
+
+    /// Records a completed flush: everything buffered reached the socket.
+    ///
+    /// A flush drives the socket write and reports `Pending` when it would
+    /// block, so a flush that completes is the progress signal.
+    pub fn flushed(&mut self) {
+        self.flushed = self
+            .flushed
+            .saturating_add(std::mem::take(&mut self.buffered));
+    }
+
+    /// Call after every write-path poll. `true` means cut the connection.
+    ///
+    /// `blocked` says whether this poll left the write pending. Only time that
+    /// followed such a poll counts towards the window, because only then is
+    /// the gateway known to have been holding bytes this client would not
+    /// take. The gap after a poll that completed is charged to nobody: the
+    /// gateway may have spent it waiting for the upstream, which is not the
+    /// client's fault. On a client that has stopped reading that gap is
+    /// microseconds, so the window still closes on time.
+    pub fn observe(&mut self, cx: &mut Context<'_>, blocked: bool) -> bool {
+        let now = Instant::now();
+        let mut since = self.since.take();
+        let was_blocked = self.blocked;
+        self.blocked = blocked;
+
+        // A new response gets a new window and a new grace period, whatever
+        // became of the last one. The span in progress goes with it: time the
+        // previous response spent blocked is not this one's.
+        let response = self.floor.response();
+        if response != self.response {
+            self.response = response;
+            self.grace = true;
+            since = None;
+            self.restart();
+        }
+
+        // Nothing is owed: no window runs. This is the keep-alive wait and
+        // anything else that writes to a client the gateway owes nothing.
+        if !self.floor.is_writing() {
+            self.restart();
+            return false;
+        }
+
+        if let Some(since) = since.filter(|_| was_blocked) {
+            self.elapsed = self
+                .elapsed
+                .saturating_add(now.saturating_duration_since(since));
+        }
+
+        if self.elapsed >= WINDOW {
+            let met = self.grace || self.flushed >= self.required;
+            self.grace = false;
+            self.restart();
+
+            if !met {
+                self.floor.record_cut();
+                return true;
+            }
+        }
+
+        self.since = Some(now);
+        if blocked {
+            self.sleep
+                .as_mut()
+                .reset(due(now, WINDOW.saturating_sub(self.elapsed)));
+            // The result does not matter: polling is what registers the waker
+            // that brings this task back when the window ends.
+            let _ = self.sleep.as_mut().poll(cx);
+        }
+
+        false
+    }
+
+    /// Starts the window over. Buffered bytes stay: the client has not taken
+    /// them yet, so they count in whichever window it does.
+    fn restart(&mut self) {
+        self.elapsed = Duration::ZERO;
+        self.flushed = 0;
+        self.since = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Poll};
+    use std::time::Duration;
+
+    use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+    use tokio::time::{Instant, Sleep};
+
+    use super::{ResponseFloor, WINDOW};
+    use crate::idle::{IdleTimeoutStream, ReadIdleGate};
+
+    /// Idle bounds long enough that nothing here reaches them: the floor must
+    /// be what cuts a client, never `read_idle` or `write_idle`.
+    const LONG: Duration = Duration::from_secs(3600);
+    /// One kibibyte per second, so one window requires 10 KiB.
+    const RATE: u64 = 1024;
+    /// Response frames, small enough that at most this much is ever in flight
+    /// and uncounted at a window boundary.
+    const FRAME: usize = 256;
+
+    /// A socket that drains at a fixed byte rate: a client that reads steadily.
+    ///
+    /// Bytes taken are computed from a fixed origin rather than accumulated per
+    /// poll, so the model cannot drift. `capacity` is the buffer below: writes
+    /// are accepted until it is full, as a kernel socket buffer behaves.
+    struct PacedSink {
+        rate: u64,
+        capacity: u64,
+        origin: Instant,
+        offered: u64,
+        sleep: Pin<Box<Sleep>>,
+    }
+
+    impl PacedSink {
+        fn new(rate: u64, capacity: u64) -> Self {
+            Self {
+                rate,
+                capacity,
+                origin: Instant::now(),
+                offered: 0,
+                sleep: Box::pin(tokio::time::sleep(Duration::ZERO)),
+            }
+        }
+
+        /// Bytes the peer has taken by now.
+        fn taken(&self) -> u64 {
+            let nanos = Instant::now()
+                .saturating_duration_since(self.origin)
+                .as_nanos();
+            let allowed = nanos * u128::from(self.rate) / 1_000_000_000;
+            self.offered.min(u64::try_from(allowed).unwrap_or(u64::MAX))
+        }
+
+        /// Wakes this task once `bytes` more have drained.
+        fn wake_after(&mut self, bytes: u64, cx: &mut Context<'_>) {
+            let nanos = u128::from(bytes) * 1_000_000_000 / u128::from(self.rate);
+            // Never zero: a zero sleep would spin instead of letting the
+            // paused clock move on.
+            let wait = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+                .max(Duration::from_nanos(1));
+            self.sleep.as_mut().reset(Instant::now() + wait);
+            let _ = self.sleep.as_mut().poll(cx);
+        }
+    }
+
+    impl AsyncRead for PacedSink {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for PacedSink {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buffer: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let this = self.get_mut();
+            let room = this.capacity.saturating_sub(this.offered - this.taken());
+
+            if room == 0 {
+                this.wake_after(1, cx);
+                return Poll::Pending;
+            }
+
+            let taken = u64::try_from(buffer.len()).unwrap_or(u64::MAX).min(room);
+            this.offered += taken;
+            Poll::Ready(Ok(usize::try_from(taken).unwrap_or(usize::MAX)))
+        }
+
+        /// Completes once the peer has taken everything offered.
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            let queued = this.offered - this.taken();
+
+            if queued == 0 {
+                return Poll::Ready(Ok(()));
+            }
+
+            this.wake_after(queued, cx);
+            Poll::Pending
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A socket that takes a burst and then nothing: the slow-read attacker.
+    ///
+    /// While `reading` it takes everything offered and every flush completes.
+    /// Once it stops, writes are still accepted into the buffer below -- which
+    /// is why a write is not progress (#333) -- and no flush completes again.
+    struct BurstThenStall {
+        room: usize,
+        reading: Arc<AtomicBool>,
+    }
+
+    impl BurstThenStall {
+        fn new(reading: &Arc<AtomicBool>) -> Self {
+            Self {
+                room: 64 * 1024,
+                reading: Arc::clone(reading),
+            }
+        }
+
+        fn reading(&self) -> bool {
+            self.reading.load(Ordering::Acquire)
+        }
+    }
+
+    impl AsyncRead for BurstThenStall {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for BurstThenStall {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buffer: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.reading() {
+                return Poll::Ready(Ok(buffer.len()));
+            }
+            if self.room == 0 {
+                return Poll::Pending;
+            }
+            let taken = buffer.len().min(self.room);
+            self.room -= taken;
+            Poll::Ready(Ok(taken))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if self.reading() {
+                return Poll::Ready(Ok(()));
+            }
+            Poll::Pending
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Writes one frame and flushes it, the way a server streams a body.
+    async fn write_frame<S: AsyncRead + AsyncWrite + Unpin>(
+        stream: &mut IdleTimeoutStream<S>,
+        frame: &[u8],
+    ) -> io::Result<()> {
+        stream.write_all(frame).await?;
+        stream.flush().await
+    }
+
+    /// Writes frames until one fails, which is how a cut surfaces.
+    async fn write_until_cut<S: AsyncRead + AsyncWrite + Unpin>(
+        stream: &mut IdleTimeoutStream<S>,
+    ) -> io::Error {
+        loop {
+            if let Err(error) = write_frame(stream, &[b'x'; FRAME]).await {
+                return error;
+            }
+        }
+    }
+
+    fn floored<S>(sink: S, rate: u64, floor: &ResponseFloor) -> IdleTimeoutStream<S> {
+        IdleTimeoutStream::new(sink, LONG, LONG, ReadIdleGate::new())
+            .with_rate_floor(rate, floor.clone())
+    }
+
+    /// The test that matters most: a floor that cuts healthy slow clients is
+    /// worse than no floor.
+    ///
+    /// This client reads at 4 KiB/s against a 1 KiB/s floor -- slow in
+    /// absolute terms, and steady. The transfer spans six windows, so the
+    /// floor is evaluated five times after the grace window and must pass
+    /// every one of them.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_but_steady_client_above_the_floor_is_never_cut() {
+        const WINDOWS: u64 = 6;
+        const CLIENT_RATE: u64 = RATE * 4;
+
+        let floor = ResponseFloor::new();
+        let mut stream = floored(PacedSink::new(CLIENT_RATE, 4096), RATE, &floor);
+        floor.response_started();
+
+        let started = Instant::now();
+        let frames = usize::try_from(CLIENT_RATE * WINDOW.as_secs() * WINDOWS).unwrap() / FRAME;
+        for frame in 0..frames {
+            write_frame(&mut stream, &[b'x'; FRAME])
+                .await
+                .unwrap_or_else(|error| panic!("frame {frame} of {frames}: {error}"));
+        }
+
+        assert!(
+            started.elapsed() > WINDOW * 5,
+            "the transfer must outlast several windows to prove anything, took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            !floor.was_cut(),
+            "a client reading above the floor must be kept"
+        );
+    }
+
+    /// The case deadline credit misses, and the reason for a tumbling window.
+    ///
+    /// The burst is six times what a window requires, so Apache-style credit
+    /// would buy this client over half an hour of silence at this rate. A
+    /// tumbling window starts from zero, so the burst buys nothing and the cut
+    /// comes one window after the grace window.
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_then_stall_client_is_cut_after_one_window_and_the_grace() {
+        let reading = Arc::new(AtomicBool::new(true));
+        let floor = ResponseFloor::new();
+        let mut stream = floored(BurstThenStall::new(&reading), RATE, &floor);
+        floor.response_started();
+
+        // The burst: 64 KiB taken and flushed at once.
+        write_frame(&mut stream, &vec![b'x'; 64 * 1024])
+            .await
+            .expect("the burst is taken");
+
+        reading.store(false, Ordering::Release);
+        let started = Instant::now();
+        let error = write_until_cut(&mut stream).await;
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            floor.was_cut(),
+            "the cut must be the floor's, so the request is logged client_too_slow"
+        );
+        assert_eq!(
+            started.elapsed(),
+            WINDOW * 2,
+            "the grace window, then the first window the client fails"
+        );
+    }
+
+    /// The exit criterion's second clause: a client idle while the gateway owes
+    /// it nothing is not cut.
+    ///
+    /// The write here stays pending for ten windows with no response in
+    /// flight, which is what the tail of a finished response and a keep-alive
+    /// connection look like from the socket's side.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_the_gateway_owes_nothing_is_not_cut() {
+        let reading = Arc::new(AtomicBool::new(true));
+        let floor = ResponseFloor::new();
+        let mut stream = floored(BurstThenStall::new(&reading), RATE, &floor);
+
+        floor.response_started();
+        write_frame(&mut stream, b"the response")
+            .await
+            .expect("the response is written");
+        floor.response_finished();
+        reading.store(false, Ordering::Release);
+
+        let waited = tokio::time::timeout(WINDOW * 10, write_until_cut(&mut stream)).await;
+
+        assert!(
+            waited.is_err(),
+            "nothing is owed, so no window runs and nothing is cut"
+        );
+        assert!(!floor.was_cut());
+    }
+
+    /// A new response starts a new window and a new grace period, so neither
+    /// an earlier idle period nor an earlier window carries into it.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_response_starts_its_own_window() {
+        let reading = Arc::new(AtomicBool::new(false));
+        let floor = ResponseFloor::new();
+        let mut stream = floored(BurstThenStall::new(&reading), RATE, &floor);
+
+        // A first response that uses up its grace window and is then
+        // abandoned before the window that would have cut it ends.
+        floor.response_started();
+        let abandoned = tokio::time::timeout(WINDOW * 3 / 2, write_until_cut(&mut stream)).await;
+        assert!(
+            abandoned.is_err(),
+            "the grace window cannot cut anyone, so nothing has happened yet"
+        );
+        floor.response_finished();
+
+        // The next response is measured from its own start.
+        floor.response_started();
+        let started = Instant::now();
+        let error = write_until_cut(&mut stream).await;
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            started.elapsed(),
+            WINDOW * 2,
+            "the new response gets its own grace window"
+        );
+    }
+
+    /// Over real TLS: the bytes that count are the ones the socket took.
+    ///
+    /// The client completes a handshake and then reads nothing. `tokio-rustls`
+    /// keeps accepting plaintext into its own buffer and reporting it written
+    /// -- here it accepts more than a window requires -- while almost nothing
+    /// reaches the transport. A floor measured where plaintext is accepted
+    /// would call this client fast and never cut it; measured at the flush, it
+    /// cuts it one window after the grace window.
+    #[tokio::test(start_paused = true)]
+    async fn over_tls_only_the_bytes_the_socket_took_count() {
+        use std::sync::Arc;
+
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+        use tokio::io::AsyncReadExt;
+
+        let key = rcgen::KeyPair::generate().expect("generate a key");
+        let certificate = rcgen::CertificateParams::new(vec!["localhost".to_owned()])
+            .expect("the certificate parameters are valid")
+            .self_signed(&key)
+            .expect("sign a throwaway certificate");
+
+        let provider = || Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let server = rustls::ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .expect("the provider supports the default protocol versions")
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.der().clone()],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der())),
+            )
+            .expect("the certificate and key match");
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(certificate.der().clone())
+            .expect("the certificate is a usable trust anchor");
+        let client = rustls::ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .expect("the provider supports the default protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+
+        // A transport that holds little, so the client's own window is what
+        // bounds what can leave: a stalled peer, not a stalled gateway.
+        let (server_io, client_io) = tokio::io::duplex(2048);
+
+        let peer = tokio::spawn(async move {
+            let mut stream = tokio_rustls::TlsConnector::from(Arc::new(client))
+                .connect(
+                    ServerName::try_from("localhost").expect("a valid server name"),
+                    client_io,
+                )
+                .await
+                .expect("the handshake completes");
+
+            // One read, to prove the connection works, and then nothing: this
+            // is the client that stops reading.
+            let mut byte = [0u8; 1];
+            let _ = stream.read(&mut byte).await;
+            std::future::pending::<()>().await;
+        });
+
+        let tls = tokio_rustls::TlsAcceptor::from(Arc::new(server))
+            .accept(server_io)
+            .await
+            .expect("the handshake completes");
+
+        let floor = ResponseFloor::new();
+        let mut stream = floored(tls, RATE, &floor);
+        floor.response_started();
+        let started = Instant::now();
+        let required = RATE * WINDOW.as_secs();
+        // More than a window requires, and well inside what `tokio-rustls`
+        // will take into its own buffer.
+        let offer = required + required / 5;
+
+        // The grace window: the response's first bytes are never held against
+        // it, however little of them arrives.
+        offer_plaintext(&mut stream, offer)
+            .await
+            .expect("the first window of a response is exempt");
+        tokio::time::advance(WINDOW).await;
+
+        // The second window. The TLS layer accepts another full offer of fresh
+        // plaintext, so measured where plaintext is accepted this client is
+        // comfortably above the floor. The peer has read nothing at all.
+        let accepted = offer_plaintext(&mut stream, offer)
+            .await
+            .expect("the second window is not over yet");
+        tokio::time::advance(WINDOW).await;
+
+        let error = offer_plaintext(&mut stream, u64::try_from(FRAME).unwrap())
+            .await
+            .expect_err("a client that takes nothing must be cut");
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(floor.was_cut(), "the floor is what cut this client");
+        assert!(
+            accepted >= required,
+            "the TLS layer must accept a window's worth of plaintext after the \
+             grace window for this to prove anything, accepted {accepted}"
+        );
+        assert_eq!(
+            started.elapsed(),
+            WINDOW * 2,
+            "the grace window, then the first window the client fails"
+        );
+
+        peer.abort();
+    }
+
+    /// Hands up to `budget` bytes of plaintext to the layer below, then polls
+    /// one flush, and returns the plaintext it accepted.
+    ///
+    /// Always ready, so the test keeps the clock: a pending flush is reported
+    /// as the layer below having taken what it took, not awaited.
+    async fn offer_plaintext<S: AsyncRead + AsyncWrite + Unpin>(
+        stream: &mut IdleTimeoutStream<S>,
+        budget: u64,
+    ) -> io::Result<u64> {
+        std::future::poll_fn(|cx| {
+            let mut accepted = 0;
+            let mut stream = Pin::new(&mut *stream);
+
+            while accepted < budget {
+                match stream.as_mut().poll_write(cx, &[b'x'; FRAME]) {
+                    Poll::Ready(Ok(0)) | Poll::Pending => break,
+                    Poll::Ready(Ok(written)) => {
+                        accepted += u64::try_from(written).unwrap_or(0);
+                    }
+                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                }
+            }
+
+            match stream.poll_flush(cx) {
+                Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+                Poll::Ready(Ok(())) | Poll::Pending => Poll::Ready(Ok(accepted)),
+            }
+        })
+        .await
+    }
+
+    /// `0` is off, and off means no meter at all: no timer, no counter, and
+    /// nothing to do per write beyond testing one `Option`.
+    #[tokio::test(start_paused = true)]
+    async fn the_default_rate_installs_no_meter() {
+        let reading = Arc::new(AtomicBool::new(false));
+        let floor = ResponseFloor::new();
+        let mut stream = floored(BurstThenStall::new(&reading), 0, &floor);
+
+        assert!(
+            !stream.meters_throughput(),
+            "a rate of 0 must install no meter"
+        );
+
+        // A client that takes nothing for a hundred windows is still not cut
+        // by the floor; only `write_idle`, which is an hour away here, bounds
+        // it at all.
+        floor.response_started();
+        let waited = tokio::time::timeout(WINDOW * 100, write_until_cut(&mut stream)).await;
+
+        assert!(waited.is_err(), "the floor is off");
+        assert!(!floor.was_cut());
+    }
+}

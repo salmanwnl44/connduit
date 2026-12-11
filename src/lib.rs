@@ -30,6 +30,7 @@ pub mod forwarding;
 pub mod listener;
 pub mod routing;
 pub mod telemetry;
+mod throughput;
 pub mod tls;
 
 use std::net::{IpAddr, SocketAddr};
@@ -454,6 +455,9 @@ where
     let header_timeout = state.config().timeouts.client_header;
     let read_idle = state.config().timeouts.read_idle;
     let write_idle = state.config().timeouts.write_idle;
+    // Off by default, and off means absent: no floor is created, so nothing is
+    // counted or timed per write (ADR-0023).
+    let min_response_rate = state.config().limits.min_response_rate;
     // Validation enforces the minimum; the clamp only protects a configuration
     // built in code, because Hyper panics below it.
     let max_header_bytes = state
@@ -483,6 +487,9 @@ where
                 let mut close = close.subscribe();
                 let gate = idle::ReadIdleGate::new();
                 let stream_gate = gate.clone();
+                let floor =
+                    (min_response_rate > 0).then(throughput::ResponseFloor::new);
+                let stream_floor = floor.clone();
                 let tls = tls.clone();
 
                 connections.spawn(async move {
@@ -504,12 +511,18 @@ where
                     let service = tower::service_fn(move |mut request: Request<Incoming>| {
                         let mut router = router.clone();
                         let gate = gate.clone();
+                        let floor = floor.clone();
                         // Trusted-proxy decisions need the peer, and Hyper does
                         // not insert ConnectInfo for a hand-built loop.
                         request
                             .extensions_mut()
                             .insert(ConnectInfo(listener::PeerAddr(remote)));
                         request.extensions_mut().insert(scheme);
+                        // The access record needs it to tell a connection the
+                        // floor cut from one the client abandoned.
+                        if let Some(floor) = &floor {
+                            request.extensions_mut().insert(floor.clone());
+                        }
 
                         // Once the request body is in, the client owes nothing
                         // until the response body is done: the client-side
@@ -520,7 +533,18 @@ where
 
                         async move {
                             router.call(request).await.map(|response| {
-                                response.map(|body| Body::new(idle::GatedResponse::new(body, gate)))
+                                let response = response
+                                    .map(|body| Body::new(idle::GatedResponse::new(body, gate)));
+
+                                // Arming the floor is the response body's job:
+                                // it is in flight for exactly as long as the
+                                // gateway owes this client bytes.
+                                match floor {
+                                    None => response,
+                                    Some(floor) => response.map(|body| {
+                                        Body::new(throughput::MeteredResponse::new(body, floor))
+                                    }),
+                                }
                             })
                         }
                     });
@@ -533,6 +557,12 @@ where
                         .max_headers(max_header_count);
 
                     let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate);
+                    // The stream is the only layer that sees bytes reach the
+                    // socket, so it is where the floor is measured (#333).
+                    let io = match stream_floor {
+                        None => io,
+                        Some(floor) => io.with_rate_floor(min_response_rate, floor),
+                    };
                     let connection = builder.serve_connection(
                         hyper_util::rt::TokioIo::new(io),
                         hyper_util::service::TowerToHyperService::new(service),
@@ -1146,6 +1176,9 @@ async fn forward(
     };
 
     let (parts, body) = request.into_parts();
+    // Absent unless `min_response_rate` is configured; the record uses it to
+    // name a connection the throughput floor cut.
+    let floor = parts.extensions.get::<throughput::ResponseFloor>().cloned();
     // A retry replays the request, so it needs both: nothing to re-send, and
     // a method that is safe to repeat (ADR-0017).
     let replayable = is_bodyless(&parts.headers) && is_idempotent(&parts.method);
@@ -1282,6 +1315,7 @@ async fn forward(
                             && !status.is_informational()
                             && status != axum::http::StatusCode::NO_CONTENT
                             && status != axum::http::StatusCode::NOT_MODIFIED,
+                        floor,
                     },
                 )),
                 None => Body::from_stream(body),
