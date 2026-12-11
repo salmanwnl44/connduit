@@ -152,6 +152,52 @@ where
     }
 }
 
+/// A stream whose first item was already taken, put back in front of it.
+///
+/// The gateway polls an upstream response body once before it commits to a
+/// status, so that a body already known to be broken is answered rather than
+/// relayed (#330). Whatever that poll produced has to go back to the stream,
+/// which is what this does.
+///
+/// `inner` is `None` when that poll ended the stream, so a finished stream is
+/// never polled again.
+#[derive(Debug)]
+pub struct Prepended<S, I> {
+    first: Option<I>,
+    inner: Option<Pin<Box<S>>>,
+}
+
+impl<S, I> Prepended<S, I> {
+    /// Puts `first`, if any, in front of `inner`.
+    #[must_use]
+    pub fn new(first: Option<I>, inner: Option<Pin<Box<S>>>) -> Self {
+        Self { first, inner }
+    }
+}
+
+// The boxed stream is already pinned; the buffered item is plain state.
+impl<S, I> Unpin for Prepended<S, I> {}
+
+impl<S, I> Stream for Prepended<S, I>
+where
+    S: Stream<Item = I>,
+{
+    type Item = I;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<I>> {
+        let this = self.get_mut();
+
+        if let Some(first) = this.first.take() {
+            return Poll::Ready(Some(first));
+        }
+
+        match this.inner.as_mut() {
+            Some(inner) => inner.as_mut().poll_next(context),
+            None => Poll::Ready(None),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;

@@ -171,7 +171,7 @@ Everything outstanding at 0.2.1, with its destination. Items marked **untracked*
 | #349 | Mutation and coverage campaign | 0.3.0, M06-01 |
 | #350 | Unused `Connected` impls, stale doc comment | 0.3.0, M05 — API decision |
 | #354 | Mutation-run failure modes documented | **verify and close** — #355 implemented all three bullets but said `Refs` not `Closes` |
-| #358 | `client()`/`with_header_timeout` have no production caller | 0.3.0, M05 — API decision |
+| #358 | `client()`/`with_header_timeout` have no production caller | answered: the unreachable items are removed, the test-only ones documented. `Connected` impls (#350) still open |
 | #359 | Status for an unsupported transfer coding | **closed** by ADR-0020 |
 | #360 | v0.3.0 plan and its three decisions | **closing** — superseded by this document and ADR-0021 |
 | #363 | Framing refusals: connection lifecycle and which layer answers | 0.3.0, M05 |
@@ -191,7 +191,7 @@ Everything outstanding at 0.2.1, with its destination. Items marked **untracked*
 | **Design `v0.3` access control and `v0.4` traffic management had no repository milestone** | nowhere | 0.6.0 and 0.7.0 (ADR-0021) |
 | **ADR index omitted 0005-0013; there is no ADR-0009** | `docs/architecture/adr/README.md` | **fixed in this change** |
 | **`connduit validate` does not flush the log queue** — `main.rs:69-78` returns without `finish()`. Tested: the line still reached stderr, so this is a latent race, not an observable defect | nowhere | **new issue, 0.3.0, low priority** |
-| **Dead public surface:** `listener::DEFAULT_MAX_CONNECTIONS`, `Upstream::retries()`, `serve_limited`, `tls::client_config()` | nowhere | folded into #358's API decision, M05 |
+| **Dead public surface:** `listener::DEFAULT_MAX_CONNECTIONS`, `serve_limited`, `tls::client_config()`, `AppState::client()` | nowhere | removed, #358. `Upstream::retries()` was **not** dead -- `tests/retry_tests.rs` asserts on it -- and is documented instead |
 | **The design's 4-second upstream pool idle default was never implemented** — `build_client_with_roots` leaves reqwest's 90-second default, so a pooled connection can outlive a DNS change | DESIGN:571 vs `src/forwarding.rs:243` | **new issue, 0.4.0** — it belongs with DNS policy |
 
 ---

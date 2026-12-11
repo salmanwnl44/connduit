@@ -681,10 +681,18 @@ fn broken_chunk_backend(together: bool) -> (std::net::SocketAddr, std::thread::J
     (address, handle)
 }
 
-/// #330: an upstream that breaks chunk framing after a valid head cannot be
-/// turned into a `502`, because the head is already the client's answer. What
-/// the gateway owes is a record: the exchange is logged as `upstream_abort`,
-/// not as an internal error, and the client is never left waiting.
+/// #330: an upstream that breaks chunk framing is answered, or recorded.
+///
+/// The two arrangements are different failures and now get different answers.
+/// When the broken chunk shares a packet with the head, the error is already
+/// buffered when the gateway inspects the body, so the status is still the
+/// gateway's to choose: it answers `502`. When the chunk arrives later, the
+/// head has been relayed and is already the client's answer, so the only
+/// honest thing left is to cut the body and record the exchange as
+/// `upstream_abort`.
+///
+/// What is required of both: the client is never left waiting, and exactly one
+/// record is written.
 #[tokio::test]
 async fn a_malformed_chunk_after_the_head_is_logged_as_an_upstream_abort() {
     let logs = capture_logs();
@@ -700,16 +708,22 @@ async fn a_malformed_chunk_after_the_head_is_logged_as_an_upstream_abort() {
         let state = AppState::new(config, client());
         let (base, server) = start_proxy(state).await;
 
-        // Either the response head reaches the client and its body then fails,
-        // or the connection ends before the head does. Both are the upstream's
-        // doing; neither may hang, so the absence of a timeout here is the
-        // assertion.
+        // Neither arrangement may hang, so the absence of a timeout here is
+        // part of the assertion.
         let sent = connduit::forwarding::build_client()
             .expect("the test client builds")
             .get(format!("{base}/api/users"))
             .send()
             .await;
-        if let Ok(response) = sent {
+
+        if together {
+            let response = sent.expect("a buffered failure is answered, not dropped");
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_GATEWAY,
+                "a body already broken when the head arrives must be answered 502"
+            );
+        } else if let Ok(response) = sent {
             assert_eq!(response.status(), StatusCode::OK, "together={together}");
             assert!(
                 response.text().await.is_err(),
@@ -731,15 +745,122 @@ async fn a_malformed_chunk_after_the_head_is_logged_as_an_upstream_abort() {
             1,
             "one record for {route_id}, together={together}: {text}"
         );
+        // The outcome follows the answer: a 502 the gateway chose is an
+        // upstream error, while a body cut after the head is an abort.
+        let expected = if together {
+            "outcome=upstream_error"
+        } else {
+            "outcome=upstream_abort"
+        };
         assert!(
-            completed[0].contains("outcome=upstream_abort"),
-            "together={together}, got: {}",
+            completed[0].contains(expected),
+            "together={together} expected {expected}, got: {}",
             completed[0]
         );
 
         server.abort();
         let _ = backend_thread.join();
     }
+}
+
+/// A backend that answers immediately and sends its first chunk much later.
+fn slow_chunk_backend(
+    delay: std::time::Duration,
+) -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let address = listener.local_addr().expect("read the backend address");
+
+    let handle = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("accept one connection");
+        let mut buffer = [0u8; 2048];
+        let _ = socket.read(&mut buffer);
+
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n");
+        let _ = socket.flush();
+        std::thread::sleep(delay);
+        let _ = socket.write_all(b"5\r\nhello\r\n0\r\n\r\n");
+        let _ = socket.flush();
+    });
+
+    (address, handle)
+}
+
+/// A response whose first chunk comes long after its head still streams.
+///
+/// This is the counterpart to the `502` above, and the reason the body is
+/// polled with a waker that wakes nothing rather than awaited. A
+/// server-sent-events stream answers immediately and sends its first event
+/// whenever there is one; a gateway that waited for that chunk before
+/// answering would hold back every such response.
+///
+/// The assertion is on time, because that is the thing at risk: the head must
+/// reach the client well before the backend has sent any body at all. It also
+/// covers the other hazard of that design -- a stream left holding a waker
+/// that wakes nothing would never deliver its body, so the body arriving at
+/// all is the second half of the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_head_is_relayed_before_a_slow_first_chunk() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let delay = std::time::Duration::from_millis(600);
+    let (backend, backend_thread) = slow_chunk_backend(delay);
+    let config = config_with(&backend, &backend);
+    let state = AppState::new(config, client());
+    let (base, server) = start_proxy(state).await;
+
+    let address: std::net::SocketAddr = base
+        .trim_start_matches("http://")
+        .parse()
+        .expect("the proxy address parses");
+
+    let started = std::time::Instant::now();
+    let mut socket = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect to the proxy");
+    socket
+        .write_all(b"GET /api/users HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")
+        .await
+        .expect("write the request");
+
+    // Read only as far as the end of the head, so the measurement is the time
+    // to the head and not the time to the body.
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        let read = tokio::time::timeout(delay * 3, socket.read(&mut byte))
+            .await
+            .expect("the head must arrive without waiting for the body")
+            .expect("the head reads");
+        assert!(
+            read == 1,
+            "the connection closed before the head was complete"
+        );
+        head.push(byte[0]);
+    }
+    let to_head = started.elapsed();
+
+    let text = String::from_utf8_lossy(&head).to_string();
+    assert!(
+        text.starts_with("HTTP/1.1 200 OK"),
+        "the upstream status is relayed: {text}"
+    );
+    assert!(
+        to_head < delay,
+        "the head must not wait for the first chunk: it took {to_head:?} with a {delay:?} delay"
+    );
+
+    // And the body still arrives, which a stream holding a waker that wakes
+    // nothing would not deliver.
+    let mut rest = Vec::new();
+    let _ = tokio::time::timeout(delay * 4, socket.read_to_end(&mut rest)).await;
+    let body = String::from_utf8_lossy(&rest).to_string();
+    assert!(
+        body.contains("hello"),
+        "the body must still be relayed after the head: {body:?}"
+    );
+
+    drop(server);
+    let _ = backend_thread.join();
 }
 
 /// A backend that accepts a connection and then says nothing.

@@ -112,6 +112,10 @@ impl AppState {
     /// configured `timeouts.upstream_ttfb`.
     ///
     /// Tests use this so a 504 case does not wait for the configured value.
+    ///
+    /// Production does not: startup builds state with [`AppState::new`] and
+    /// then [`AppState::with_upstream_clients`]. Anyone tracing the header
+    /// deadline through here is reading a path no deployment takes (#358).
     #[must_use]
     pub fn with_header_timeout(
         config: config::ValidatedConfig,
@@ -182,12 +186,6 @@ impl AppState {
     #[must_use]
     pub fn routes(&self) -> &routing::RouteTable {
         &self.routes
-    }
-
-    /// Returns the shared upstream client.
-    #[must_use]
-    pub fn client(&self) -> &reqwest::Client {
-        self.upstream.client()
     }
 
     /// Returns the upstream executor, including its header deadline.
@@ -357,18 +355,6 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     signal.abort();
 
     result
-}
-
-/// Serves on a connection-limited listener until the process stops.
-///
-/// # Errors
-///
-/// Returns [`StartupError::Serve`] when the server stops with an I/O failure.
-pub async fn serve_limited(
-    listener: listener::LimitedListener,
-    state: AppState,
-) -> Result<(), StartupError> {
-    serve_limited_with_drain_timeout(listener, state, shutdown_signal(), DRAIN_TIMEOUT).await
 }
 
 /// Serves on a limited listener and bounds the drain after `shutdown`.
@@ -1011,8 +997,14 @@ fn is_host_and_port(value: &str) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
     });
     // An empty port (`host:`) is allowed by the grammar and means the default.
-    let port_ok =
-        port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()));
+    // Digits are checked before the range so that `+80`, which `u16::from_str`
+    // would accept, stays refused; the range then rules out `65536` upwards,
+    // which five digits of length check cannot.
+    let port_ok = port.is_none_or(|port| {
+        port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && (port.is_empty() || port.parse::<u16>().is_ok())
+    });
 
     host_ok && port_ok
 }
@@ -1298,10 +1290,48 @@ async fn forward(
             }
 
             let headers = forwarding::filter_response_headers(response.headers());
+
+            // A body that is already broken when the head arrives can still be
+            // answered, because the status is only fixed once this function
+            // returns a response. The HTTP layer has not flushed anything yet,
+            // so relaying a `200` and then failing leaves the client with no
+            // answer at all (#330).
+            //
+            // The stream is polled once with a waker that wakes nothing. An
+            // error sitting in the buffer -- which is where it is when the
+            // chunk shared a packet with the head -- is seen now, and a body
+            // whose first chunk has not arrived reads as `Pending` and is
+            // relayed unchanged. Nothing waits for a chunk, so a response that
+            // sends its head early and its first chunk much later, as a
+            // server-sent-events stream does, is not held back.
+            //
+            // `Pending` here leaves the no-op waker registered, which wakes
+            // nothing. That is safe because the stream is handed straight to
+            // the HTTP layer, whose first poll registers the real waker before
+            // anything can be missed.
+            let mut upstream_body = Box::pin(response.bytes_stream());
+            let mut peek = std::task::Context::from_waker(std::task::Waker::noop());
+            let (first, rest) =
+                match futures_core::Stream::poll_next(upstream_body.as_mut(), &mut peek) {
+                    std::task::Poll::Ready(Some(Err(_))) => {
+                        return (
+                            GatewayError::Upstream.response(request_id),
+                            "upstream_error",
+                        );
+                    }
+                    std::task::Poll::Ready(Some(chunk)) => (Some(chunk), Some(upstream_body)),
+                    // The body ended on the first poll: there is nothing to relay
+                    // and nothing left to poll.
+                    std::task::Poll::Ready(None) => (None, None),
+                    std::task::Poll::Pending => (None, Some(upstream_body)),
+                };
+
             // `read_idle` on the upstream side: a body that stops arriving is
             // cut, which releases the permits the stream owns.
-            let body =
-                idle::IdleStream::new(response.bytes_stream(), state.config().timeouts.read_idle);
+            let body = idle::IdleStream::new(
+                body::Prepended::new(first, rest),
+                state.config().timeouts.read_idle,
+            );
             let body = capacity::GuardedStream::new(body, guard);
 
             // The exchange is final only when this body ends, so the record
@@ -1659,6 +1689,9 @@ path = "/api/users"
             "[::1]:8080",
             "[2001:db8::1]:443",
             "example.com:",
+            // The highest port there is. The boundary is asserted from both
+            // sides so a range check cannot be off by one.
+            "example.com:65535",
         ] {
             assert!(is_host_and_port(valid), "{valid:?} must be accepted");
         }
@@ -1678,6 +1711,12 @@ path = "/api/users"
             "example.com/path",
             "example.com:port",
             "example.com:123456",
+            // Five digits, so the length check accepts them; they are still
+            // not ports. `example.com:123456` above is caught by the length
+            // check alone, which is why it never exercised the range.
+            "example.com:65536",
+            "example.com:99999",
+            "localhost:99999",
             ":8080",
             "[::1",
             "[::1]x",

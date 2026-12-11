@@ -7,8 +7,6 @@
 use http::Uri;
 use reqwest::Client;
 use std::net::IpAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 
 use http::header::{
@@ -16,6 +14,8 @@ use http::header::{
     TRANSFER_ENCODING, UPGRADE, VIA,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// The response-header deadline [`Upstream::new`] uses when the caller has no
@@ -92,21 +92,40 @@ impl Upstream {
         }
     }
 
-    /// Returns the shared client.
-    #[must_use]
-    pub fn client(&self) -> &Client {
-        &self.client
-    }
-
     /// Records that the single stale-connection retry was attempted.
     pub fn record_retry(&self) {
         self.retries.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Returns how many retries this process has attempted.
+    ///
+    /// This is how `tests/retry_tests.rs` proves ADR-0012's contract: that a
+    /// replayable request retries exactly once and that a request with a body,
+    /// or a non-idempotent method, retries not at all. Those assertions need a
+    /// count rather than a status, because both a retried success and an
+    /// un-retried success answer `200`.
+    ///
+    /// It is deliberately not the operator-visible number. That one is
+    /// `retries_total` in [`crate::telemetry::counters`], which is what
+    /// `/stats` reports; this counter exists so a test can read the decision
+    /// directly instead of inferring it (#358).
     #[must_use]
     pub fn retries(&self) -> u64 {
         self.retries.load(Ordering::Relaxed)
+    }
+
+    /// Returns the shared client.
+    ///
+    /// Public for one caller: [`crate::AppState::with_header_timeout`] rebuilds
+    /// the executor around this client. That constructor is test-only, so this
+    /// accessor is the whole of its production use -- which is why a mutation
+    /// that replaces it with a default `reqwest::Client` survives the suite
+    /// (#358). A default client has no redirect policy, no proxy exclusion and
+    /// no configured trust, so the mutant is alarming and unkillable; it is
+    /// recorded here rather than re-triaged on every run.
+    #[must_use]
+    pub fn client(&self) -> &Client {
+        &self.client
     }
 
     /// Executes the request and returns the response once its headers arrive.
