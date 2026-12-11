@@ -1128,22 +1128,32 @@ fn is_retryable_stale(error: &forwarding::UpstreamError) -> bool {
 
 /// True when the connection to the target was never established.
 ///
-/// The one failure ADR-0022 moves to another target. The request bytes never
-/// arrived, so the upstream cannot have acted on them — which is what makes
-/// trying elsewhere safe, where replaying a request that timed out after the
-/// head was sent is not (ADR-0017).
+/// The failures ADR-0022 moves to another target. No request byte arrived, so
+/// the upstream cannot have acted on anything — which is what makes trying
+/// elsewhere safe, where replaying a request that timed out *after* the head
+/// was sent is not (ADR-0017).
 ///
-/// Three neighbouring classes are deliberately absent.
-/// [`forwarding::UpstreamError::ConnectTimeout`] is answered as a timeout
-/// (`504`) and ADR-0012 excludes every timeout; ADR-0022 widens that only for
-/// connect *failures*, and failing over would make a dead target cost two full
-/// `upstream_connect` budgets. [`forwarding::UpstreamError::Timeout`] is the
-/// `upstream_ttfb` case the ADR names explicitly: the target accepted the
-/// connection, so it has the request head. [`forwarding::UpstreamError::Tls`]
-/// is a handshake the target took part in, and the error model never retries
-/// it.
+/// Both halves of "never established" count. A refusal
+/// ([`forwarding::UpstreamError::Connect`]: refused, unresolved, or reset
+/// before send) is a host that answered "no". A connect timeout
+/// ([`forwarding::UpstreamError::ConnectTimeout`]) is a host that said nothing
+/// at all — a dead machine, or a firewall dropping `SYN`s — and that is the
+/// commoner shape of a target being down. Covering only the refusal would make
+/// fail-over miss most real outages. The price is that the worst case now costs
+/// two full `upstream_connect` budgets before the request is answered, which
+/// the ADR weighs and accepts: it is bounded, and operators set it.
+///
+/// Two neighbouring classes stay out. [`forwarding::UpstreamError::Timeout`] is
+/// the `upstream_ttfb` case: the target accepted the connection, so it holds
+/// the request head and may have acted on it — the boundary the ADR draws, and
+/// the one that only health checking can close.
+/// [`forwarding::UpstreamError::Tls`] is a handshake the target took part in,
+/// and `FailureClass` in [`forwarding`] already fixes TLS as never retried.
 fn is_connect_failure(error: &forwarding::UpstreamError) -> bool {
-    matches!(error, forwarding::UpstreamError::Connect(_))
+    matches!(
+        error,
+        forwarding::UpstreamError::Connect(_) | forwarding::UpstreamError::ConnectTimeout(_)
+    )
 }
 
 /// What routing decided about a request, for [`forward`].

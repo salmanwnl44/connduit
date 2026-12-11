@@ -6,13 +6,20 @@
 //! written to prevent is widening fail-over to failures that happened *after*
 //! the upstream received the request head.
 //!
+//! Both halves of "the connection was never established" fail over: a refusal
+//! and a connect timeout. The timeout half is the commoner outage — a dead host
+//! or a firewall dropping `SYN`s — so it has tests of its own.
+//!
 //! The boundary case is [`a_target_that_accepts_then_stalls_is_not_failed_over`]:
 //! a target that accepts the connection and never answers consumes
 //! `timeouts.upstream_ttfb` and returns `504`. It is not failed over, because a
 //! target that accepted the connection may already have acted on the request.
 //!
-//! Nothing here touches the public internet, and nothing here sleeps: the one
-//! test that needs a deadline to expire injects a short `upstream_ttfb`.
+//! Nothing here touches the public internet, and nothing here sleeps. The tests
+//! that need a deadline to expire inject a short one — `upstream_ttfb` for the
+//! stall, `upstream_connect` for the connect timeouts — and the unreachable
+//! target is a loopback listener whose accept queue is full, not an address
+//! somewhere off this machine.
 
 mod support;
 
@@ -41,6 +48,87 @@ use tokio::net::TcpListener;
 const REFUSED: &str = "http://127.0.0.1:1/";
 const ALSO_REFUSED: &str = "http://127.0.0.1:2/";
 
+/// The connect deadline injected for the connect-timeout tests.
+///
+/// Three orders of magnitude above a loopback connect that succeeds, so the
+/// healthy target in [`a_connect_timeout_moves_the_request_to_the_next_target`]
+/// is never at risk of tripping it, and short enough that two of them do not
+/// make the suite slow.
+const CONNECT_DEADLINE: Duration = Duration::from_millis(250);
+
+/// The most pending connections [`unreachable_target`] will open before giving
+/// up on saturating the accept queue.
+///
+/// `std` listens with a backlog of 128, so saturation is reached well inside
+/// this. The cap exists so a platform that never saturates fails the test
+/// loudly instead of quietly testing a target that answers.
+const FILL_LIMIT: usize = 1024;
+
+/// How long [`unreachable_target`] waits for one filling connection before
+/// deciding the accept queue is full. A loopback connect that is going to
+/// complete does so in well under a millisecond.
+const FILL_PATIENCE: Duration = Duration::from_millis(250);
+
+/// A loopback target whose connects hang rather than being refused or answered.
+///
+/// This is the shape of the outage ADR-0022 cares most about: a host that says
+/// nothing at all, so the connect runs out of time. It is produced without
+/// leaving the machine, by filling the accept queue of a listener that never
+/// calls `accept`. Once the queue is full the kernel drops further `SYN`s, and
+/// a connect to the port neither completes nor fails — which is exactly a
+/// firewalled or dead host as the client sees it.
+///
+/// The alternative — pointing a target at a reserved address such as
+/// `192.0.2.1` and relying on a router to drop the packets — was measured and
+/// rejected: it depends on the machine having a default route (`240.0.0.1`
+/// returned "network unreachable" immediately here, in 0.2 ms) so it would be
+/// an environment-dependent test, and it sends packets off the box.
+///
+/// The listener and the pending connections are held in the returned value and
+/// must stay alive for as long as the target must stay unreachable.
+struct Unreachable {
+    address: SocketAddr,
+    _listener: TcpListener,
+    _pending: Vec<tokio::net::TcpStream>,
+}
+
+impl Unreachable {
+    fn url(&self) -> String {
+        format!("http://{}/", self.address)
+    }
+}
+
+async fn unreachable_target() -> Unreachable {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a backend port");
+    let address = listener.local_addr().expect("read the backend address");
+    let mut pending = Vec::new();
+
+    // Connect until one no longer completes promptly: that is the point the
+    // queue is full. Adaptive rather than hard-coded, because the effective
+    // backlog is the platform's business, not this test's.
+    while pending.len() < FILL_LIMIT {
+        match tokio::time::timeout(FILL_PATIENCE, tokio::net::TcpStream::connect(address)).await {
+            Ok(Ok(socket)) => pending.push(socket),
+            _ => break,
+        }
+    }
+
+    assert!(
+        pending.len() < FILL_LIMIT,
+        "the accept queue never saturated after {FILL_LIMIT} connections, so \
+         this target would answer instead of hanging and every assertion \
+         about a connect timeout below would be meaningless"
+    );
+
+    Unreachable {
+        address,
+        _listener: listener,
+        _pending: pending,
+    }
+}
+
 /// A client built the way the gateway builds its own.
 ///
 /// `reqwest::Client::new()` panics here: the crate pulls reqwest in with manual
@@ -48,6 +136,13 @@ const ALSO_REFUSED: &str = "http://127.0.0.1:2/";
 /// the gateway's builder.
 fn client() -> reqwest::Client {
     connduit::forwarding::build_client().expect("the test client builds")
+}
+
+/// The gateway's client with an injected connect deadline, the way the binary
+/// builds it from `timeouts.upstream_connect`.
+fn client_connecting_within(deadline: Duration) -> reqwest::Client {
+    connduit::forwarding::build_client_with_connect_timeout(deadline)
+        .expect("the test client builds")
 }
 
 /// The order in which backends served requests, shared by every backend in a
@@ -173,7 +268,13 @@ async fn flaky_then_healthy(name: &'static str, served: ServedBy) -> SocketAddr 
 fn config_with(urls: &[String]) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
-        timeouts: Timeouts::default(),
+        // `AppState` takes the connect deadline from the client it is given,
+        // not from here, but a configuration that named a different one would
+        // misdescribe the tests that inject `CONNECT_DEADLINE`.
+        timeouts: Timeouts {
+            upstream_connect: CONNECT_DEADLINE,
+            ..Timeouts::default()
+        },
         admin_address: "127.0.0.1:9903"
             .parse()
             .expect("the test admin address parses"),
@@ -354,6 +455,100 @@ async fn a_connect_failure_moves_the_request_to_the_next_target() {
         state.upstream().retries(),
         1,
         "the fail-over spends exactly one attempt"
+    );
+    assert_eq!(state.counters().snapshot().retries_total, 1);
+}
+
+/// A target that says nothing at all is the commonest form of "down": a dead
+/// host, or a firewall dropping `SYN`s. The connect runs out of time rather than
+/// being refused, and ADR-0022 fails that over too.
+#[tokio::test]
+async fn a_connect_timeout_moves_the_request_to_the_next_target() {
+    let capture = capture();
+    let served: ServedBy = Arc::new(Mutex::new(Vec::new()));
+    let unreachable = unreachable_target().await;
+    let healthy = backend("healthy", Arc::clone(&served)).await;
+    // The unreachable target is first, so rotation hands it to this request.
+    let state = AppState::new(
+        config_with(&[unreachable.url(), url_of(healthy)]),
+        client_connecting_within(CONNECT_DEADLINE),
+    );
+    let (address, state) = start(state).await;
+
+    let before = Instant::now();
+    let response = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+    let id = request_id_of(&response);
+
+    assert_eq!(response.status(), 200, "the second target answered");
+    assert_eq!(
+        response.text().await.expect("a body"),
+        "healthy",
+        "the body must come from the reachable target"
+    );
+    // The distinguishing assertion. A refusal would have failed over too, and
+    // would have answered in microseconds; only a connect that ran out of time
+    // can have taken the whole deadline. Without this the test would pass on
+    // the pre-widening code if the target were merely refusing.
+    assert!(
+        before.elapsed() >= CONNECT_DEADLINE,
+        "the first attempt must have spent the whole connect deadline, which \
+         is what makes this a connect timeout rather than a refusal; took {:?}",
+        before.elapsed()
+    );
+    assert_eq!(
+        outcome_for(&capture, &id).await,
+        "forwarded_after_retry",
+        "the fail-over is the one retry the request is allowed"
+    );
+    assert_eq!(
+        log_of(&served),
+        vec!["healthy"],
+        "the reachable target served the request exactly once"
+    );
+    assert_eq!(
+        state.upstream().retries(),
+        1,
+        "the fail-over spends exactly one attempt"
+    );
+    assert_eq!(state.counters().snapshot().retries_total, 1);
+}
+
+/// Two silent targets do not buy two retries. The budget is one attempt,
+/// whichever connect failure spends it, so the second timeout is answered
+/// rather than tried a third time.
+#[tokio::test]
+async fn both_targets_timing_out_on_connect_spend_one_retry() {
+    let capture = capture();
+    let first = unreachable_target().await;
+    let second = unreachable_target().await;
+    let state = AppState::new(
+        config_with(&[first.url(), second.url()]),
+        client_connecting_within(CONNECT_DEADLINE),
+    );
+    let (address, state) = start(state).await;
+
+    let response = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+    let id = request_id_of(&response);
+
+    assert_eq!(
+        response.status(),
+        504,
+        "a connect timeout is a timeout, so the answer is 504 and not 502"
+    );
+    assert_eq!(outcome_for(&capture, &id).await, "upstream_connect_timeout");
+    assert_eq!(
+        state.upstream().retries(),
+        1,
+        "one fail-over, not one per target: the status alone would be 504 \
+         either way, so the budget is only observable here"
     );
     assert_eq!(state.counters().snapshot().retries_total, 1);
 }
