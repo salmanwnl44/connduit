@@ -29,6 +29,7 @@ pub mod errors;
 pub mod forwarding;
 pub mod listener;
 pub mod routing;
+mod selection;
 pub mod telemetry;
 pub mod tls;
 
@@ -68,6 +69,18 @@ pub struct AppState {
     upstream: forwarding::Upstream,
     /// Executors for upstreams with their own trust roots, by upstream ID.
     upstream_overrides: Arc<std::collections::HashMap<String, forwarding::Upstream>>,
+    /// Round-robin cursors, one per upstream.
+    ///
+    /// Behind an [`Arc`] so every clone of the state shares the same cursors.
+    /// Cursors held by value would restart at zero on each of the two clones
+    /// axum makes per request, and every request would go to the first target.
+    ///
+    /// The compiler rules that out today rather than this comment: an atomic
+    /// counter is not [`Clone`], so neither is [`selection::Rotation`], and
+    /// deriving `Clone` for this struct fails without the `Arc`. Giving
+    /// `Rotation` a hand-written `Clone` would reopen the hole, which is the
+    /// reason the reasoning is written down.
+    rotation: Arc<selection::Rotation>,
     capacity: capacity::Capacity,
     counters: Arc<telemetry::counters::Counters>,
 }
@@ -82,6 +95,7 @@ impl AppState {
         let header_timeout = config.timeouts.upstream_ttfb;
         let capacity = capacity::Capacity::new(&config.limits, &config.upstreams);
         let counters = Arc::new(telemetry::counters::Counters::new());
+        let rotation = Arc::new(selection::Rotation::for_upstreams(&config.upstreams));
         let routes = config
             .routes
             .iter()
@@ -105,6 +119,7 @@ impl AppState {
             upstream_overrides: Arc::new(std::collections::HashMap::new()),
             capacity,
             counters,
+            rotation,
         }
     }
 
@@ -1028,6 +1043,20 @@ fn caused_by_body_limit(error: &reqwest::Error) -> bool {
 
 /// Returns `true` when the upstream request failed because the client's own
 /// body did: the client is gone, so this is not an upstream failure.
+fn caused_by_client_stall(error: &reqwest::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+
+    while let Some(current) = source {
+        if current.downcast_ref::<body::BodyStalled>().is_some() {
+            return true;
+        }
+        source = current.source();
+    }
+
+    false
+}
+
+/// True when the client went away while its request body was being read.
 fn caused_by_client_abort(error: &reqwest::Error) -> bool {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
 
@@ -1175,11 +1204,16 @@ async fn forward(
         );
     };
 
-    // Validation guarantees at least one target; treat a miss as internal, the
-    // same way an unresolvable upstream reference is treated above. This is not
-    // the "no eligible target" case that target health introduces later: that
-    // one is a 503 and is decided separately.
-    let Some(chosen) = upstream.targets.first() else {
+    // Rotation picks nothing only when the upstream has no targets, which
+    // validation prevents, or when it has no cursor, which cannot happen for an
+    // upstream resolved from the same configuration the cursors were built
+    // from. Treat either as internal, the same way an unresolvable upstream
+    // reference is treated above.
+    //
+    // This is still not the "no eligible target" case. That one is a 503, and
+    // nothing in 0.3.0 can make a target ineligible -- selection has no notion
+    // of health -- so it moved to 0.4.0 with the health machine (#405).
+    let Some(chosen) = state.rotation.choose(upstream) else {
         return (
             GatewayError::Internal.response(request_id),
             "internal_error",
@@ -1385,6 +1419,13 @@ async fn forward(
             "payload_too_large",
         ),
         // The response is unlikely to be read; the outcome is what matters.
+        // A stall and an abort both answer 400 and are told apart only here:
+        // one means `read_idle` is tighter than the clients, the other means
+        // the client or the network went away (#322).
+        Err(forwarding::UpstreamError::Transport(error)) if caused_by_client_stall(&error) => (
+            GatewayError::BadRequest.response(request_id),
+            "client_timeout",
+        ),
         Err(forwarding::UpstreamError::Transport(error)) if caused_by_client_abort(&error) => (
             GatewayError::BadRequest.response(request_id),
             "client_abort",

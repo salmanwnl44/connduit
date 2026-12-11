@@ -692,6 +692,31 @@ fn validate_upstreams(
             targets.push(ValidatedTarget { url, ca });
         }
 
+        // Every target of one upstream must declare the same `ca_file`.
+        //
+        // `forwarding::clients_for_upstreams` keys clients per upstream and
+        // builds each from its *first* target's roots, and
+        // `tls::client_config_with` **adds** those roots to the native set
+        // rather than replacing it. So a `ca_file` on one target widens the
+        // trust used to dial every other target in the same upstream.
+        //
+        // That was unreachable while only `targets.first()` was ever dialled.
+        // Round-robin selection dials them all, which would start using one
+        // target's roots against another's certificate -- a trust the operator
+        // never configured. Refuse the configuration instead of widening trust
+        // silently; keying clients per target lifts the restriction (#395).
+        if let Some(first) = upstream.targets.first() {
+            for (position, target) in upstream.targets.iter().enumerate().skip(1) {
+                if target.ca_file != first.ca_file {
+                    errors.push(ValidationError::new(
+                        format!("upstreams[{index}].targets[{position}].ca_file"),
+                        "every target of one upstream must declare the same ca_file: one client serves them all, so one target's extra roots would be trusted when dialling the others"
+                            .to_owned(),
+                    ));
+                }
+            }
+        }
+
         if !targets.is_empty() {
             parsed.push(ValidatedUpstream {
                 id: upstream.id.clone(),
@@ -1377,6 +1402,74 @@ path = "/api/catalog"
         assert!(validate_with_budget(config, 64).is_ok());
     }
 
+    /// `count` targets with distinct origins, starting at `first_port`.
+    fn targets(first_port: u16, count: usize) -> Vec<crate::config::TargetConfig> {
+        (0..count)
+            .map(|index| crate::config::TargetConfig {
+                url: format!("http://127.0.0.1:{}", usize::from(first_port) + index),
+                ca_file: None,
+            })
+            .collect()
+    }
+
+    /// The descriptor budget is per accepted connection, and a target costs no
+    /// descriptor at all: measured in #412, recorded for #397 in
+    /// `docs/engineering/TARGET_RESOURCE_COST.md`. Dividing the budget by a
+    /// target count, or multiplying the requested connections by it, would
+    /// refuse a configuration that fits.
+    ///
+    /// The whole error list is inspected rather than the result, so that the
+    /// assertion is about this rule alone: whatever else a target list might
+    /// trip, the budget must not add an error of its own.
+    #[test]
+    fn the_connection_budget_ignores_how_many_targets_an_upstream_has() {
+        for count in [1_usize, 4, 16, 64] {
+            let mut config = valid_config();
+            config.limits.max_connections = 64;
+            config.upstreams[0].targets = targets(3100, count);
+
+            let errors = validate_with_budget(config, 64).err().unwrap_or_default();
+            assert!(
+                !has_field(&errors, "limits.max_connections"),
+                "64 connections fit a budget of 64 with {count} targets, got: {errors:?}"
+            );
+        }
+    }
+
+    /// The same property across upstreams: the budget counts connections the
+    /// listener accepts, not pools the process holds.
+    #[test]
+    fn the_connection_budget_ignores_how_many_upstreams_the_file_declares() {
+        for count in [2_usize, 8, 32] {
+            let mut config = valid_config();
+            config.limits.max_connections = 64;
+            for index in 0..count {
+                config.upstreams.push(crate::config::UpstreamConfig {
+                    id: format!("extra-{index}"),
+                    preserve_host: false,
+                    max_in_flight: None,
+                    queue_wait: None,
+                    targets: targets(3200 + u16::try_from(index).expect("small"), 1),
+                });
+            }
+
+            validate_with_budget(config, 64)
+                .unwrap_or_else(|errors| panic!("{count} upstreams fit, got: {errors:?}"));
+        }
+    }
+
+    /// Keeps the two tests above from passing vacuously: the check still fires
+    /// on a limit above the budget when many targets are configured.
+    #[test]
+    fn the_connection_budget_still_refuses_a_file_above_it_with_many_targets() {
+        let mut config = valid_config();
+        config.limits.max_connections = 65;
+        config.upstreams[0].targets = targets(3100, 16);
+
+        let errors = validate_with_budget(config, 64).expect_err("65 exceeds 64");
+        assert!(has_field(&errors, "limits.max_connections"));
+    }
+
     #[test]
     fn rejects_an_empty_upstream_list() {
         let mut config = valid_config();
@@ -1468,6 +1561,75 @@ path = "/api/catalog"
             });
 
         assert!(has_field(&errors_of(config), "upstreams[0].targets[1].url"));
+    }
+
+    #[test]
+    fn rejects_targets_of_one_upstream_declaring_different_ca_files() {
+        // One client serves every target of an upstream and is built from the
+        // first target's roots, which are *added* to the native set. So a
+        // `ca_file` on one target would be trusted when dialling the others --
+        // reachable now that rotation dials them all. Refused rather than
+        // widened; #395 keys clients per target and lifts this.
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "https://a.internal".to_owned();
+        config.upstreams[0].targets[0].ca_file = Some("a.pem".into());
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "https://b.internal".to_owned(),
+                ca_file: Some("b.pem".into()),
+            });
+
+        assert!(has_field(
+            &errors_of(config),
+            "upstreams[0].targets[1].ca_file"
+        ));
+    }
+
+    #[test]
+    fn rejects_a_ca_file_on_only_one_of_two_targets() {
+        // The asymmetric case, and the dangerous one: target 1's roots widen
+        // the trust used for target 2, whose operator asked for none.
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "https://a.internal".to_owned();
+        config.upstreams[0].targets[0].ca_file = Some("a.pem".into());
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "https://b.internal".to_owned(),
+                ca_file: None,
+            });
+
+        assert!(has_field(
+            &errors_of(config),
+            "upstreams[0].targets[1].ca_file"
+        ));
+    }
+
+    #[test]
+    fn accepts_two_targets_declaring_the_same_ca_file() {
+        // Agreeing targets are safe: the one client's roots are exactly the
+        // roots every target of the upstream asked for.
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "https://a.internal".to_owned();
+        config.upstreams[0].targets[0].ca_file = Some("shared.pem".into());
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "https://b.internal".to_owned(),
+                ca_file: Some("shared.pem".into()),
+            });
+
+        // Both paths are still refused, because neither file exists -- so the
+        // field alone cannot tell the two rules apart. Assert on the message:
+        // agreement must not be what is complained about.
+        let errors = errors_of(config);
+        assert!(
+            !errors
+                .iter()
+                .any(|error| error.message.contains("same ca_file")),
+            "agreeing targets must not be refused for disagreeing: {errors:?}"
+        );
     }
 
     #[test]

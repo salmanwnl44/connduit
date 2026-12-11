@@ -148,7 +148,7 @@ bytes (`src/idle.rs`):
 | Situation | Bound | Log outcome |
 |---|---|---|
 | A write to the client makes no progress | `write_idle`, then the connection is aborted | `client_abort` |
-| The client stalls while sending a request body the gateway is reading | `read_idle` | the request fails before a response |
+| The client stalls while sending a request body the gateway is reading | `read_idle` | `client_timeout`, answered `400` |
 | A request with a body waits for a capacity slot or an upstream connection | `queue_wait`, `upstream_connect`; `read_idle` does not run until the body is read | `capacity_exceeded`, `upstream_connect`, `upstream_connect_timeout` |
 | The upstream stops sending a response body | `read_idle` between chunks, then the client connection is aborted | `upstream_abort` |
 | A keep-alive connection waits for its next request | closed after `read_idle` | none |
@@ -253,6 +253,12 @@ The connection limit is validated against `max(detected RLIMIT_NOFILE, 4096) -
 1. Confirm the process limit: the startup log reports `max_connections`.
 2. Raise the unit's `LimitNOFILE` before raising `limits.max_connections`.
 3. Restart; the validation will accept the new pair if the budget allows it.
+
+The limit to size against is `max_connections + max_in_flight + 32`: the
+validated budget covers the accepted connections only, and a forwarded request
+also holds an upstream connection. Adding a target to an upstream does not
+raise that figure — see "Sizing with several targets" in
+`docs/operations/CONFIG_VALIDATION.md`.
 
 ### 7.5 Log drops
 
