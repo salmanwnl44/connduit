@@ -350,14 +350,18 @@ otherwise be free.
 
 I8, I17, I23 and I30 each stop a deadline reaching the operation it bounds, and
 the test that holds each one waits for the cut that no longer comes. None of
-the four fails. One spins:
-`write_until_cut` polls until the deadline fires, and under paused time that
-loop runs as fast as the scheduler allows -- the first run of this pass spent
-fifty minutes on it, and the orphaned test binary kept spinning after its
-`cargo test` had been killed. The other three park for ever, which is the
-quieter and worse version: the awaited operation is `Pending`, no timer is left
-for auto-advance to jump to, so the paused clock cannot move and the task is
-never woken again. No CPU, no output, no end.
+the four fails.
+
+One spins. `write_until_cut` polls until the deadline fires, and under paused
+time that loop runs as fast as the scheduler allows: the first run of this pass
+spent 3423 seconds on I8 before it was killed by hand, where a clean run of the
+same tests takes about 20, and the orphaned test binary went on spinning after
+its `cargo test` was gone.
+
+The other three park for ever, which is the quieter and worse version: the
+awaited operation is `Pending`, no timer is left for auto-advance to jump to,
+so the paused clock cannot move and the task is never woken again. No CPU, no
+output, no end.
 
 Every one of the four is a claim this module exists for -- #333's stalled
 client, a stalled read, a stalled upstream body, and the keep-alive wait that
@@ -376,8 +380,8 @@ a bound on a loop expected to end in two or three rounds cannot weaken the
 test. Re-applying I8 with the bound in place ends in **7.8 seconds** with three
 named failures -- `a_write_the_socket_never_takes_is_cut_after_one_period`,
 `a_watched_write_the_socket_never_takes_is_cut_after_one_period` and
-`a_socket_that_stops_accepting_is_cut_one_period_later` -- against 57 minutes
-of spinning before it.
+`a_socket_that_stops_accepting_is_cut_one_period_later` -- against the 3423
+seconds of spinning before it.
 
 The parked case is the same shape in six "must be cut" tests, which await
 the operation directly while their "must keep waiting" counterparts wrap it in
