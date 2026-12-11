@@ -486,11 +486,6 @@ where
                 let tls = tls.clone();
 
                 connections.spawn(async move {
-                    // The handshake runs here, in the connection's own task, so
-                    // a slow one never delays the accept loop. It has the same
-                    // deadline as a request head: a client can stall either.
-                    // On failure or expiry the connection is dropped, which
-                    // releases its permit; there is no request to answer.
                     // Counted below the TLS layer, because above it nothing
                     // tells the write deadline that bytes are still moving:
                     // see `idle::IdleTimeoutStream::watching_socket` and
@@ -500,6 +495,11 @@ where
                     let socket = idle::SocketProgress::new();
                     let io = idle::CountingStream::new(io, socket.clone());
 
+                    // The handshake runs here, in the connection's own task, so
+                    // a slow one never delays the accept loop. It has the same
+                    // deadline as a request head: a client can stall either.
+                    // On failure or expiry the connection is dropped, which
+                    // releases its permit; there is no request to answer.
                     let (io, scheme) = match tls {
                         None => (tls::MaybeTls::Plain(io), listener::Scheme::Http),
                         Some(tls) => {
