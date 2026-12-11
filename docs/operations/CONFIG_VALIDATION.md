@@ -123,6 +123,14 @@ Setting it:
   and uncounted. A client within that margin of the floor may be cut at a
   window edge, which is another reason to set the floor well below the slowest
   client you intend to keep.
+- The floor governs the response **body** while the gateway is streaming it.
+  It stops judging when that body ends, so the last buffer's worth of a
+  response -- again up to `limits.max_header_bytes` -- can still be at the
+  socket, unmetered. `write_idle` covers that tail, as it covers any write
+  that makes no progress. Both of these are the same consequence: the floor's
+  resolution is one write buffer. Do not read `min_response_rate` as the only
+  bound on a slow reader; `write_idle` remains the backstop, and a deployment
+  that sets the floor should still set a `write_idle` it is willing to wait.
 - The 10-second window is an engineering assumption: long enough to ride out a
   congestion-window dip or a retransmit. If healthy clients are being cut, it
   is the first thing to re-examine, and ADR-0023 says to supersede the decision
