@@ -382,7 +382,7 @@ of spinning before it.
 The parked case is the same shape in six "must be cut" tests, which await
 the operation directly while their "must keep waiting" counterparts wrap it in
 `tokio::time::timeout`; making that consistent is a larger edit to existing
-tests than a verification pass should carry, so it is filed as #HANGISSUE
+tests than a verification pass should carry, so it is filed as #428
 rather than done here, with the three faults named so the fix can be checked
 against them.
 
@@ -426,9 +426,9 @@ triage. It has not been run here; see Remaining.
   alone: that a target's identity travels with the client that serves it.
 - **The "must be cut" tests** in `src/idle.rs` have no outer bound, so a broken
   deadline hangs the suite instead of failing it. `write_until_cut` is bounded
-  here; the rest are #HANGISSUE.
+  here; the rest are #428.
 - **The four faults caught only by a hang** (I8, I17, I23, I30) are each worth
-  re-running once #HANGISSUE is done, as the check that the fix works.
+  re-running once #428 is done, as the check that the fix works.
 - **The disk-space acceptance item** on #401 is not met in its own terms. This
   pass's logs are clean of `os error 112`, `invalid metadata` and `exit code
   110x` other than the 1104 face described in section 10, but no `cargo
