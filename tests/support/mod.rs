@@ -308,3 +308,106 @@ fn chunked_body_is_complete(body: &[u8]) -> bool {
         rest = &rest[size + 2..];
     }
 }
+
+/// A signal that resolves once a spawned gateway has logged that it is
+/// listening.
+///
+/// Returned by [`watch_for_listening`].
+pub struct Listening {
+    signal: tokio::sync::oneshot::Receiver<()>,
+    /// Everything the child wrote, so a failure can say why.
+    ///
+    /// Without this a gateway that exits during start-up -- because the port
+    /// `free_address` handed out was taken in between, say -- fails with
+    /// nothing but "it did not listen", which is the hardest kind of CI flake
+    /// to act on.
+    output: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+/// Watches a child's piped stderr for the line the gateway logs once both of
+/// its listeners are bound.
+///
+/// # Why not poll the port
+///
+/// The obvious wait is a loop that tries to connect and yields between
+/// attempts. That starves the thing it is waiting for: the gateway is a
+/// separate process, `yield_now` only reschedules within this runtime, and on a
+/// two-core CI runner the spinning test competes with the child it needs to let
+/// run. That is the cause of the intermittent "the gateway never listened"
+/// failures recorded in #389.
+///
+/// Blocking on a pipe read instead parks this thread in the kernel until the
+/// child writes, which hands the CPU over rather than contending for it. It is
+/// also an exact signal rather than a proxy for one: the line is emitted after
+/// both listeners are bound, where an accepted connection only shows that the
+/// public one is.
+///
+/// The reader keeps draining after it signals, so a child that logs more than
+/// the pipe buffer holds can never block on a writer nobody is reading.
+///
+/// Requires the child to have been spawned with `stderr(Stdio::piped())`. The
+/// gateway's default filter is `info` and its sink is stderr, so the line is
+/// there without setting `RUST_LOG`.
+pub fn watch_for_listening(stderr: std::process::ChildStderr) -> Listening {
+    let (ready, signal) = tokio::sync::oneshot::channel();
+    let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let collected = std::sync::Arc::clone(&output);
+
+    std::thread::spawn(move || {
+        let mut ready = Some(ready);
+
+        for line in std::io::BufRead::lines(std::io::BufReader::new(stderr)) {
+            let Ok(line) = line else { return };
+            collected
+                .lock()
+                .expect("the output buffer is not poisoned")
+                .push(line.clone());
+
+            // Matching the quoted word rather than a path into the JSON keeps
+            // this independent of how the subscriber nests its fields. It is
+            // unambiguous: the crate emits exactly two `info` lines, this one
+            // and the access record, whose message is "request completed".
+            if line.contains("\"listening\"") {
+                if let Some(ready) = ready.take() {
+                    let _ = ready.send(());
+                }
+            }
+        }
+    });
+
+    Listening { signal, output }
+}
+
+impl Listening {
+    /// Waits for the gateway to report that it is listening.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the line does not arrive within fifteen seconds, or if the
+    /// child exits first -- its stderr closes, which drops the sender.
+    pub async fn wait(self) {
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(15), self.signal).await;
+
+        if outcome.as_ref().map(Result::is_ok) == Ok(true) {
+            return;
+        }
+
+        // Either the deadline passed or the child's stderr closed first. Both
+        // mean it never reported listening; what it did say is the useful part.
+        let said = self
+            .output
+            .lock()
+            .expect("the output buffer is not poisoned")
+            .join("\n");
+        let why = if outcome.is_err() {
+            "did not report listening within fifteen seconds"
+        } else {
+            "exited before it reported listening"
+        };
+
+        panic!(
+            "the gateway {why}. Its output was:\n{}",
+            if said.is_empty() { "(nothing)" } else { &said }
+        );
+    }
+}
