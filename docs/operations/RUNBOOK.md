@@ -204,7 +204,7 @@ anything. Use `curl --ssl-no-revoke --cacert ca.pem ...`.
 |---|---|---|
 | `requests_total` | requests entering the handler | rate anomaly only |
 | `outcomes[]` | fixed per-outcome counts, recorded when each exchange ends | sustained `internal_error`; a rise in `upstream_abort` means responses are being cut mid-stream |
-| `retries_total` | stale-connection retries | a spike means a backend closes pooled connections |
+| `retries_total` | second attempts: a stale-connection retry on the same target, or a cross-target fail-over when a connection could not be established | a spike means a backend closes pooled connections, or — on an upstream with several targets — that one of them is refusing connections or not answering them at all |
 | `capacity_rejections_total` | 503 refusals | sustained: limits too low or a flood |
 | `log_drops_total` | dropped log lines | **any** increase: audit data is being lost |
 
@@ -226,7 +226,11 @@ anything. Use `curl --ssl-no-revoke --cacert ca.pem ...`.
 2. Split by `outcome`: `upstream_timeout` blames the backend. For `forwarded`,
    compare `upstream_ttfb_ms` with `duration_ms`: a high first value is a slow
    backend, a large gap is a long or slow body.
-3. Check `retries_total`; retries add a second attempt.
+3. Check `retries_total`; retries add a second attempt. A fail-over away from a
+   target that is not answering connections costs a full `timeouts.upstream_connect`
+   before the second attempt starts, so on an upstream with several targets a
+   latency step of about that size, with `retries_total` climbing, means one
+   target has gone silent rather than that the backends have slowed down.
 4. Check `capacity_rejections_total`; a flood of 503s looks like latency to
    callers.
 

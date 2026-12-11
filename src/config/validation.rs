@@ -118,21 +118,36 @@ impl Default for Limits {
     }
 }
 
-/// An upstream whose origin URL is parsed and origin-only.
+/// One target of an upstream: a parsed origin and the roots trusted for it.
+///
+/// The URL is also the target's identity. The reload fingerprint includes it
+/// (design section 10.1), so changing a target's URL resets that target's
+/// runtime state, which is what the design requires of a stable identifier.
+#[derive(Debug)]
+pub struct ValidatedTarget {
+    /// Parsed origin URL. The path is always `/`.
+    pub url: Url,
+    /// Extra certificate authorities trusted for this target only.
+    pub ca: Option<crate::tls::TrustRoots>,
+}
+
+/// An upstream and its targets, each with a parsed origin-only URL.
 #[derive(Debug)]
 pub struct ValidatedUpstream {
     /// Identifier referenced by routes.
     pub id: String,
-    /// Parsed origin URL. The path is always `/`.
-    pub url: Url,
+    /// The upstream's targets, in document order.
+    ///
+    /// Validation never produces an empty list, but the field is public, so a
+    /// caller that builds the type by hand can. Read it with `first` rather
+    /// than by index; a gateway must not panic on a hand-built value.
+    pub targets: Vec<ValidatedTarget>,
     /// Whether the inbound `Host` is preserved instead of rewritten.
     pub preserve_host: bool,
     /// Per-upstream in-flight limit, when configured.
     pub max_in_flight: Option<usize>,
     /// Maximum time a request may wait for a per-upstream permit.
     pub queue_wait: Duration,
-    /// Extra certificate authorities trusted for this upstream only.
-    pub ca: Option<crate::tls::TrustRoots>,
 }
 
 /// A route whose path, methods, and upstream reference are valid.
@@ -589,10 +604,10 @@ fn validate_upstreams(
             ids.push(upstream.id.clone());
         }
 
-        if upstream.targets.len() != 1 {
+        if upstream.targets.is_empty() {
             errors.push(ValidationError::new(
                 format!("upstreams[{index}].targets"),
-                "exactly one target is supported",
+                "at least one target is required",
             ));
         }
 
@@ -643,23 +658,73 @@ fn validate_upstreams(
             None => Duration::ZERO,
         };
 
-        if let Some(target) = upstream.targets.first() {
-            let ca = validate_ca_file(index, target, errors);
+        let mut targets: Vec<ValidatedTarget> = Vec::with_capacity(upstream.targets.len());
 
-            match parse_origin(&target.url) {
-                Ok(url) => parsed.push(ValidatedUpstream {
-                    id: upstream.id.clone(),
-                    url,
-                    preserve_host: upstream.preserve_host,
-                    max_in_flight: upstream.max_in_flight,
-                    queue_wait,
-                    ca,
-                }),
-                Err(message) => errors.push(ValidationError::new(
-                    format!("upstreams[{index}].targets[0].url"),
-                    message,
-                )),
+        for (position, target) in upstream.targets.iter().enumerate() {
+            let ca = validate_ca_file(index, position, target, errors);
+
+            let url = match parse_origin(&target.url) {
+                Ok(url) => url,
+                Err(message) => {
+                    errors.push(ValidationError::new(
+                        format!("upstreams[{index}].targets[{position}].url"),
+                        message,
+                    ));
+                    continue;
+                }
+            };
+
+            // The URL is the target's identity: the reload fingerprint
+            // includes it (design section 10.1), and target health will key on
+            // it. Two targets with the same identity would share that state
+            // while behaving as two, so they are refused rather than merged.
+            //
+            // The comparison is between parsed URLs, so `http://host:80` and
+            // `http://host` are recognised as the same origin.
+            if targets.iter().any(|existing| existing.url == url) {
+                errors.push(ValidationError::new(
+                    format!("upstreams[{index}].targets[{position}].url"),
+                    format!("duplicate target url \"{url}\""),
+                ));
+                continue;
             }
+
+            targets.push(ValidatedTarget { url, ca });
+        }
+
+        // Every target of one upstream must declare the same `ca_file`.
+        //
+        // `forwarding::clients_for_upstreams` keys clients per upstream and
+        // builds each from its *first* target's roots, and
+        // `tls::client_config_with` **adds** those roots to the native set
+        // rather than replacing it. So a `ca_file` on one target widens the
+        // trust used to dial every other target in the same upstream.
+        //
+        // That was unreachable while only `targets.first()` was ever dialled.
+        // Round-robin selection dials them all, which would start using one
+        // target's roots against another's certificate -- a trust the operator
+        // never configured. Refuse the configuration instead of widening trust
+        // silently; keying clients per target lifts the restriction (#395).
+        if let Some(first) = upstream.targets.first() {
+            for (position, target) in upstream.targets.iter().enumerate().skip(1) {
+                if target.ca_file != first.ca_file {
+                    errors.push(ValidationError::new(
+                        format!("upstreams[{index}].targets[{position}].ca_file"),
+                        "every target of one upstream must declare the same ca_file: one client serves them all, so one target's extra roots would be trusted when dialling the others"
+                            .to_owned(),
+                    ));
+                }
+            }
+        }
+
+        if !targets.is_empty() {
+            parsed.push(ValidatedUpstream {
+                id: upstream.id.clone(),
+                targets,
+                preserve_host: upstream.preserve_host,
+                max_in_flight: upstream.max_in_flight,
+                queue_wait,
+            });
         }
     }
 
@@ -881,11 +946,12 @@ fn validate_methods(
 /// Loads a target's `ca_file`, which is only meaningful for an `https` URL.
 fn validate_ca_file(
     index: usize,
+    position: usize,
     target: &super::TargetConfig,
     errors: &mut Vec<ValidationError>,
 ) -> Option<crate::tls::TrustRoots> {
     let path = target.ca_file.as_ref()?;
-    let field = format!("upstreams[{index}].targets[0].ca_file");
+    let field = format!("upstreams[{index}].targets[{position}].ca_file");
 
     // A CA bundle on a plaintext target would be silently unused, which reads
     // as protection that is not there.
@@ -1018,7 +1084,7 @@ path = "/api/catalog"
         assert_eq!(validated.address.to_string(), "127.0.0.1:8080");
         assert_eq!(validated.upstreams.len(), 2);
         assert_eq!(
-            validated.upstreams[0].url.as_str(),
+            validated.upstreams[0].targets[0].url.as_str(),
             "http://127.0.0.1:3001/"
         );
         assert_eq!(validated.routes[0].methods, [Method::GET, Method::POST]);
@@ -1365,14 +1431,137 @@ path = "/api/catalog"
     }
 
     #[test]
-    fn rejects_multiple_targets() {
+    fn accepts_more_than_one_target() {
         let mut config = valid_config();
-        let extra = crate::config::TargetConfig {
-            url: "http://127.0.0.1:3003".to_owned(),
-            ca_file: None,
-        };
-        config.upstreams[0].targets.push(extra);
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "http://127.0.0.1:3003".to_owned(),
+                ca_file: None,
+            });
+
+        let validated = validate_config(config).expect("two distinct targets are valid");
+
+        let urls: Vec<&str> = validated.upstreams[0]
+            .targets
+            .iter()
+            .map(|target| target.url.as_str())
+            .collect();
+
+        // Document order, both carried: a list that silently kept one would
+        // satisfy a length-free assertion.
+        assert_eq!(urls, ["http://127.0.0.1:3001/", "http://127.0.0.1:3003/"]);
+    }
+
+    #[test]
+    fn rejects_an_upstream_with_no_targets() {
+        let mut config = valid_config();
+        config.upstreams[0].targets.clear();
         assert!(has_field(&errors_of(config), "upstreams[0].targets"));
+    }
+
+    #[test]
+    fn rejects_a_duplicate_target_url() {
+        let mut config = valid_config();
+        let same = config.upstreams[0].targets[0].url.clone();
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: same,
+                ca_file: None,
+            });
+
+        // The second occurrence is named, not the first: the first is fine.
+        assert!(has_field(&errors_of(config), "upstreams[0].targets[1].url"));
+    }
+
+    /// Two spellings of one origin are one target.
+    ///
+    /// `http://host:80` and `http://host` differ as strings and are the same
+    /// origin. The duplicate check compares parsed URLs so that an operator
+    /// cannot create two targets that share the reload fingerprint and the
+    /// health state they will later key on.
+    #[test]
+    fn rejects_a_duplicate_target_url_written_with_its_default_port() {
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "http://127.0.0.1".to_owned();
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "http://127.0.0.1:80".to_owned(),
+                ca_file: None,
+            });
+
+        assert!(has_field(&errors_of(config), "upstreams[0].targets[1].url"));
+    }
+
+    #[test]
+    fn rejects_targets_of_one_upstream_declaring_different_ca_files() {
+        // One client serves every target of an upstream and is built from the
+        // first target's roots, which are *added* to the native set. So a
+        // `ca_file` on one target would be trusted when dialling the others --
+        // reachable now that rotation dials them all. Refused rather than
+        // widened; #395 keys clients per target and lifts this.
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "https://a.internal".to_owned();
+        config.upstreams[0].targets[0].ca_file = Some("a.pem".into());
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "https://b.internal".to_owned(),
+                ca_file: Some("b.pem".into()),
+            });
+
+        assert!(has_field(
+            &errors_of(config),
+            "upstreams[0].targets[1].ca_file"
+        ));
+    }
+
+    #[test]
+    fn rejects_a_ca_file_on_only_one_of_two_targets() {
+        // The asymmetric case, and the dangerous one: target 1's roots widen
+        // the trust used for target 2, whose operator asked for none.
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "https://a.internal".to_owned();
+        config.upstreams[0].targets[0].ca_file = Some("a.pem".into());
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "https://b.internal".to_owned(),
+                ca_file: None,
+            });
+
+        assert!(has_field(
+            &errors_of(config),
+            "upstreams[0].targets[1].ca_file"
+        ));
+    }
+
+    #[test]
+    fn accepts_two_targets_declaring_the_same_ca_file() {
+        // Agreeing targets are safe: the one client's roots are exactly the
+        // roots every target of the upstream asked for.
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "https://a.internal".to_owned();
+        config.upstreams[0].targets[0].ca_file = Some("shared.pem".into());
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "https://b.internal".to_owned(),
+                ca_file: Some("shared.pem".into()),
+            });
+
+        // Both paths are still refused, because neither file exists -- so the
+        // field alone cannot tell the two rules apart. Assert on the message:
+        // agreement must not be what is complained about.
+        let errors = errors_of(config);
+        assert!(
+            !errors
+                .iter()
+                .any(|error| error.message.contains("same ca_file")),
+            "agreeing targets must not be refused for disagreeing: {errors:?}"
+        );
     }
 
     #[test]
@@ -1389,8 +1578,8 @@ path = "/api/catalog"
         config.upstreams[0].targets[0].url = "https://users.internal:8443".to_owned();
 
         let validated = validate_config(config).expect("https is a supported scheme");
-        assert_eq!(validated.upstreams[0].url.scheme(), "https");
-        assert!(validated.upstreams[0].ca.is_none());
+        assert_eq!(validated.upstreams[0].targets[0].url.scheme(), "https");
+        assert!(validated.upstreams[0].targets[0].ca.is_none());
     }
 
     #[test]

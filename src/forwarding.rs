@@ -98,7 +98,13 @@ impl Upstream {
         &self.client
     }
 
-    /// Records that the single stale-connection retry was attempted.
+    /// Records that the one retry a request is allowed was attempted.
+    ///
+    /// Either kind: the stale-connection retry against the same target
+    /// (ADR-0012) or the cross-target fail-over after a connect failure
+    /// (ADR-0022). They share one budget, so this cannot be incremented twice
+    /// for one request, and the count is therefore also the number of requests
+    /// that needed a second attempt.
     pub fn record_retry(&self) {
         self.retries.fetch_add(1, Ordering::Relaxed);
     }
@@ -270,7 +276,15 @@ pub fn clients_for_upstreams(
 ) -> Result<std::collections::HashMap<String, Client>, ClientError> {
     upstreams
         .iter()
-        .filter_map(|upstream| Some((upstream, upstream.ca.as_ref()?)))
+        // One client per upstream, built from its first target's roots. While
+        // an upstream carries a single target this is exactly the old
+        // behaviour; keying clients per distinct trust configuration is a
+        // separate change, because `ca_file` is a per-target field and one
+        // client per upstream cannot honour two different sets of roots.
+        .filter_map(|upstream| {
+            let target = upstream.targets.first()?;
+            Some((upstream, target.ca.as_ref()?))
+        })
         .map(|(upstream, roots)| {
             Ok((
                 upstream.id.clone(),

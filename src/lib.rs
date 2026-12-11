@@ -29,6 +29,7 @@ pub mod errors;
 pub mod forwarding;
 pub mod listener;
 pub mod routing;
+mod selection;
 pub mod telemetry;
 pub mod tls;
 
@@ -41,7 +42,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderName, HeaderValue, Request, header::ALLOW};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, header::ALLOW};
 use axum::response::Response;
 use http::Method;
 use hyper::body::Incoming;
@@ -68,6 +69,18 @@ pub struct AppState {
     upstream: forwarding::Upstream,
     /// Executors for upstreams with their own trust roots, by upstream ID.
     upstream_overrides: Arc<std::collections::HashMap<String, forwarding::Upstream>>,
+    /// Round-robin cursors, one per upstream.
+    ///
+    /// Behind an [`Arc`] so every clone of the state shares the same cursors.
+    /// Cursors held by value would restart at zero on each of the two clones
+    /// axum makes per request, and every request would go to the first target.
+    ///
+    /// The compiler rules that out today rather than this comment: an atomic
+    /// counter is not [`Clone`], so neither is [`selection::Rotation`], and
+    /// deriving `Clone` for this struct fails without the `Arc`. Giving
+    /// `Rotation` a hand-written `Clone` would reopen the hole, which is the
+    /// reason the reasoning is written down.
+    rotation: Arc<selection::Rotation>,
     capacity: capacity::Capacity,
     counters: Arc<telemetry::counters::Counters>,
 }
@@ -82,6 +95,7 @@ impl AppState {
         let header_timeout = config.timeouts.upstream_ttfb;
         let capacity = capacity::Capacity::new(&config.limits, &config.upstreams);
         let counters = Arc::new(telemetry::counters::Counters::new());
+        let rotation = Arc::new(selection::Rotation::for_upstreams(&config.upstreams));
         let routes = config
             .routes
             .iter()
@@ -105,6 +119,7 @@ impl AppState {
             upstream_overrides: Arc::new(std::collections::HashMap::new()),
             capacity,
             counters,
+            rotation,
         }
     }
 
@@ -1093,7 +1108,15 @@ fn is_idempotent(method: &Method) -> bool {
 /// True for the error class a stale pooled connection produces.
 ///
 /// A timeout is a slow upstream, a connect failure is an unreachable one, and
-/// neither is the race this retry exists for. ADR-0012 records the predicate.
+/// neither is the race *this* retry exists for. ADR-0012 records the predicate,
+/// and it still decides the only case that is retried against the **same**
+/// target.
+///
+/// A connect failure is handled separately and elsewhere: ADR-0022 lets it be
+/// tried once on a *different* target, which [`is_connect_failure`] selects.
+/// The two share one budget rather than adding up, so the exclusion of connect
+/// failures here is not a hole that predicate fills — it is the division of
+/// labour between them.
 fn is_retryable_stale(error: &forwarding::UpstreamError) -> bool {
     match error {
         forwarding::UpstreamError::Transport(error) => {
@@ -1101,6 +1124,36 @@ fn is_retryable_stale(error: &forwarding::UpstreamError) -> bool {
         }
         _ => false,
     }
+}
+
+/// True when the connection to the target was never established.
+///
+/// The failures ADR-0022 moves to another target. No request byte arrived, so
+/// the upstream cannot have acted on anything — which is what makes trying
+/// elsewhere safe, where replaying a request that timed out *after* the head
+/// was sent is not (ADR-0017).
+///
+/// Both halves of "never established" count. A refusal
+/// ([`forwarding::UpstreamError::Connect`]: refused, unresolved, or reset
+/// before send) is a host that answered "no". A connect timeout
+/// ([`forwarding::UpstreamError::ConnectTimeout`]) is a host that said nothing
+/// at all — a dead machine, or a firewall dropping `SYN`s — and that is the
+/// commoner shape of a target being down. Covering only the refusal would make
+/// fail-over miss most real outages. The price is that the worst case now costs
+/// two full `upstream_connect` budgets before the request is answered, which
+/// the ADR weighs and accepts: it is bounded, and operators set it.
+///
+/// Two neighbouring classes stay out. [`forwarding::UpstreamError::Timeout`] is
+/// the `upstream_ttfb` case: the target accepted the connection, so it holds
+/// the request head and may have acted on it — the boundary the ADR draws, and
+/// the one that only health checking can close.
+/// [`forwarding::UpstreamError::Tls`] is a handshake the target took part in,
+/// and `FailureClass` in [`forwarding`] already fixes TLS as never retried.
+fn is_connect_failure(error: &forwarding::UpstreamError) -> bool {
+    matches!(
+        error,
+        forwarding::UpstreamError::Connect(_) | forwarding::UpstreamError::ConnectTimeout(_)
+    )
 }
 
 /// What routing decided about a request, for [`forward`].
@@ -1147,35 +1200,66 @@ async fn forward(
         );
     };
 
-    let target = match forwarding::build_upstream_uri(&upstream.url, path, query) {
-        Ok(target) => target,
-        Err(_) => return (GatewayError::BadRequest.response(request_id), "bad_request"),
+    // Rotation picks nothing only when the upstream has no targets, which
+    // validation prevents, or when it has no cursor, which cannot happen for an
+    // upstream resolved from the same configuration the cursors were built
+    // from. Treat either as internal, the same way an unresolvable upstream
+    // reference is treated above.
+    //
+    // This is still not the "no eligible target" case. That one is a 503, and
+    // nothing in 0.3.0 can make a target ineligible -- selection has no notion
+    // of health -- so it moved to 0.4.0 with the health machine (#405).
+    let Some(mut chosen) = state.rotation.choose(upstream) else {
+        return (
+            GatewayError::Internal.response(request_id),
+            "internal_error",
+        );
     };
 
     let (parts, body) = request.into_parts();
     // A retry replays the request, so it needs both: nothing to re-send, and
     // a method that is safe to repeat (ADR-0017).
     let replayable = is_bodyless(&parts.headers) && is_idempotent(&parts.method);
-    let context = forwarding::ForwardContext {
-        target: &upstream.url,
-        peer,
-        trusted: state.config().trusts(peer),
-        preserve_host: upstream.preserve_host,
-        scheme: parts
-            .extensions
-            .get::<listener::Scheme>()
-            .copied()
-            .unwrap_or_default(),
+    let trusted = state.config().trusts(peer);
+    let scheme = parts
+        .extensions
+        .get::<listener::Scheme>()
+        .copied()
+        .unwrap_or_default();
+
+    // Everything that names the target: the request URI and the `Host` header.
+    // A fail-over to another target (ADR-0022) rebuilds both, which is why this
+    // is a closure and not two values computed once -- the second target must
+    // be addressed as itself, not as the one that refused the connection.
+    //
+    // `None` is the invalid-URI case, which the caller answers `400`. It cannot
+    // depend on which target was chosen (every target URL is validated and
+    // every path is normalized), so the first attempt deciding it for the
+    // request is not a judgement the fail-over revisits.
+    let prepare = |chosen: &selection::Chosen<'_>| -> Option<(axum::http::Uri, HeaderMap)> {
+        let uri = forwarding::build_upstream_uri(&chosen.target().url, path, query).ok()?;
+        let context = forwarding::ForwardContext {
+            target: &chosen.target().url,
+            peer,
+            trusted,
+            preserve_host: upstream.preserve_host,
+            scheme,
+        };
+        let mut filtered = forwarding::filter_request_headers(&parts.headers, &context);
+        // The upstream gets this request's ID and no other: an inbound value
+        // was either honoured (and is this ID) or was not trusted.
+        if let Ok(value) = HeaderValue::from_str(request_id) {
+            filtered.insert(request_id_header(), value);
+        }
+
+        Some((uri, filtered))
     };
-    let mut filtered = forwarding::filter_request_headers(&parts.headers, &context);
-    // The upstream gets this request's ID and no other: an inbound value was
-    // either honoured (and is this ID) or was not trusted.
-    if let Ok(value) = HeaderValue::from_str(request_id) {
-        filtered.insert(request_id_header(), value);
-    }
+
+    let Some((mut uri, mut filtered)) = prepare(&chosen) else {
+        return (GatewayError::BadRequest.response(request_id), "bad_request");
+    };
 
     let method = parts.method.clone();
-    let uri = target.clone();
     let max_body = state.config().limits.max_request_body;
     let mut pending_body = Some(body);
     let bytes_in = record
@@ -1184,10 +1268,13 @@ async fn forward(
         .unwrap_or_default();
     let dispatched = std::time::Instant::now();
 
-    let build = |body: Body| -> Result<reqwest::Request, GatewayError> {
+    let build = |uri: &axum::http::Uri,
+                 headers: &HeaderMap,
+                 body: Body|
+     -> Result<reqwest::Request, GatewayError> {
         let mut builder = Request::builder().method(method.clone()).uri(uri.clone());
         if let Some(slot) = builder.headers_mut() {
-            *slot = filtered.clone();
+            *slot = headers.clone();
         }
 
         let limited = body::limit_body(body, max_body, Arc::clone(&bytes_in));
@@ -1221,7 +1308,7 @@ async fn forward(
 
     let executed = loop {
         let attempt_body = pending_body.take().unwrap_or_else(Body::empty);
-        let request = match build(attempt_body) {
+        let request = match build(&uri, &filtered, attempt_body) {
             Ok(request) => request,
             Err(GatewayError::BadRequest) => {
                 return (GatewayError::BadRequest.response(request_id), "bad_request");
@@ -1239,6 +1326,31 @@ async fn forward(
             // At most one retry, only for a bodyless idempotent request that
             // failed before any response byte: see ADR-0012 and ADR-0017.
             Err(error) if !retried && replayable && is_retryable_stale(&error) => {
+                retried = true;
+                state.upstream().record_retry();
+                state.counters().record_retry();
+            }
+            // The same single attempt, spent on a different target instead of
+            // the same one (ADR-0022). `retried` is shared with the branch
+            // above on purpose: two targets do not buy two retries, so a
+            // request that has already been tried twice is answered.
+            //
+            // Nothing happens when the upstream has one target, which is what
+            // keeps the single-target gateway answering a refused connection
+            // exactly as it did before ADR-0022.
+            Err(error) if !retried && replayable && is_connect_failure(&error) => {
+                let Some(next) = chosen.failover() else {
+                    break Err(error);
+                };
+                // Report the connect failure rather than a `400` invented on
+                // the way to the second target: what happened to the request
+                // is that target A refused it.
+                let Some(prepared) = prepare(&next) else {
+                    break Err(error);
+                };
+
+                chosen = next;
+                (uri, filtered) = prepared;
                 retried = true;
                 state.upstream().record_retry();
                 state.counters().record_retry();
@@ -1344,7 +1456,8 @@ mod tests {
         AppState, StartupError, generate_request_id, is_host_and_port, is_identifier, run,
     };
     use crate::config::{
-        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget,
+        ValidatedUpstream,
     };
 
     const VALID: &str = r#"
@@ -1415,11 +1528,13 @@ path = "/api/users"
             tls: None,
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
-                url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                targets: vec![ValidatedTarget {
+                    url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                    ca: None,
+                }],
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
-                ca: None,
             }],
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),
