@@ -1011,8 +1011,14 @@ fn is_host_and_port(value: &str) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
     });
     // An empty port (`host:`) is allowed by the grammar and means the default.
-    let port_ok =
-        port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()));
+    // Digits are checked before the range so that `+80`, which `u16::from_str`
+    // would accept, stays refused; the range then rules out `65536` upwards,
+    // which five digits of length check cannot.
+    let port_ok = port.is_none_or(|port| {
+        port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && (port.is_empty() || port.parse::<u16>().is_ok())
+    });
 
     host_ok && port_ok
 }
@@ -1638,6 +1644,9 @@ path = "/api/users"
             "[::1]:8080",
             "[2001:db8::1]:443",
             "example.com:",
+            // The highest port there is. The boundary is asserted from both
+            // sides so a range check cannot be off by one.
+            "example.com:65535",
         ] {
             assert!(is_host_and_port(valid), "{valid:?} must be accepted");
         }
@@ -1657,6 +1666,12 @@ path = "/api/users"
             "example.com/path",
             "example.com:port",
             "example.com:123456",
+            // Five digits, so the length check accepts them; they are still
+            // not ports. `example.com:123456` above is caught by the length
+            // check alone, which is why it never exercised the range.
+            "example.com:65536",
+            "example.com:99999",
+            "localhost:99999",
             ":8080",
             "[::1",
             "[::1]x",

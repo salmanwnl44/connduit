@@ -534,6 +534,28 @@ async fn trace_is_answered_405_whether_or_not_a_route_matches() {
     }
 }
 
+/// #330, item 3: a port outside the valid range was accepted and handed to the
+/// backend as `X-Forwarded-Host`.
+///
+/// The route's upstream has nothing listening, so a forwarded request answers
+/// `502`. Asserting `400` therefore proves the request was refused at the head
+/// rather than attempted — a weaker assertion could not tell the two apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_with_an_out_of_range_port_is_refused() {
+    let address = start().await;
+
+    let status = raw(
+        address,
+        b"GET /api/users HTTP/1.1\r\nHost: localhost:99999\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+
+    assert!(
+        status.contains("400"),
+        "a port above 65535 is not a port, so the request must be refused \
+         before it is forwarded, got: {status}"
+    );
+}
 /// One response read from a connection that is left open.
 struct Response {
     /// The status line and headers, as received.
