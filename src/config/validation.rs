@@ -1402,6 +1402,74 @@ path = "/api/catalog"
         assert!(validate_with_budget(config, 64).is_ok());
     }
 
+    /// `count` targets with distinct origins, starting at `first_port`.
+    fn targets(first_port: u16, count: usize) -> Vec<crate::config::TargetConfig> {
+        (0..count)
+            .map(|index| crate::config::TargetConfig {
+                url: format!("http://127.0.0.1:{}", usize::from(first_port) + index),
+                ca_file: None,
+            })
+            .collect()
+    }
+
+    /// The descriptor budget is per accepted connection, and a target costs no
+    /// descriptor at all: measured in #412, recorded for #397 in
+    /// `docs/engineering/TARGET_RESOURCE_COST.md`. Dividing the budget by a
+    /// target count, or multiplying the requested connections by it, would
+    /// refuse a configuration that fits.
+    ///
+    /// The whole error list is inspected rather than the result, so that the
+    /// assertion is about this rule alone: whatever else a target list might
+    /// trip, the budget must not add an error of its own.
+    #[test]
+    fn the_connection_budget_ignores_how_many_targets_an_upstream_has() {
+        for count in [1_usize, 4, 16, 64] {
+            let mut config = valid_config();
+            config.limits.max_connections = 64;
+            config.upstreams[0].targets = targets(3100, count);
+
+            let errors = validate_with_budget(config, 64).err().unwrap_or_default();
+            assert!(
+                !has_field(&errors, "limits.max_connections"),
+                "64 connections fit a budget of 64 with {count} targets, got: {errors:?}"
+            );
+        }
+    }
+
+    /// The same property across upstreams: the budget counts connections the
+    /// listener accepts, not pools the process holds.
+    #[test]
+    fn the_connection_budget_ignores_how_many_upstreams_the_file_declares() {
+        for count in [2_usize, 8, 32] {
+            let mut config = valid_config();
+            config.limits.max_connections = 64;
+            for index in 0..count {
+                config.upstreams.push(crate::config::UpstreamConfig {
+                    id: format!("extra-{index}"),
+                    preserve_host: false,
+                    max_in_flight: None,
+                    queue_wait: None,
+                    targets: targets(3200 + u16::try_from(index).expect("small"), 1),
+                });
+            }
+
+            validate_with_budget(config, 64)
+                .unwrap_or_else(|errors| panic!("{count} upstreams fit, got: {errors:?}"));
+        }
+    }
+
+    /// Keeps the two tests above from passing vacuously: the check still fires
+    /// on a limit above the budget when many targets are configured.
+    #[test]
+    fn the_connection_budget_still_refuses_a_file_above_it_with_many_targets() {
+        let mut config = valid_config();
+        config.limits.max_connections = 65;
+        config.upstreams[0].targets = targets(3100, 16);
+
+        let errors = validate_with_budget(config, 64).expect_err("65 exceeds 64");
+        assert!(has_field(&errors, "limits.max_connections"));
+    }
+
     #[test]
     fn rejects_an_empty_upstream_list() {
         let mut config = valid_config();

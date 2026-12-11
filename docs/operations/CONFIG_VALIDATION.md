@@ -107,6 +107,56 @@ budget = max(detected soft RLIMIT_NOFILE, 4096) - 32
 This is an engineering assumption, not a line from the contract, and is
 recorded here so it can be challenged.
 
+**What the budget does not cover.** It bounds the accepted connections only. A
+request that is being forwarded also holds a descriptor for the upstream
+connection, and nothing beyond the 32 reserved is kept for it, so size the
+process descriptor limit from the figure below rather than from
+`max_connections` alone. The open decision is #418.
+
+### Sizing with several targets
+
+An upstream may name several targets. Adding one costs **no descriptor**, and
+the figure to size the process descriptor limit against does not change when
+one is added:
+
+```
+descriptor limit >= limits.max_connections + limits.max_in_flight + 32
+```
+
+- `max_connections` is the client side: one descriptor per accepted connection.
+- `max_in_flight` is the upstream side: a request being forwarded holds one
+  upstream connection, and in-flight requests are capped globally, not per
+  target.
+- **Do not multiply by the number of targets.** A target's connection pool
+  holds connections to the target it dials and to nothing else, so the
+  descriptors in use track the targets **actually receiving traffic**, not the
+  targets the file configures. Sixteen targets serving a stream of requests
+  were measured holding sixteen upstream connections — the same sixteen a
+  single shared client holds when it dials the same sixteen origins.
+- An idle target holds nothing. A target that stops receiving traffic releases
+  its connections when they time out of the pool, which is 90 seconds after the
+  last request on each.
+- Rotation across targets does make the upstream side wider for up to those 90
+  seconds: connections to the target traffic has just left are still pooled
+  while connections to the new one are being made. Operators who run close to
+  their descriptor limit should add `max_in_flight` once more for that window.
+
+**Pools.** A target that names a `ca_file` gets its own client, and therefore
+its own connection pool, so that its extra trust roots are never used to dial
+anything else; a target that names none shares the default client, and its
+pool. More pools is not more sockets: a pool holds only the connections
+its own target needs, so the same traffic over the same targets opens the same
+connections either way.
+
+What a target does cost is memory: about **33 KiB** for a target that names a
+`ca_file`, because its client carries its own TLS configuration, and
+**nothing** for a target that does not. A hundred targets with private CAs is
+roughly 3 MiB.
+
+The measurements behind these numbers, and why the descriptor budget check
+takes no target count, are in
+[`docs/engineering/TARGET_RESOURCE_COST.md`](../engineering/TARGET_RESOURCE_COST.md).
+
 ## Adding a rule
 
 1. Add the check in `src/config/validation.rs` with a dotted field path.
