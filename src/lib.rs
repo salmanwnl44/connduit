@@ -1041,12 +1041,29 @@ fn caused_by_client_abort(error: &reqwest::Error) -> bool {
     false
 }
 
-/// True when the request has no `Transfer-Encoding`, or exactly `chunked`.
+/// True when the request has no `Transfer-Encoding`, or names only `chunked`.
 ///
 /// `gzip, chunked` names a coding the gateway cannot remove, and
 /// `chunked, chunked` a body chunked twice; the HTTP layer would decode one
 /// layer of either and pass the rest on as if it were the content. Two header
 /// lines are one list (RFC 9110 section 5.3), so they are refused as well.
+///
+/// Empty list elements are ignored rather than refused. RFC 9110 section
+/// 5.6.1.2 requires it -- "a recipient MUST parse and ignore a reasonable
+/// number of empty list elements" -- so `, chunked` is the same request as
+/// `chunked`. That section's own examples still make a list with *no*
+/// non-empty element invalid, so a bare `,` is refused.
+///
+/// The "reasonable number" the RFC asks for needs no explicit cap here: the
+/// request head is already bounded by `limits.max_header_bytes`, so the number
+/// of elements is bounded with it and the scan is linear in a bounded input.
+///
+/// Compliance is partial and the remainder is not this function's to give. A
+/// *trailing* empty element, as in `chunked,`, is refused before this runs:
+/// the HTTP layer requires the list to end in `chunked`, and a trailing empty
+/// element means it does not. `tests/framing_tests.rs` pins that boundary so a
+/// change in the HTTP layer's parsing is noticed here rather than in
+/// production.
 fn transfer_encoding_is_acceptable(headers: &axum::http::HeaderMap) -> bool {
     let mut values = headers
         .get_all(axum::http::header::TRANSFER_ENCODING)
@@ -1054,9 +1071,18 @@ fn transfer_encoding_is_acceptable(headers: &axum::http::HeaderMap) -> bool {
 
     match (values.next(), values.next()) {
         (None, _) => true,
-        (Some(value), None) => value
-            .to_str()
-            .is_ok_and(|coding| coding.trim().eq_ignore_ascii_case("chunked")),
+        (Some(value), None) => value.to_str().is_ok_and(|list| {
+            let mut codings = list
+                .split(',')
+                .map(str::trim)
+                .filter(|element| !element.is_empty());
+
+            match (codings.next(), codings.next()) {
+                (Some(only), None) => only.eq_ignore_ascii_case("chunked"),
+                // No non-empty element, or more than one coding.
+                _ => false,
+            }
+        }),
         (Some(_), Some(_)) => false,
     }
 }
