@@ -604,10 +604,10 @@ fn validate_upstreams(
             ids.push(upstream.id.clone());
         }
 
-        if upstream.targets.len() != 1 {
+        if upstream.targets.is_empty() {
             errors.push(ValidationError::new(
                 format!("upstreams[{index}].targets"),
-                "exactly one target is supported",
+                "at least one target is required",
             ));
         }
 
@@ -658,21 +658,38 @@ fn validate_upstreams(
             None => Duration::ZERO,
         };
 
-        // Every target is validated, not only the first: the list is still
-        // capped at one above, but an upstream whose second target is
-        // malformed must say so rather than ignore it.
-        let mut targets = Vec::with_capacity(upstream.targets.len());
+        let mut targets: Vec<ValidatedTarget> = Vec::with_capacity(upstream.targets.len());
 
         for (position, target) in upstream.targets.iter().enumerate() {
             let ca = validate_ca_file(index, position, target, errors);
 
-            match parse_origin(&target.url) {
-                Ok(url) => targets.push(ValidatedTarget { url, ca }),
-                Err(message) => errors.push(ValidationError::new(
+            let url = match parse_origin(&target.url) {
+                Ok(url) => url,
+                Err(message) => {
+                    errors.push(ValidationError::new(
+                        format!("upstreams[{index}].targets[{position}].url"),
+                        message,
+                    ));
+                    continue;
+                }
+            };
+
+            // The URL is the target's identity: the reload fingerprint
+            // includes it (design section 10.1), and target health will key on
+            // it. Two targets with the same identity would share that state
+            // while behaving as two, so they are refused rather than merged.
+            //
+            // The comparison is between parsed URLs, so `http://host:80` and
+            // `http://host` are recognised as the same origin.
+            if targets.iter().any(|existing| existing.url == url) {
+                errors.push(ValidationError::new(
                     format!("upstreams[{index}].targets[{position}].url"),
-                    message,
-                )),
+                    format!("duplicate target url \"{url}\""),
+                ));
+                continue;
             }
+
+            targets.push(ValidatedTarget { url, ca });
         }
 
         if !targets.is_empty() {
@@ -1389,14 +1406,68 @@ path = "/api/catalog"
     }
 
     #[test]
-    fn rejects_multiple_targets() {
+    fn accepts_more_than_one_target() {
         let mut config = valid_config();
-        let extra = crate::config::TargetConfig {
-            url: "http://127.0.0.1:3003".to_owned(),
-            ca_file: None,
-        };
-        config.upstreams[0].targets.push(extra);
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "http://127.0.0.1:3003".to_owned(),
+                ca_file: None,
+            });
+
+        let validated = validate_config(config).expect("two distinct targets are valid");
+
+        let urls: Vec<&str> = validated.upstreams[0]
+            .targets
+            .iter()
+            .map(|target| target.url.as_str())
+            .collect();
+
+        // Document order, both carried: a list that silently kept one would
+        // satisfy a length-free assertion.
+        assert_eq!(urls, ["http://127.0.0.1:3001/", "http://127.0.0.1:3003/"]);
+    }
+
+    #[test]
+    fn rejects_an_upstream_with_no_targets() {
+        let mut config = valid_config();
+        config.upstreams[0].targets.clear();
         assert!(has_field(&errors_of(config), "upstreams[0].targets"));
+    }
+
+    #[test]
+    fn rejects_a_duplicate_target_url() {
+        let mut config = valid_config();
+        let same = config.upstreams[0].targets[0].url.clone();
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: same,
+                ca_file: None,
+            });
+
+        // The second occurrence is named, not the first: the first is fine.
+        assert!(has_field(&errors_of(config), "upstreams[0].targets[1].url"));
+    }
+
+    /// Two spellings of one origin are one target.
+    ///
+    /// `http://host:80` and `http://host` differ as strings and are the same
+    /// origin. The duplicate check compares parsed URLs so that an operator
+    /// cannot create two targets that share the reload fingerprint and the
+    /// health state they will later key on.
+    #[test]
+    fn rejects_a_duplicate_target_url_written_with_its_default_port() {
+        let mut config = valid_config();
+        config.upstreams[0].targets[0].url = "http://127.0.0.1".to_owned();
+        config.upstreams[0]
+            .targets
+            .push(crate::config::TargetConfig {
+                url: "http://127.0.0.1:80".to_owned(),
+                ca_file: None,
+            });
+
+        assert!(has_field(&errors_of(config), "upstreams[0].targets[1].url"));
     }
 
     #[test]
