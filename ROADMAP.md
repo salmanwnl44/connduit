@@ -155,6 +155,8 @@ The phases above are the v0.1.0 risk-reduction gates and are kept as the record 
 | 0.9.0 | Hardening and release candidate |
 | 1.0.0 | Stable — the public API and configuration schema become compatibility commitments |
 
+**"Static redundancy" is 0.3.0's milestone name, not a claim about its behaviour.** 0.3.0 spreads an upstream's load across its targets and checks nothing: a target that is down keeps its full share of the rotation, so with `N` targets and one down roughly `1/N` of that upstream's requests fail. Per-target health is 0.4.0. The limitation, and the one narrow fail-over that does exist ([ADR-0022](docs/architecture/adr/0022-cross-target-failover-on-connect.md)), are stated in [`docs/operations/CONFIG_VALIDATION.md`](docs/operations/CONFIG_VALIDATION.md).
+
 Root [`DESIGN.md`](DESIGN.md) states that everything beyond the v0.2.0 pack is unspecified and must not be inferred. Each release above therefore begins with decisions recorded as ADRs, not with code; the open ones are listed in the work breakdown for the release in hand.
 
 ---
