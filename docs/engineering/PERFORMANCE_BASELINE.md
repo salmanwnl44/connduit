@@ -1,7 +1,8 @@
 # Performance baseline: v0.3.0 against the v0.2.1 tag
 
 **Status:** Evidence
-**Issue:** [#402](https://github.com/salmanwnl44/connduit/issues/402) (M06-03)
+**Issue:** [#402](https://github.com/salmanwnl44/connduit/issues/402) (M06-03),
+[#425](https://github.com/salmanwnl44/connduit/issues/425) (rotation, re-measured)
 **Harness:** [`scripts/perf`](../../scripts/perf) — `node scripts/perf/baseline.mjs`
 **Date:** 2026-12-11
 
@@ -9,6 +10,10 @@ This document records one measurement and the method behind it. It is not a
 performance claim about connduit, and nothing in `README.md` or `CHANGELOG.md`
 quotes a number from it: `AGENTS.md` requires a benchmark before a performance
 claim, and this benchmark does not support one.
+
+Section 6's last subsection records a second measurement, taken later the same
+day against `a57bb446` with the target count as the paired axis, which answers
+the one question the first measurement left open.
 
 ---
 
@@ -19,8 +24,8 @@ claim, and this benchmark does not support one.
 | Did v0.3.0's request-path work cost throughput against v0.2.1? | **No measurable difference at this machine's noise floor**, in either direction, at one route or at 201 |
 | Did it cost memory? | No. At 201 routes it **saves** about 40% of resident memory under load, reproduced in three independent experiments |
 | Is M01's per-request route-table copy gone? | **Yes, with evidence.** See section 5 |
-| Does the multi-target path cost anything? | Nothing established. Rotation leans about 10% slower on seven of eight repetitions, which is worth one clean re-measurement and is not a regression against anything v0.2.1 could do. See section 6 |
-| Any regression? | **None found against `v0.2.1`.** The only figure leaning the wrong way is rotation's own cost, on a capability `v0.2.1` does not have |
+| Does the multi-target path cost anything? | **No measurable difference**, re-measured on 2026-12-11 against `a57bb446` with the target count as the paired axis. The 10% lean the first measurement found did not reproduce. See section 6 |
+| Any regression? | **None found against `v0.2.1`**, and none in rotation's own cost either, once that cost was measured as a pair |
 
 The honest headline is the second row of that table and the first word of the
 first: on this machine, throughput differences below roughly ±50% in a
@@ -101,10 +106,15 @@ than the backend it was proxying to. So:
    the gateway — and its spread is the machine's noise floor, reported next to
    every table.
 3. **The comparison is paired.** Each repetition yields its own difference
-   between two revisions. The report gives the median of those differences, the
-   range of them, how many repetitions fell on each side of zero, and whether
-   all of them agreed on the direction. Whatever the machine was doing during a
-   repetition is in both halves of that repetition's pair.
+   between the two arms of the comparison. The report gives the median of those
+   differences, the range of them, how many repetitions fell on each side of
+   zero, and whether all of them agreed on the direction. Whatever the machine
+   was doing during a repetition is in both halves of that repetition's pair.
+   An arm is one resident gateway, and the two arms differ either in the
+   revision (every figure in sections 4 to 6 below) or in the configuration,
+   on one revision (`--pair-axis scenario`, added for #425 and used in the last
+   part of section 6). The pairing, the alternation and the control are the
+   same code either way.
 4. **A difference that straddles zero is reported as no difference.** Not as a
    small difference, not as a trend.
 5. **The harness refuses to start when the machine is already busy** (over 30%
@@ -296,9 +306,9 @@ Paired, preview against `4e4ee44`:
 
 - **Throughput:** median 9.1% lower, per-repetition differences from -22.0% to
   +17.4%, **seven of eight repetitions lower**. The eighth disagrees, so this
-  is not established — but it is the one figure in this document that leans
-  consistently in the worse direction, and it is the one to re-measure on a
-  quiet machine before 0.3.0 ships.
+  is not established — but it was the one figure in this document that leaned
+  consistently in the worse direction, and #425 was opened to re-measure it.
+  The next subsection is that re-measurement, and it does not reproduce.
 - **p50:** median 10.3% higher, differences from -16.0% to +24.4%, seven of
   eight higher. Same reading: a lean, not a result.
 - **p99:** median 3.4% higher, differences from -20.6% to +49.0%, four each
@@ -311,11 +321,74 @@ Single-target throughput on the same two revisions, measured in the same run,
 is a 4-to-4 split (median 4.1% lower, range -42.6% to +60.5%): **per-target
 client keying costs nothing measurable when there is one target**.
 
-So the price of the capability, as far as this machine can see it: **nothing
+So the price of the capability, as this run could see it: **nothing
 established, with a 7-of-8 lean towards rotation costing something of the
-order of 10%.** That lean deserves one clean measurement before release; it
-does not deserve a claim today, and it is not a regression against anything,
-because `v0.2.1` cannot express two targets at all.
+order of 10%.**
+
+Two things about that reading are worth being precise about, because together
+they are why #425 exists. First, this comparison is paired **across
+revisions** — the preview against `4e4ee44`, both resident, windows seconds
+apart — so what it measures is a revision that rotates against one that does
+not, *inside* the two-target configuration. That is a real question, and it
+was asked on a machine running at 44–96% background CPU. Second, it is not
+the question an operator asks, which is what **adding a second target** costs
+against one: a pairing of two configurations on one revision, which this
+harness could not express at the time, and which rotation landing on `main`
+made unanswerable the old way — once every revision rotates, there is no
+non-rotating revision left to pair against.
+
+### Re-measured with the target count as the paired axis (#425)
+
+Later the same day, `scripts/perf/baseline.mjs` grew a second paired axis:
+`--pair-axis scenario` starts one gateway per configuration on **one**
+revision, leaves both resident, and alternates the measurement windows between
+them seconds apart — the machinery this document's method section describes,
+with the configuration where the revision used to be. The pair it defaults to
+is `single` against `targets2same`: one target against two in front of the
+same backend process. Every repetition then yields its own
+one-target-against-two difference, on an identically loaded machine, with the
+same binary on both sides.
+
+Measured against `a57bb446` (`main` after batches 1 and 2), background CPU
+6–30% of all cores per repetition, nothing else of the author's running:
+
+| Run | Repetitions | `single` | `targets2same` | Paired throughput, two targets against one |
+|---|---|---|---|---|
+| 1 | 8 | 53,405 req/s, 79% of control | 52,396 req/s, 76% | median **0.6% lower**, range -9.3% to +5.8%, 5 of 8 lower |
+| 2 | 12 | 53,368 req/s, 77% of control | 54,478 req/s, 82% | median **2.7% higher**, range -4.2% to +19.7%, 8 of 12 higher |
+
+**The repetitions disagree on the direction in both runs, and the two runs
+disagree with each other on the sign of the median.** That is the signature of
+noise, not of a cost: a real 10% cost cannot change sign between two runs an
+hour apart on the same binary. p50 moves the same way — 0.9% higher in run 1,
+2.3% lower in run 2, disagreeing within each run — and resident memory leans
+2–4% higher for two targets without a run agreeing on it, which is the second
+connection pool and is consistent with #397's per-client figure.
+
+So: **rotating over two targets to one backend has no measurable cost on this
+machine.** The 7-of-8, ~10% lean above does not reproduce when the target
+count is the paired axis, and per the issue's own instruction the claim is
+deleted rather than left as a soft warning. What survives is narrower and
+worth keeping: the capability's price is below this machine's noise floor,
+which here is a control spread of 12% and an arm spread of 26–28% against
+paired differences inside ±10%. **Pairing is doing the work** — the same
+numbers read unpaired, arm median against arm median, would support any
+conclusion between -9% and +20%.
+
+Rotation itself was confirmed from outside in both runs: six sequential
+requests through the `targets2same` gateway were answered
+`a-57257, a-57255, a-57257, a-57255, a-57257, a-57255`, and through the
+`single` gateway by one backend six times.
+
+A third run, 12 repetitions, is in the record as a reminder rather than as
+evidence: a `cargo fmt`/`clippy`/`test` pre-commit hook of the author's own
+started during its eighth repetition, background CPU reached 96%, the control
+fell from 70,532 to 23,606 req/s, and the per-repetition differences spread
+from -42% to +40%. Its median (0.8% higher, 7 of 12) still agrees with the two
+clean runs, because the pairing absorbed the interference, but a run whose
+noise floor is four times its signal is not worth quoting for a number.
+`--max-background` cannot help there: it samples before the run starts, and
+that load arrived afterwards.
 
 ### The same scenario with two backend processes, for contrast
 
@@ -359,7 +432,12 @@ unanimous paired result is only as good as the thing being held constant.
 
 ```sh
 cargo install oha
+
+# sections 4 to 6: two revisions, scenario by scenario
 node scripts/perf/baseline.mjs --rev v0.2.1 --rev <commit> --reps 8
+
+# section 6's last part: one revision, one target against two (#425)
+node scripts/perf/baseline.mjs --pair-axis scenario --rev <commit> --reps 12
 ```
 
 The harness builds each revision in its own worktree, caches those builds per

@@ -1,5 +1,6 @@
-// Throughput, latency and resident memory for two or more revisions of
-// connduit, on one machine, against one backend, measured against each other.
+// Throughput, latency and resident memory for two or more arms of one
+// comparison — two revisions of connduit, or two configurations of one
+// revision — on one machine, against one backend, measured against each other.
 //
 //   node scripts/perf/baseline.mjs [options]
 //
@@ -8,23 +9,45 @@
 // two revisions differ from each other. The shape of the run is built around
 // that:
 //
-//   * every revision's gateway is started and left resident, each on its own
+//   * every arm's gateway is started and left resident, each on its own
 //     port, and the measurement windows alternate between them seconds apart
 //     rather than minutes apart. An idle gateway costs no CPU;
 //   * each repetition also measures the backend directly, with no gateway, as
 //     a control: it bounds the measurement from above and shows the machine
 //     moving under us;
 //   * the comparison is paired. Every repetition yields its own difference
-//     between revisions, and the report gives the median difference, the range
+//     between the arms, and the report gives the median difference, the range
 //     of them, and whether every repetition agreed on the direction. A set of
 //     differences that straddles zero is reported as no measurable difference,
 //     because that is what it is.
+//
+// An arm is one resident gateway: a binary and the configuration it was
+// started with. `--pair-axis` says what the arms of a comparison differ in,
+// and nothing downstream of that choice knows the difference — the interleaved
+// windows, the per-repetition pairing, the shared control and the direction
+// agreement are one mechanism used twice:
+//
+//   * `rev` (the default) pairs revisions. Each scenario is a comparison of
+//     its own, and inside it one gateway per revision is resident. This is
+//     the #402 shape: `v0.2.1` against `HEAD`, scenario by scenario.
+//   * `scenario` pairs configurations of one revision. Each revision is a
+//     comparison of its own, and inside it one gateway per scenario is
+//     resident. The default pair is `single` against `targets2same` — one
+//     target against two targets in front of the same backend process — which
+//     makes the target count the paired axis and answers what rotation costs
+//     (#425). The first `--scenario` is the one the others are measured
+//     against.
 //
 // Nothing here is a test and nothing gates on it: it prints numbers with the
 // uncertainty around them, and a human reads them.
 //
 // Options (all optional):
+//   --pair-axis <axis>     what the paired arms differ in: `rev` or
+//                          `scenario`. Default rev
 //   --rev <rev>            revision to measure; repeat it. Default: v0.2.1 HEAD
+//                          under `--pair-axis rev`, HEAD alone under
+//                          `--pair-axis scenario`, where revisions are
+//                          separate comparisons rather than arms of one.
 //                          The literal `worktree` measures the current
 //                          checkout, uncommitted changes included.
 //   --reps <n>             measurement repetitions. Default 8
@@ -32,7 +55,10 @@
 //   --control <seconds>    the no-gateway control window. Default 3
 //   --connections <n>      connections during a window. Default 50
 //   --scenario <name>      repeat it. Default: single routes200 targets2same
-//                          targets2
+//                          targets2 under `--pair-axis rev`; single
+//                          targets2same under `--pair-axis scenario`, where
+//                          the scenarios are the paired arms and the first of
+//                          them is the reference
 //   --mem-reps <n>         memory repetitions. Default 3
 //   --mem-connections <n>  connections during a memory window. Default 200
 //   --mem-duration <s>     one memory window. Default 8
@@ -122,13 +148,29 @@ function reservePort() {
   });
 }
 
+// What the paired arms of a comparison differ in. It is read before the rest
+// of the options because it decides two of their defaults: under `rev` the
+// revisions are the arms and every scenario is measured, under `scenario` the
+// scenarios are the arms of one revision and the default pair is the one #425
+// asks about — one target against two in front of the same backend.
+const AXES = ["rev", "scenario"];
+const pairAxis = one("pair-axis", AXES[0]);
+if (!AXES.includes(pairAxis)) {
+  fail(`--pair-axis must be one of ${AXES.join(", ")}, got ${pairAxis}`);
+}
+const pairingRevisions = pairAxis === "rev";
+
 const options = {
-  revisions: many("rev", ["v0.2.1", "HEAD"]),
+  pairAxis,
+  revisions: many("rev", pairingRevisions ? ["v0.2.1", "HEAD"] : ["HEAD"]),
   reps: number("reps", 8),
   windowSeconds: number("window", 5),
   controlSeconds: number("control", 3),
   connections: number("connections", 50),
-  scenarios: many("scenario", ["single", "routes200", "targets2same", "targets2"]),
+  scenarios: many(
+    "scenario",
+    pairingRevisions ? ["single", "routes200", "targets2same", "targets2"] : ["single", "targets2same"],
+  ),
   memoryReps: number("mem-reps", 3),
   memoryConnections: number("mem-connections", 200),
   memorySeconds: number("mem-duration", 8),
@@ -413,6 +455,14 @@ const SCENARIOS = {
     // harness, and this scenario moves that ceiling. Use `targets2same` for
     // what rotation costs the gateway.
     comparable: false,
+    // Printed wherever this scenario is one arm of a paired comparison, which
+    // is the shape in which it misleads.
+    caveat:
+      "**This arm moves the backend, not just the gateway**: rotation spreads " +
+      "the load over a second backend process, and the backend is this " +
+      "harness's ceiling, so a throughput gain here is the second process and " +
+      "not the gateway. `targets2same` is the arm that holds the backend " +
+      "constant.",
   },
   targets2same: {
     title: "one upstream, two targets, one backend process behind both",
@@ -427,6 +477,20 @@ const SCENARIOS = {
 for (const name of options.scenarios) {
   if (!(name in SCENARIOS)) {
     fail(`unknown scenario ${name}; known: ${Object.keys(SCENARIOS).join(", ")}`);
+  }
+}
+
+// An arm is named by its revision or by its scenario, depending on the axis,
+// and that name is what its listener port is keyed by: two arms of the same
+// name would be two gateways told to bind one port.
+for (const [what, given] of [
+  ["--rev", options.revisions],
+  ["--scenario", options.scenarios],
+]) {
+  const seen = new Set();
+  for (const value of given) {
+    if (seen.has(value)) fail(`${what} ${value} was given twice; each one must be distinct`);
+    seen.add(value);
   }
 }
 
@@ -479,10 +543,70 @@ function removeWorktrees(builds) {
   run("git", ["worktree", "prune"], { allowFailure: true });
 }
 
+// --- arms and comparison groups --------------------------------------------
+
+/**
+ * The shape of the run: comparison groups, each holding the arms that are
+ * resident together and paired against each other.
+ *
+ * This is the only place that knows what `--pair-axis` means. One axis holds
+ * the arms of a comparison and the other enumerates the comparisons; every
+ * part of the run after this — the resident gateways, the alternating windows,
+ * the shared control, the pairing and the direction agreement — works on arms
+ * and never asks which axis produced them. That is what keeps revision
+ * pairing and configuration pairing one mechanism instead of two.
+ *
+ * `row` is what a measurement taken here is tagged with, so that a row in the
+ * report says both which scenario and which revision it belongs to whichever
+ * way round the comparison was built.
+ */
+function buildGroups(builds) {
+  // `label` names the arm in the report's rows; `key` is what its listener
+  // ports are keyed by; `row` is the half of a measurement's identity that
+  // this arm contributes, the other half coming from its group.
+  const arm = (built, scenario, { label, row }) => ({
+    key: label,
+    label,
+    built,
+    scenario,
+    row,
+    rotation: null,
+    throughput: [],
+    memory: [],
+  });
+
+  if (options.pairAxis === "rev") {
+    return options.scenarios.map((scenario) => ({
+      key: scenario,
+      row: { scenario },
+      heading: `${scenario} — ${SCENARIOS[scenario].title}`,
+      armColumn: "Revision",
+      arms: builds.map((built) =>
+        arm(built, scenario, { label: built.revision, row: { revision: built.revision } }),
+      ),
+      control: [],
+    }));
+  }
+  return builds.map((built) => ({
+    key: built.revision,
+    row: { revision: built.revision },
+    heading: `${built.revision} (${built.short}) — configurations of one revision, paired`,
+    armColumn: "Configuration",
+    arms: options.scenarios.map((scenario) =>
+      arm(built, scenario, { label: scenario, row: { scenario } }),
+    ),
+    control: [],
+  }));
+}
+
 // --- the gateway under measurement -----------------------------------------
 
 /**
- * Starts one gateway and waits for `/readyz`.
+ * Starts one arm's gateway and waits for `/readyz`.
+ *
+ * An arm is a binary and the configuration it was started with: which of the
+ * two the arms of a comparison differ in is `--pair-axis`'s business and not
+ * this function's.
  *
  * Its output goes to a file or to the null device, never to a pipe into this
  * process: the access log is a line per request, and draining tens of
@@ -490,9 +614,9 @@ function removeWorktrees(builds) {
  * measurement. On a failure to start it is restarted with the log captured,
  * so the reason is not lost to that choice.
  */
-async function startGateway(built, configPath, logPath, { capture = options.keepLogs } = {}) {
+async function startGateway(arm, logPath, { capture = options.keepLogs } = {}) {
   const sink = openSync(capture ? logPath : os.devNull, "w");
-  const child = spawn(built.binary, ["--config", configPath], { stdio: ["ignore", sink, sink] });
+  const child = spawn(arm.built.binary, ["--config", arm.config], { stdio: ["ignore", sink, sink] });
   children.add(child);
   let exited = null;
   child.on("exit", (code, signal) => (exited = signal ?? code));
@@ -501,7 +625,7 @@ async function startGateway(built, configPath, logPath, { capture = options.keep
     async () => {
       if (exited !== null) return true;
       try {
-        return (await fetch(`http://127.0.0.1:${built.ports.admin}/readyz`)).ok;
+        return (await fetch(`http://127.0.0.1:${arm.ports.admin}/readyz`)).ok;
       } catch {
         return false;
       }
@@ -511,16 +635,16 @@ async function startGateway(built, configPath, logPath, { capture = options.keep
 
   if (!ready || exited !== null) {
     children.delete(child);
-    if (!capture) return startGateway(built, configPath, logPath, { capture: true });
+    if (!capture) return startGateway(arm, logPath, { capture: true });
     fail(
-      `${built.revision} did not become ready (exit ${exited}); its log is ${logPath}\n` +
-        readFileSync(logPath, "utf8").slice(0, 2000),
+      `${arm.built.revision} (${arm.scenario}) did not become ready (exit ${exited}); ` +
+        `its log is ${logPath}\n${readFileSync(logPath, "utf8").slice(0, 2000)}`,
     );
   }
 
   return {
     child,
-    url: `http://127.0.0.1:${built.ports.gateway}${HOT_PATH}`,
+    url: `http://127.0.0.1:${arm.ports.gateway}${HOT_PATH}`,
     stop: async () => {
       child.kill();
       await until(() => Promise.resolve(exited !== null), { timeoutMs: 15_000 });
@@ -683,12 +807,27 @@ async function main() {
   console.log("building");
   const builds = options.revisions.map(build);
   for (const built of builds) {
-    built.ports = { gateway: await reservePort(), admin: await reservePort() };
-  }
-  for (const built of builds) {
     if (built.uncommittedChanges) {
       console.log(`  ! ${built.revision} includes uncommitted changes on top of ${built.short}`);
     }
+  }
+
+  // One listener pair per arm, asked of the operating system and keyed by what
+  // makes the arm itself: the revision when revisions are the arms, the
+  // scenario when configurations are. Arms of the same name in different
+  // comparison groups are never resident at once, so they share a port and the
+  // report can name one port per arm.
+  const listeners = new Map();
+  const portsFor = async (key) => {
+    if (!listeners.has(key)) {
+      listeners.set(key, { gateway: await reservePort(), admin: await reservePort() });
+    }
+    return listeners.get(key);
+  };
+
+  const groups = buildGroups(builds);
+  for (const group of groups) {
+    for (const arm of group.arms) arm.ports = await portsFor(arm.key);
   }
 
   // One backend per possible target, started once and shared by every
@@ -732,44 +871,49 @@ async function main() {
   console.log(`  warming the backend for ${options.warmupSeconds} s`);
   await load(directUrl, { connections: options.connections, seconds: options.warmupSeconds });
 
-  // Which scenarios each revision can even express.
-  const configs = new Map();
-  for (const built of builds) {
-    const can = new Set();
-    for (const name of options.scenarios) {
-      const path = join(outDir, `config-${name}-${built.short}.toml`);
-      writeFileSync(path, SCENARIOS[name].config(built.ports));
-      configs.set(`${name}/${built.revision}`, path);
-      if (run(built.binary, ["--config", path, "validate"], { allowFailure: true }) !== null) {
-        can.add(name);
-      } else {
-        console.log(`  ${built.revision} rejects the ${name} configuration: skipping it there`);
+  // Which configuration each arm's revision can even express. An arm whose
+  // binary rejects its own configuration is dropped, and a comparison group
+  // left with one arm reports that arm with nothing paired against it.
+  for (const group of groups) {
+    for (const arm of group.arms) {
+      arm.config = join(outDir, `config-${arm.scenario}-${arm.built.short}.toml`);
+      writeFileSync(arm.config, SCENARIOS[arm.scenario].config(arm.ports));
+      arm.supported =
+        run(arm.built.binary, ["--config", arm.config, "validate"], { allowFailure: true }) !== null;
+      if (!arm.supported) {
+        console.log(
+          `  ${arm.built.revision} rejects the ${arm.scenario} configuration: skipping it there`,
+        );
       }
     }
-    built.supports = can;
+  }
+  for (const built of builds) {
+    built.supports = new Set(
+      groups.flatMap((group) =>
+        group.arms
+          .filter((arm) => arm.built === built && arm.supported)
+          .map((arm) => arm.scenario),
+      ),
+    );
   }
 
-  const measurements = [];
-  const controls = [];
-  const resident = new Map();
-
-  for (const name of options.scenarios) {
-    const taking = builds.filter((built) => built.supports.has(name));
+  for (const group of groups) {
+    const taking = group.arms.filter((arm) => arm.supported);
     if (taking.length === 0) continue;
-    console.log(`\n== ${name}: ${SCENARIOS[name].title}`);
+    group.taking = taking;
+    console.log(`\n== ${group.heading}`);
 
-    // Every revision resident at once, each on its own port. An idle gateway
-    // uses no CPU, and this is what lets the windows alternate seconds apart.
+    // Every arm resident at once, each on its own port. An idle gateway uses
+    // no CPU, and this is what lets the windows alternate seconds apart.
     const running = new Map();
-    for (const built of taking) {
+    for (const arm of taking) {
       const gateway = await startGateway(
-        built,
-        configs.get(`${name}/${built.revision}`),
-        join(outDir, `gateway-${name}-${built.short}.log`),
+        arm,
+        join(outDir, `gateway-${arm.scenario}-${arm.built.short}.log`),
       );
-      running.set(built.revision, gateway);
+      running.set(arm, gateway);
       // Connection setup, the pool and first-touch page faults belong to no
-      // revision's throughput.
+      // arm's throughput.
       await load(gateway.url, { connections: options.connections, seconds: 2 });
     }
 
@@ -781,55 +925,61 @@ async function main() {
         connections: options.connections,
         seconds: options.controlSeconds,
       });
-      controls.push({ scenario: name, rep, background, ...control });
+      // One control per repetition, shared by the arms measured against it,
+      // whatever the arms differ in.
+      group.control.push({ ...group.row, rep, background, ...control });
       const line = [
         `  ${rep}/${options.reps} background ${fixed(background, 0)}% | control ${Math.round(control.rps)}`,
       ];
 
       // Alternate the order, so a drift inside one repetition does not always
-      // land on the same revision.
+      // land on the same arm.
       const order = rep % 2 === 1 ? taking : [...taking].reverse();
-      for (const built of order) {
-        const result = await load(running.get(built.revision).url, {
+      for (const [position, arm] of order.entries()) {
+        const result = await load(running.get(arm).url, {
           connections: options.connections,
           seconds: options.windowSeconds,
         });
-        measurements.push({ scenario: name, rep, revision: built.revision, ...result });
-        line.push(
-          `${built.revision} ${Math.round(result.rps)} (p50 ${result.p50Ms} p99 ${result.p99Ms})`,
-        );
+        // `order` is where in the repetition this window fell, so the
+        // alternation stays readable in the report instead of being implied
+        // by the order of an array.
+        arm.throughput.push({ ...group.row, ...arm.row, rep, order: position + 1, ...result });
+        line.push(`${arm.label} ${Math.round(result.rps)} (p50 ${result.p50Ms} p99 ${result.p99Ms})`);
       }
       console.log(line.join(" | "));
     }
 
     // Memory last and one at a time: sampling spawns a process every 250 ms,
     // which does not belong in a throughput window.
-    resident.set(name, []);
     for (let rep = 1; rep <= options.memoryReps; rep += 1) {
       const order = rep % 2 === 1 ? taking : [...taking].reverse();
-      for (const built of order) {
-        const gateway = running.get(built.revision);
+      for (const [position, arm] of order.entries()) {
+        const gateway = running.get(arm);
         const rss = await memoryUnderLoad(gateway.child.pid, gateway.url);
-        resident.get(name).push({ scenario: name, rep, revision: built.revision, ...rss });
+        arm.memory.push({ ...group.row, ...arm.row, rep, order: position + 1, ...rss });
         console.log(
-          `  memory ${rep}/${options.memoryReps} ${built.revision}: ` +
+          `  memory ${rep}/${options.memoryReps} ${arm.label}: ` +
             `idle ${fixed(rss.idleMib)}, median ${fixed(rss.medianMib)}, peak ${fixed(rss.peakMib)} MiB ` +
             `at ${options.memoryConnections} connections`,
         );
       }
     }
 
-    for (const built of taking) {
-      if (name.startsWith("targets2")) {
-        built.rotation = await observeTargets(running.get(built.revision).url);
-        console.log(`  ${built.revision} backends answering: ${built.rotation.join(" ")}`);
+    for (const arm of taking) {
+      // The rotation, seen from outside: whenever the arm has more than one
+      // target, and on every arm of a comparison whose axis is the
+      // configuration, where the single-target arm answering from one backend
+      // throughout is half of what makes the pair a pair.
+      if (arm.scenario.startsWith("targets2") || options.pairAxis === "scenario") {
+        arm.rotation = await observeTargets(running.get(arm).url);
+        console.log(`  ${arm.label} backends answering: ${arm.rotation.join(" ")}`);
       }
-      await running.get(built.revision).stop();
+      await running.get(arm).stop();
     }
   }
 
   environment.backgroundCpuPctAfter = await backgroundCpuPercent();
-  const report = assemble({ environment, builds, measurements, controls, resident });
+  const report = assemble({ environment, builds, groups, listeners });
   writeFileSync(join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   const markdown = render(report);
   writeFileSync(join(outDir, "report.md"), markdown);
@@ -840,22 +990,40 @@ async function main() {
   if (!options.keepWorktrees) removeWorktrees(builds);
 }
 
-function assemble({ environment, builds, measurements, controls, resident: residentByScenario }) {
-  const scenarios = options.scenarios
-    .map((name) => {
-      const taking = builds.filter((built) => built.supports.has(name));
-      const mine = (revision) =>
-        measurements.filter((entry) => entry.scenario === name && entry.revision === revision);
-      const resident = (revision) =>
-        (residentByScenario.get(name) ?? []).filter((entry) => entry.revision === revision);
-      const control = controls.filter((entry) => entry.scenario === name);
+/**
+ * Turns the measured arms into the report.
+ *
+ * It works on comparison groups and their arms, so the paired statistics,
+ * the share of the control and the direction agreement are computed once and
+ * mean the same thing whether the arms were two revisions or two
+ * configurations of one revision.
+ */
+function assemble({ environment, builds, groups, listeners }) {
+  // One value per repetition, in repetition order, so that a pair is a pair:
+  // the two halves of each difference were measured seconds apart in the same
+  // repetition, and a missing repetition drops out of both halves.
+  const byRep = (runs, field, count) =>
+    Array.from({ length: count }, (_, index) => {
+      const found = runs.find((entry) => entry.rep === index + 1);
+      return found === undefined ? null : found[field];
+    });
 
-      const revisions = taking.map((built) => {
-        const runs = mine(built.revision);
-        const rss = resident(built.revision);
+  const reports = groups
+    .map((group) => {
+      const taking = group.taking ?? [];
+      const control = group.control;
+
+      const arms = taking.map((arm) => {
+        const runs = arm.throughput;
+        const rss = arm.memory;
         return {
-          revision: built.revision,
-          sha: built.short,
+          arm: arm.label,
+          revision: arm.built.revision,
+          scenario: arm.scenario,
+          title: SCENARIOS[arm.scenario].title,
+          caveat: SCENARIOS[arm.scenario].caveat ?? null,
+          sha: arm.built.short,
+          port: arm.ports.gateway,
           rps: summarize(runs.map((entry) => entry.rps)),
           p50Ms: summarize(runs.map((entry) => entry.p50Ms)),
           p99Ms: summarize(runs.map((entry) => entry.p99Ms)),
@@ -874,54 +1042,74 @@ function assemble({ environment, builds, measurements, controls, resident: resid
             runs.reduce((sum, entry) => sum + entry.nonOk, 0) +
             rss.reduce((sum, entry) => sum + entry.nonOk, 0),
           errors: [
-            ...new Set(
-              [...runs, ...rss].flatMap((entry) => Object.keys(entry.errors ?? {})),
-            ),
+            ...new Set([...runs, ...rss].flatMap((entry) => Object.keys(entry.errors ?? {}))),
           ],
-          rotation: built.rotation ?? null,
+          rotation: arm.rotation,
           requests: runs.reduce((sum, entry) => sum + entry.requests, 0),
         };
       });
 
-      const scenario = {
-        scenario: name,
-        title: SCENARIOS[name].title,
-        comparable: SCENARIOS[name].comparable,
+      // Every arm is paired against the first one that could run. Pairing
+      // needs both halves of each repetition, so an arm whose binary rejects
+      // its configuration simply has no comparison.
+      const reference = taking[0];
+      const paired =
+        reference === undefined
+          ? []
+          : taking.slice(1).map((arm) => {
+              const of = (field, count = options.reps) => [
+                byRep(reference.throughput, field, count),
+                byRep(arm.throughput, field, count),
+              ];
+              return {
+                against: reference.label,
+                of: arm.label,
+                rps: pair(...of("rps")),
+                p50Ms: pair(...of("p50Ms")),
+                p99Ms: pair(...of("p99Ms")),
+                rssMedianMib: pair(
+                  byRep(reference.memory, "medianMib", options.memoryReps),
+                  byRep(arm.memory, "medianMib", options.memoryReps),
+                ),
+              };
+            });
+
+      return {
+        axis: options.pairAxis,
+        group: group.key,
+        heading: group.heading,
+        armColumn: group.armColumn,
+        // What `--pair-axis rev` calls a group is a scenario, and whether that
+        // scenario is a fair comparison against the baseline is a property of
+        // the scenario. With the configuration as the axis the question does
+        // not arise: both arms are the same revision.
+        ...(options.pairAxis === "rev"
+          ? {
+              scenario: group.key,
+              title: SCENARIOS[group.key].title,
+              comparable: SCENARIOS[group.key].comparable,
+            }
+          : { revision: group.key, sha: taking[0]?.built.short ?? null }),
         control: {
           rps: summarize(control.map((entry) => entry.rps)),
           p50Ms: summarize(control.map((entry) => entry.p50Ms)),
           backgroundCpuPct: summarize(control.map((entry) => entry.background)),
         },
-        revisions,
+        arms,
+        missing: group.arms.filter((arm) => !arm.supported).map((arm) => arm.label),
+        paired,
       };
-
-      // Every revision is paired against the first one that could run this
-      // scenario. Pairing needs both halves of each repetition, so a revision
-      // that cannot express the configuration simply has no comparison.
-      const byRep = (runs, field) =>
-        Array.from({ length: options.reps }, (_, index) => {
-          const found = runs.find((entry) => entry.rep === index + 1);
-          return found === undefined ? null : found[field];
-        });
-      const reference = taking[0];
-      scenario.missing = builds
-        .filter((built) => !built.supports.has(name))
-        .map((built) => built.revision);
-      scenario.paired = taking.slice(1).map((built) => ({
-        against: reference.revision,
-        of: built.revision,
-        rps: pair(byRep(mine(reference.revision), "rps"), byRep(mine(built.revision), "rps")),
-        p50Ms: pair(byRep(mine(reference.revision), "p50Ms"), byRep(mine(built.revision), "p50Ms")),
-        p99Ms: pair(byRep(mine(reference.revision), "p99Ms"), byRep(mine(built.revision), "p99Ms")),
-        rssMedianMib: pair(
-          resident(reference.revision).map((entry) => entry.medianMib),
-          resident(built.revision).map((entry) => entry.medianMib),
-        ),
-      }));
-      return scenario;
     })
-    .filter((scenario) => scenario.revisions.length > 0);
+    .filter((group) => group.arms.length > 0);
 
+  // The raw rows in the order the run took them: repetition by repetition,
+  // and inside each repetition in the order the windows alternated.
+  const inRunOrder = (key) =>
+    groups.flatMap((group) =>
+      (group.taking ?? [])
+        .flatMap((arm) => arm[key])
+        .sort((a, b) => a.rep - b.rep || a.order - b.order),
+    );
   return {
     environment,
     options: { ...options, cache, outDir },
@@ -929,10 +1117,11 @@ function assemble({ environment, builds, measurements, controls, resident: resid
       ...rest,
       scenarios: [...supports],
     })),
-    scenarios,
-    measurements,
-    controls,
-    resident: options.scenarios.flatMap((name) => residentByScenario.get(name) ?? []),
+    listeners: [...listeners].map(([arm, ports]) => ({ arm, ...ports })),
+    groups: reports,
+    measurements: inRunOrder("throughput"),
+    controls: groups.flatMap((group) => group.control),
+    resident: inRunOrder("memory"),
   };
 }
 
@@ -966,8 +1155,12 @@ function paragraph(verdict, { label, unit = "%", lowerIsBetter = false }) {
 function render(report) {
   const lines = [];
   const say = (text = "") => lines.push(text);
+  const pairingRevs = report.options.pairAxis === "rev";
+  const portOf = (arm) => report.listeners.find((listener) => listener.arm === arm)?.gateway;
 
-  say("# Throughput and memory, revision against revision, one machine");
+  say(
+    `# Throughput and memory, ${pairingRevs ? "revision against revision" : "configuration against configuration"}, one machine`,
+  );
   say();
   say(`- Started: ${report.environment.startedAt}`);
   say(
@@ -978,16 +1171,39 @@ function render(report) {
   say(`- Load generator: ${report.environment.oha}, ${report.options.workerThreads} worker threads, on this machine`);
   say(
     `- Shape: ${report.options.reps} repetitions of ${report.options.windowSeconds} s at ` +
-      `${report.options.connections} connections, alternating between revisions, each ` +
+      `${report.options.connections} connections, alternating between ` +
+      `${pairingRevs ? "revisions" : "configurations"}, each ` +
       `preceded by a ${report.options.controlSeconds} s control; memory ` +
       `${report.options.memoryReps} × ${report.options.memorySeconds} s at ` +
       `${report.options.memoryConnections} connections`,
   );
   say(
-    `- Revisions: ${report.builds
-      .map((built) => `${built.revision} (${built.short}) on port ${built.ports.gateway}`)
-      .join(", ")}`,
+    pairingRevs
+      ? `- Paired axis: the revision. Each scenario below is a comparison of its own, ` +
+          `and inside it one resident gateway per revision.`
+      : `- Paired axis: the configuration. Each revision below is a comparison of its own, ` +
+          `and inside it one resident gateway per configuration, so the arms of a pair ` +
+          `differ in the configuration and in nothing else — same binary, same backend, ` +
+          `same minute, windows seconds apart.`,
   );
+  if (pairingRevs) {
+    say(
+      `- Revisions: ${report.builds
+        .map((built) => `${built.revision} (${built.short}) on port ${portOf(built.revision)}`)
+        .join(", ")}`,
+    );
+  } else {
+    say(
+      `- Revisions: ${report.builds
+        .map((built) => `${built.revision} (${built.short})`)
+        .join(", ")}; the arms of each comparison are configurations of one of them`,
+    );
+    say(
+      `- Configurations: ${report.options.scenarios
+        .map((name) => `${name} on port ${portOf(name)}`)
+        .join(", ")}`,
+    );
+  }
   say(
     `- Backends: one process on ports ${report.environment.ports.backendA} and ` +
       `${report.environment.ports.backendC}, a second on ${report.environment.ports.backendB}; ` +
@@ -1018,50 +1234,72 @@ function render(report) {
   say();
   say("This is loopback on one developer machine, with the load generator");
   say("competing for the same cores as the gateway and the backend. It compares");
-  say("revisions of this gateway with each other and describes no production");
-  say("ceiling.");
+  if (pairingRevs) {
+    say("revisions of this gateway with each other and describes no production");
+    say("ceiling.");
+  } else {
+    say("configurations of one revision of this gateway with each other and");
+    say("describes no production ceiling.");
+  }
 
-  for (const scenario of report.scenarios) {
+  for (const group of report.groups) {
     say();
-    say(`## ${scenario.scenario} — ${scenario.title}`);
+    say(`## ${group.heading}`);
+    if (!pairingRevs) {
+      say();
+      say(
+        `The arms: ${group.arms.map((entry) => `**${entry.arm}**, ${entry.title}`).join("; ")}.`,
+      );
+    }
     say();
     say(
-      `Control, straight to the backend: ${spread(scenario.control.rps, 0)} req/s, ` +
-        `p50 ${spread(scenario.control.p50Ms, 2)} ms. That spread is the noise floor of the ` +
-        `machine. Somebody else's work took ${spread(scenario.control.backgroundCpuPct, 0)}% ` +
+      `Control, straight to the backend: ${spread(group.control.rps, 0)} req/s, ` +
+        `p50 ${spread(group.control.p50Ms, 2)} ms. That spread is the noise floor of the ` +
+        `machine. Somebody else's work took ${spread(group.control.backgroundCpuPct, 0)}% ` +
         `of all cores in the gaps between the repetitions.`,
     );
     say();
-    say("| Revision | req/s | share of control % | p50 ms | p99 ms | RSS idle MiB | RSS median MiB | RSS peak MiB | non-200 |");
+    say(`| ${group.armColumn} | req/s | share of control % | p50 ms | p99 ms | RSS idle MiB | RSS median MiB | RSS peak MiB | non-200 |`);
     say("|---|---|---|---|---|---|---|---|---|");
-    for (const entry of scenario.revisions) {
+    for (const entry of group.arms) {
       say(
-        `| ${entry.revision} (${entry.sha}) | ${spread(entry.rps, 0)} | ${spread(entry.shareOfControl, 0)} | ` +
+        `| ${entry.arm} (${entry.sha}) | ${spread(entry.rps, 0)} | ${spread(entry.shareOfControl, 0)} | ` +
           `${spread(entry.p50Ms, 2)} | ${spread(entry.p99Ms, 2)} | ${spread(entry.rssIdleMib)} | ` +
           `${spread(entry.rssMedianMib)} | ${spread(entry.rssPeakMib)} | ${entry.nonOk} |`,
       );
     }
-    for (const entry of scenario.revisions) {
+    for (const entry of group.arms) {
       if (entry.errors.length > 0) {
         say();
-        say(`${entry.revision} saw these transport errors: ${entry.errors.join(", ")}.`);
+        say(`${entry.arm} saw these transport errors: ${entry.errors.join(", ")}.`);
       }
     }
-    if (scenario.missing.length > 0) {
+    if (group.missing.length > 0) {
       say();
       say(
-        `${scenario.missing.join(", ")} cannot express this configuration, so ` +
-          `nothing here is a comparison against it. Read these figures against the ` +
-          `same revision's single-target ones: the cost of a capability that did not exist.`,
+        pairingRevs
+          ? `${group.missing.join(", ")} cannot express this configuration, so ` +
+              `nothing here is a comparison against it. Read these figures against the ` +
+              `same revision's single-target ones: the cost of a capability that did not exist.`
+          : `This revision rejects ${group.missing.join(", ")}, so that arm is missing ` +
+              `and there is nothing paired against it here.`,
       );
     }
-    for (const entry of scenario.revisions) {
+    for (const entry of group.arms) {
       if (entry.rotation !== null) {
         say();
-        say(`Backends that answered six sequential requests on ${entry.revision}: ${entry.rotation.join(", ")}.`);
+        say(`Backends that answered six sequential requests on ${entry.arm}: ${entry.rotation.join(", ")}.`);
       }
     }
-    for (const comparison of scenario.paired) {
+    if (!pairingRevs) {
+      for (const entry of group.arms) {
+        if (entry.caveat !== null) {
+          say();
+          say(`${entry.arm}: ${entry.caveat}`);
+        }
+      }
+    }
+    for (const comparison of group.paired) {
       say();
       say(`Paired, ${comparison.of} against ${comparison.against}:`);
       say();
