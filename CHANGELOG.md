@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Breaking (library).** A route carries its upstream already resolved, so forwarding no longer searches `config.upstreams` by id on every request. `routing::Route`, `routing::RouteTable` and `routing::RouteMatch` take a type parameter for what a route points at, defaulting to `String` — the configured upstream id — so code that builds a table and matches against it is unaffected. `AppState::routes()` returns `&routing::RouteTable<RouteUpstream>`, where the new public `RouteUpstream` holds the configured id (`RouteUpstream::id()`) and the position `AppState::new` resolved it to; `routing::RouteTable::with_upstreams` is the constructor for routes pointing at anything, and `RouteTable::new` still takes routes carrying an id. No behaviour change: resolution moved from the request to startup, and a route naming an upstream the configuration does not define is still answered `500`, which validation makes unreachable in the first place. Permitted before `1.0.0` (#396).
+
 - **Breaking (library).** `ValidatedUpstream` carries `targets: Vec<ValidatedTarget>` in place of its `url` and `ca` fields, so an upstream can hold more than one target. `ValidatedTarget` is a new public type with the `url` and `ca` of one target. Only the Rust API changes: the configuration file, the HTTP behaviour and the operational contract are unchanged by that reshape on its own. Code reading `upstream.url` reads `upstream.targets.first()` instead; `ca_file` was always a per-target field in the configuration, and the type now matches. Permitted before `1.0.0` (#376).
 
 ### Security
