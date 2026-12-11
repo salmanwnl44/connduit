@@ -1043,6 +1043,20 @@ fn caused_by_body_limit(error: &reqwest::Error) -> bool {
 
 /// Returns `true` when the upstream request failed because the client's own
 /// body did: the client is gone, so this is not an upstream failure.
+fn caused_by_client_stall(error: &reqwest::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+
+    while let Some(current) = source {
+        if current.downcast_ref::<body::BodyStalled>().is_some() {
+            return true;
+        }
+        source = current.source();
+    }
+
+    false
+}
+
+/// True when the client went away while its request body was being read.
 fn caused_by_client_abort(error: &reqwest::Error) -> bool {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
 
@@ -1405,6 +1419,13 @@ async fn forward(
             "payload_too_large",
         ),
         // The response is unlikely to be read; the outcome is what matters.
+        // A stall and an abort both answer 400 and are told apart only here:
+        // one means `read_idle` is tighter than the clients, the other means
+        // the client or the network went away (#322).
+        Err(forwarding::UpstreamError::Transport(error)) if caused_by_client_stall(&error) => (
+            GatewayError::BadRequest.response(request_id),
+            "client_timeout",
+        ),
         Err(forwarding::UpstreamError::Transport(error)) if caused_by_client_abort(&error) => (
             GatewayError::BadRequest.response(request_id),
             "client_abort",

@@ -43,6 +43,44 @@ impl fmt::Display for BodyAborted {
 
 impl std::error::Error for BodyAborted {}
 
+/// The client stopped sending its request body for longer than `read_idle`.
+///
+/// Kept apart from [`BodyAborted`] because the two have opposite remedies. A
+/// stall usually means `read_idle` is tighter than the clients in front of the
+/// gateway, which is a tuning problem; an abort is the client or the network.
+/// Both were logged `client_abort` until #322, so an operator could not tell
+/// which they had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyStalled;
+
+impl fmt::Display for BodyStalled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "client stopped sending the request body")
+    }
+}
+
+impl std::error::Error for BodyStalled {}
+
+/// True when an idle bound produced this error.
+///
+/// The idle wrappers report an `io::Error` of kind `TimedOut`, which arrives
+/// here wrapped by hyper and axum, so the whole chain is walked.
+fn caused_by_idle_timeout(error: &axum::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+
+    while let Some(current) = source {
+        if current
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
+        {
+            return true;
+        }
+        source = current.source();
+    }
+
+    false
+}
+
 /// Wraps `body` so it fails once more than `max` bytes have been produced.
 ///
 /// Every byte passed on is added to `forwarded`, for the access event.
@@ -93,11 +131,17 @@ where
                 this.forwarded.fetch_add(length, Ordering::Relaxed);
                 Poll::Ready(Some(Ok(chunk)))
             }
-            // The client went away or sent a malformed body. This must stay an
-            // error: a clean end would complete the upstream request.
-            Poll::Ready(Some(Err(_))) => {
+            // The client went away, stalled, or sent a malformed body. This
+            // must stay an error: a clean end would complete the upstream
+            // request. Which of the three it was is kept, because the cause is
+            // what an operator acts on.
+            Poll::Ready(Some(Err(error))) => {
                 this.finished = true;
-                Poll::Ready(Some(Err(BodyAborted.into())))
+                if caused_by_idle_timeout(&error) {
+                    Poll::Ready(Some(Err(BodyStalled.into())))
+                } else {
+                    Poll::Ready(Some(Err(BodyAborted.into())))
+                }
             }
             Poll::Ready(None) => {
                 this.finished = true;

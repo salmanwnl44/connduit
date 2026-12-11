@@ -862,3 +862,149 @@ async fn a_head_is_relayed_before_a_slow_first_chunk() {
     drop(server);
     let _ = backend_thread.join();
 }
+
+/// A backend that accepts a connection and then says nothing.
+///
+/// The gateway never gets to forward anything in this test, so the backend
+/// only has to exist.
+fn silent_backend() -> (std::net::SocketAddr, std::thread::JoinHandle<()>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a backend port");
+    let address = listener.local_addr().expect("read the backend address");
+
+    let handle = std::thread::spawn(move || {
+        if let Ok((socket, _)) = listener.accept() {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            drop(socket);
+        }
+    });
+
+    (address, handle)
+}
+
+/// #322: a client that stalls mid-upload is told apart from one that hangs up.
+///
+/// Both answer `400` -- the stalled client is unlikely to read either status,
+/// which is why the status is not what this is about. The outcome is: a stall
+/// means `read_idle` is tighter than the clients in front of the gateway,
+/// which is a tuning problem, while an abort is the client or the network.
+/// Until this change both were logged `client_abort` and an operator could not
+/// tell which they had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_stalls_mid_upload_is_logged_as_a_timeout_not_an_abort() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let logs = capture_logs();
+    let (backend, backend_thread) = silent_backend();
+
+    let route_id = "stalled-upload";
+    let mut config = config_with(&backend, &backend);
+    config.routes[0].id = route_id.to_owned();
+    config.timeouts.read_idle = std::time::Duration::from_millis(250);
+
+    let state = AppState::new(config, client());
+    let (base, server) = start_proxy(state).await;
+    let address: std::net::SocketAddr = base
+        .trim_start_matches("http://")
+        .parse()
+        .expect("the proxy address parses");
+
+    let mut socket = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect to the proxy");
+
+    // A body that promises more than it sends, then stops. The promise is what
+    // keeps the gateway reading, so `read_idle` is the thing that ends it.
+    socket
+        .write_all(b"POST /api/users HTTP/1.1\r\nHost: t\r\nContent-Length: 100\r\n\r\npartial")
+        .await
+        .expect("write the head and a partial body");
+    socket.flush().await.expect("flush the partial body");
+
+    let mut received = Vec::new();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        socket.read_to_end(&mut received),
+    )
+    .await;
+    let answer = String::from_utf8_lossy(&received).to_string();
+
+    assert!(
+        answer.starts_with("HTTP/1.1 400"),
+        "a stalled upload is refused, got: {answer:?}"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let text = String::from_utf8(logs.lock().expect("the log buffer is readable").clone())
+        .expect("the log is text");
+    let completed: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("request completed") && line.contains(route_id))
+        .collect();
+
+    assert_eq!(completed.len(), 1, "one record for {route_id}: {text}");
+    assert!(
+        completed[0].contains("outcome=client_timeout"),
+        "a stall must not be reported as an abort, got: {}",
+        completed[0]
+    );
+
+    drop(server);
+    let _ = backend_thread.join();
+}
+
+/// The control for the test above: a client that really hangs up is still an
+/// abort.
+///
+/// Without this, a stall detector that answered `true` for every body error
+/// would pass the timeout test and silently relabel every disconnect. The two
+/// tests only mean something as a pair.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_that_hangs_up_mid_upload_is_still_logged_as_an_abort() {
+    use tokio::io::AsyncWriteExt;
+
+    let logs = capture_logs();
+    let (backend, backend_thread) = silent_backend();
+
+    let route_id = "abandoned-upload";
+    let mut config = config_with(&backend, &backend);
+    config.routes[0].id = route_id.to_owned();
+    // Long enough that it cannot be what ends the request.
+    config.timeouts.read_idle = std::time::Duration::from_secs(30);
+
+    let state = AppState::new(config, client());
+    let (base, server) = start_proxy(state).await;
+    let address: std::net::SocketAddr = base
+        .trim_start_matches("http://")
+        .parse()
+        .expect("the proxy address parses");
+
+    let mut socket = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect to the proxy");
+    socket
+        .write_all(b"POST /api/users HTTP/1.1\r\nHost: t\r\nContent-Length: 100\r\n\r\npartial")
+        .await
+        .expect("write the head and a partial body");
+    socket.flush().await.expect("flush the partial body");
+
+    // Hang up without sending the rest.
+    drop(socket);
+
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    let text = String::from_utf8(logs.lock().expect("the log buffer is readable").clone())
+        .expect("the log is text");
+    let completed: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("request completed") && line.contains(route_id))
+        .collect();
+
+    assert_eq!(completed.len(), 1, "one record for {route_id}: {text}");
+    assert!(
+        completed[0].contains("outcome=client_abort"),
+        "a disconnect must stay an abort, got: {}",
+        completed[0]
+    );
+
+    drop(server);
+    let _ = backend_thread.join();
+}

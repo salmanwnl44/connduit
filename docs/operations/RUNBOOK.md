@@ -148,7 +148,7 @@ bytes (`src/idle.rs`):
 | Situation | Bound | Log outcome |
 |---|---|---|
 | A write to the client makes no progress | `write_idle`, then the connection is aborted | `client_abort` |
-| The client stalls while sending a request body the gateway is reading | `read_idle` | the request fails before a response |
+| The client stalls while sending a request body the gateway is reading | `read_idle` | `client_timeout`, answered `400` |
 | A request with a body waits for a capacity slot or an upstream connection | `queue_wait`, `upstream_connect`; `read_idle` does not run until the body is read | `capacity_exceeded`, `upstream_connect`, `upstream_connect_timeout` |
 | The upstream stops sending a response body | `read_idle` between chunks, then the client connection is aborted | `upstream_abort` |
 | A keep-alive connection waits for its next request | closed after `read_idle` | none |
