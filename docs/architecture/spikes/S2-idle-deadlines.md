@@ -48,6 +48,78 @@ of how many bytes the kernel accepted. Therefore a `write_idle` expiry must **ab
 the connection**, never retry the write — the downstream is gone either way, and
 retrying could duplicate or reorder bytes.
 
+**Later finding, from #333: above TLS, a ready write is not progress.**
+This spike measured the wrapper over a plain socket, where `Ready(Ok(n))` from
+`poll_write` means the kernel accepted `n` bytes -- so treating a ready write as
+progress was correct. With a TLS layer between the wrapper and the socket it is
+not: `tokio-rustls` returns `Ready(Ok(n))` once it has copied plaintext into its
+own buffer, and documents that "it does not guarantee the final data to be sent.
+To be cautious, you must manually call `flush`." A client that stopped reading
+could therefore clear the deadline once per buffered frame, measured at 6005 ms
+against a 3 s bound.
+
+The write deadline is now cleared by a completed **flush** rather than by a
+write, because `Stream::poll_flush` drives `write_io`, which returns `Pending`
+on `WouldBlock` from the socket. So "at the I/O layer" is satisfied at the TLS
+layer's boundary with the socket rather than at the socket itself. A ready
+**read** is still progress and is unchanged: TLS yields plaintext only after
+decrypting a complete record, which requires bytes off the socket.
+
+**Superseded in part, from #415: over TLS a flush does not complete at all
+while a response is streaming.** The paragraph above is right about what a
+completed flush proves and wrong to assume one arrives. Measured, with the
+shipping default `write_idle = 30s`: a TLS client reading at a healthy
+483 KiB/s was **cut at 30.03 s** having received 15,063,727 of 25,165,824
+bytes, while `origin/main` served the same 24 MiB in 50.90 s. On *both*
+branches **zero flushes completed after t = 16 ms**; `main` survived only
+because a ready write still cleared the deadline there.
+
+Two mechanisms, the second sharper than the issue predicted:
+
+- a flush completes only when rustls' `sendable_tls` is empty, and hyper
+  refills it from the body while `can_buffer_body()` holds, so it never is —
+  46 of 46 flush polls returned `Pending`;
+- `Buffered::poll_flush` drains hyper's own `write_buf` through `poll_write`
+  first and returns `Pending` the moment a write does, so hyper often never
+  reaches the TLS flush: `poll_flush` was polled **58** times against **702**
+  polls of `poll_write`, and the expiry fired in `after_buffered_write`, on a
+  pending **write**.
+
+After the response head, therefore, no poll on the stream could clear the
+deadline. The failure was not confined to slow clients: **every TLS response
+taking longer than `write_idle` to deliver was cut.**
+
+A plaintext control completed on both branches, with 27–28 completed flushes
+spread right through the transfer and zero pending ones — over a plain socket a
+ready write means the kernel took the bytes, `write_buf` empties, and the
+socket's own no-op flush completes. The HTTP machinery was never the problem.
+
+**The fix, and what it does to this finding.** The socket is wrapped in a
+counting adapter before the TLS handshake and the deadline credits any advance
+in that count (ADR-0024). The wrapper itself does not move: only the
+observation crosses the TLS layer, because the `LINGER`/`close_notify` ordering
+and the 0.2.1 fixes for #308 and #311 sit in the wrapper. So **"at the I/O
+layer" is now satisfied at the socket**, as this spike originally had it, and
+the qualification above applies only to what the *wrapper's own polls* can
+prove.
+
+After the fix, on the same machine and client: 24 MiB delivered complete in
+51.52 s at 477 KiB/s, **no deadline expiry**, with completed flushes still only
+at t ≤ 26 ms and t ≥ 50 976 ms, and 381 socket-progress credits spread evenly
+from t = 27 ms to t = 50 878 ms. 4 MiB at `write_idle = 2s`: complete in 8.56 s,
+where the branch had cut at 2.54 s. #333's own case still cuts, and sooner than
+#333 measured it: a client that takes nothing at all is cut at 3022 ms against
+a 3 s bound, where #333 measured 6005 ms. Its overrun is in bytes, not in time
+— 256,397 bytes the socket accepted before it stopped, one kernel send buffer
+plus one 64 KiB rustls buffer plus the client's receive buffer.
+
+**One caveat on generality, stated as an assumption rather than a fact.** Every
+number here is one machine: Windows 11, loopback, `tokio-rustls` 0.26.6,
+`rustls` 0.23.48, `hyper` 1.13.0. Platform buffer sizes change how large the
+opening overrun is, not whether the deadline is ever cleared again — that
+follows from the `tokio-rustls` flush contract, which is platform-independent.
+No Linux or macOS run has been done.
+
 **3. The feature flag is part of the finding.**
 `AsyncReadExt` / `AsyncWriteExt` require tokio's `io-util` feature, which the crate
 did not enable. It is added here. This is a feature on an approved dependency, not

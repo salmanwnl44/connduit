@@ -17,8 +17,8 @@ pub mod units;
 pub mod validation;
 
 pub use validation::{
-    Limits, MIN_HEADER_BYTES, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
-    ValidationError, format_validation_errors, validate_config,
+    Limits, MIN_HEADER_BYTES, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget,
+    ValidatedUpstream, ValidationError, format_validation_errors, validate_config,
 };
 /// The only supported schema version.
 pub const SUPPORTED_VERSION: u32 = 2;

@@ -6,16 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (library).** `ValidatedUpstream` carries `targets: Vec<ValidatedTarget>` in place of its `url` and `ca` fields, so an upstream can hold more than one target. `ValidatedTarget` is a new public type with the `url` and `ca` of one target. Only the Rust API changes: the configuration file, the HTTP behaviour and the operational contract are unchanged, and a configuration is still limited to one target per upstream until that is lifted separately. Code reading `upstream.url` reads `upstream.targets.first()` instead; `ca_file` was always a per-target field in the configuration, and the type now matches. Permitted before `1.0.0` (#376).
+
 ### Added
 
+- An upstream may declare more than one `[[upstreams.targets]]` entry, and two targets naming the same origin are refused. `http://host:80` and `http://host` are recognised as one origin, so an operator cannot create two targets that would share the reload fingerprint and the health state keyed on it. **Requests are still sent only to the first target**: choosing between them is a later change in this release, so a second target is accepted and recorded but not yet used (#376).
 - `examples/delivery-platform`: a load and fault lab. It measures throughput, pushes past every limit, restarts a backend under load, and checks that the counters, the access log and memory agree afterwards. CI runs it in a short mode (#326).
 - `examples/explorer`: a page, served through connduit, where each feature is a card that can be run. It shows what was sent, what came back, the access-log line, and whether the behaviour matched. CI runs all 42 scenarios (#331).
 
+### Removed
+
+- Four public items that nothing called: `listener::DEFAULT_MAX_CONNECTIONS`, `serve_limited`, `tls::client_config()` and `AppState::client()`. Each was reachable only from its own definition; `serve_limited_with_drain_timeout`, `tls::client_config_with(None)` and `AppState::upstream().client()` do the same work and are already what the gateway uses. Permitted before 1.0 under ADR-0021, which makes the public API a compatibility commitment at 1.0 and not before (#358).
+
 ### Fixed
 
+- `write_idle` now bounds a client that stops reading over TLS, without cutting one that is merely slow. The deadline was cleared by any ready write, but above TLS a ready write means the TLS layer buffered the plaintext, not that the socket took it -- `tokio-rustls` documents exactly that. A client that stopped reading could clear the deadline once per frame its buffer still had room for, measured at 6005 ms against a 3 s bound, and in one run was never cut at all. The deadline is now cleared by bytes the socket itself accepted, counted below the TLS layer and read by the deadline above it. A completed flush still clears it, but over TLS none completes while a response is streaming, so a client reading at a healthy 483 KiB/s was being cut at the 30 s default after 15 MB of a 24 MiB download; that download now completes. A client that takes nothing is cut one period after the socket stops accepting, which on loopback is 3022 ms against a 3 s bound (#333, #415).
 - A `Transfer-Encoding` that lists any coding besides `chunked` is refused with 400. `gzip, chunked` and `chunked, chunked` were accepted: one layer of chunking was removed and the rest was forwarded as if it were the content. Only `chunked` alone is supported, as the HTTP contract says (#328).
 - A request is refused with 400 when the path it would be forwarded with begins with `//`, which many backends read as a request for another host. With `strip_prefix` on a route on `/api`, `/api//other.example/x` was forwarded as `//other.example/x`. Repeated slashes later in the path are still forwarded unchanged (#329).
+- An upstream response whose body is already malformed when its head arrives is answered `502` (`upstream_error`) instead of leaving the client with nothing. A chunked response whose first chunk size was invalid, in the same packet as the head, closed the connection without sending any response at all: the gateway had relayed a `200` that the HTTP layer had not yet flushed, and the body then failed. The body is now inspected once before the status is committed, without waiting, so a response that sends its head early and its first chunk much later still streams unchanged. A body that fails after the head has been relayed still cuts the connection and is recorded as `upstream_abort`, which is the only thing left once the status has reached the client (#330).
 - A `101 Switching Protocols` from an upstream is answered `502` (`upstream_error`) instead of being relayed. The gateway refuses upgrade requests, so no client has asked for one (#330).
+- A `Host` header whose port is above 65535 is refused with 400. `Host: localhost:99999` was accepted and the request was forwarded, so the backend received the invalid authority as `X-Forwarded-Host`. The port is now checked against its range, not only its length (#330).
 
 ## [0.2.1] - 2026-12-08
 
