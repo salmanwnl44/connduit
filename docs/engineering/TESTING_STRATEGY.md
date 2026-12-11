@@ -344,6 +344,15 @@ one, and neither number is a result until checked.
 Substitute whichever drive has room; the point is only that it need not be the
 default one.
 
+A fourth face is not the disk at all and reads exactly like it: `link.exe ...
+exit code 1104` while **two** mutation runs share one `target/` directory, each
+relinking the same test binaries. Check for a second run before blaming the
+drive.
+
+Each pass and its survivor triage is recorded in
+`docs/engineering/MUTATION_PASSES.md`, so the next pass over a module starts
+from the last one's reasoning rather than repeating it.
+
 The three ways a run fails are worth telling apart. It can abort while copying,
 which says so. It can fail in the baseline build before any mutant runs, which
 also says so, though not always in the obvious words: one such failure arrived
