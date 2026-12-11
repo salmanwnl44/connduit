@@ -83,6 +83,7 @@ There is no ADR-0009. The number was skipped, never used, and is referenced nowh
 | [0002](0002-ai-assisted-development-governance.md) | Govern AI-assisted development | Accepted | 2026-11-26 |
 | [0003](0003-specification-before-implementation.md) | Specification before implementation | Accepted | 2026-11-26 |
 | [0004](0004-rust-toolchain-baseline.md) | Adopt Rust 2024 edition, MSRV 1.85, and a stable toolchain | Accepted | 2026-11-26 |
+| [0024](0024-socket-progress-clears-the-write-deadline.md) | A socket byte counter, read across the TLS layer, clears the write deadline | Accepted | 2026-12-11 |
 | [0021](0021-milestone-structure-to-1.0.md) | Milestone structure from 0.3.0 to 1.0 | Accepted | 2026-12-10 |
 | [0022](0022-cross-target-failover-on-connect.md) | Cross-target fail-over happens on connect failures only | Accepted | 2026-12-10 |
 | [0020](0020-framing-refusals-answer-400.md) | Every request-framing refusal answers `400`, not `501` | Accepted | 2026-12-10 |

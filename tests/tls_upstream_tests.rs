@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use connduit::AppState;
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use http::Method;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -142,11 +142,13 @@ impl Drop for TlsUpstream {
 fn upstream(id: &str, url: &str, ca_file: Option<&PathBuf>) -> ValidatedUpstream {
     ValidatedUpstream {
         id: id.to_owned(),
-        url: url::Url::parse(url).expect("the upstream URL parses"),
+        targets: vec![ValidatedTarget {
+            url: url::Url::parse(url).expect("the upstream URL parses"),
+            ca: ca_file.map(|path| connduit::tls::load_roots(path).expect("the CA file loads")),
+        }],
         preserve_host: false,
         max_in_flight: None,
         queue_wait: Duration::ZERO,
-        ca: ca_file.map(|path| connduit::tls::load_roots(path).expect("the CA file loads")),
     }
 }
 
