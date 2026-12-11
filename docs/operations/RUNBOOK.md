@@ -157,6 +157,13 @@ bytes (`src/idle.rs`):
 An upstream that stops reading a request body is covered by the last row until
 it answers, and by the response rows afterwards.
 
+"Makes no progress" in the first row means **the socket accepted no bytes**,
+counted below the TLS layer (ADR-0024). It does not mean the client read them:
+a client that stops reading absorbs one kernel send buffer, plus one 64 KiB TLS
+buffer on a `tls` listener, and is cut one `write_idle` period after the socket
+stops accepting. Size `write_idle` for the slowest client you intend to serve,
+not for the fastest detection of a stalled one.
+
 ### TLS
 
 A listener with a `[listeners.tls]` table terminates TLS; see

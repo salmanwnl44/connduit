@@ -9,7 +9,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use connduit::{AppState, serve};
 use http::Method;
@@ -118,19 +118,23 @@ fn config_with(users: &SocketAddr, catalog: &SocketAddr) -> ValidatedConfig {
         upstreams: vec![
             ValidatedUpstream {
                 id: "users".to_owned(),
-                url: url::Url::parse(&format!("http://{users}")).expect("users URL"),
+                targets: vec![ValidatedTarget {
+                    url: url::Url::parse(&format!("http://{users}")).expect("users URL"),
+                    ca: None,
+                }],
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
-                ca: None,
             },
             ValidatedUpstream {
                 id: "catalog".to_owned(),
-                url: url::Url::parse(&format!("http://{catalog}")).expect("catalog URL"),
+                targets: vec![ValidatedTarget {
+                    url: url::Url::parse(&format!("http://{catalog}")).expect("catalog URL"),
+                    ca: None,
+                }],
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
-                ca: None,
             },
         ],
         routes: vec![
