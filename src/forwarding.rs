@@ -270,7 +270,15 @@ pub fn clients_for_upstreams(
 ) -> Result<std::collections::HashMap<String, Client>, ClientError> {
     upstreams
         .iter()
-        .filter_map(|upstream| Some((upstream, upstream.ca.as_ref()?)))
+        // One client per upstream, built from its first target's roots. While
+        // an upstream carries a single target this is exactly the old
+        // behaviour; keying clients per distinct trust configuration is a
+        // separate change, because `ca_file` is a per-target field and one
+        // client per upstream cannot honour two different sets of roots.
+        .filter_map(|upstream| {
+            let target = upstream.targets.first()?;
+            Some((upstream, target.ca.as_ref()?))
+        })
         .map(|(upstream, roots)| {
             Ok((
                 upstream.id.clone(),
