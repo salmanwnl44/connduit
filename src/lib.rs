@@ -52,6 +52,14 @@ use tower::Service;
 use errors::GatewayError;
 use routing::RouteMatch;
 
+/// Upstream executors for the targets that carry their own trust roots, keyed
+/// by upstream id and then by target URL.
+///
+/// The shape mirrors [`forwarding::TargetClients`]; only the value differs,
+/// because an executor also carries the response-header deadline.
+type TargetExecutors =
+    std::collections::HashMap<String, std::collections::HashMap<String, forwarding::Upstream>>;
+
 /// Process-wide state shared by every request.
 ///
 /// Built once at startup from a validated configuration and one HTTP client.
@@ -67,8 +75,13 @@ pub struct AppState {
     config: Arc<config::ValidatedConfig>,
     routes: Arc<routing::RouteTable>,
     upstream: forwarding::Upstream,
-    /// Executors for upstreams with their own trust roots, by upstream ID.
-    upstream_overrides: Arc<std::collections::HashMap<String, forwarding::Upstream>>,
+    /// Executors for targets with their own trust roots, by upstream ID and
+    /// then by target URL.
+    ///
+    /// Keyed by target, not by upstream: `ca_file` is a per-target field, and a
+    /// client built from one target's roots must never be used to dial another
+    /// (see [`forwarding::clients_for_targets`]).
+    target_overrides: Arc<TargetExecutors>,
     /// Round-robin cursors, one per upstream.
     ///
     /// Behind an [`Arc`] so every clone of the state shares the same cursors.
@@ -116,7 +129,7 @@ impl AppState {
             config: Arc::new(config),
             routes: Arc::new(routing::RouteTable::new(routes)),
             upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
-            upstream_overrides: Arc::new(std::collections::HashMap::new()),
+            target_overrides: Arc::new(TargetExecutors::new()),
             capacity,
             counters,
             rotation,
@@ -129,7 +142,7 @@ impl AppState {
     /// Tests use this so a 504 case does not wait for the configured value.
     ///
     /// Production does not: startup builds state with [`AppState::new`] and
-    /// then [`AppState::with_upstream_clients`]. Anyone tracing the header
+    /// then [`AppState::with_target_clients`]. Anyone tracing the header
     /// deadline through here is reading a path no deployment takes (#358).
     #[must_use]
     pub fn with_header_timeout(
@@ -145,31 +158,48 @@ impl AppState {
         state
     }
 
-    /// Gives the named upstreams their own clients.
+    /// Gives the named targets their own clients.
     ///
-    /// An upstream with a `ca_file` trusts extra roots that no other upstream
-    /// may trust, so it needs a client of its own
-    /// ([`forwarding::clients_for_upstreams`]). The response-header deadline
-    /// and the retry counter stay shared.
+    /// A target with a `ca_file` trusts extra roots that nothing else may
+    /// trust, so it needs a client of its own
+    /// ([`forwarding::clients_for_targets`]). The map is keyed by upstream id
+    /// and then by target URL; the response-header deadline and the retry
+    /// counter stay shared.
     #[must_use]
-    pub fn with_upstream_clients(
-        mut self,
-        clients: std::collections::HashMap<String, reqwest::Client>,
-    ) -> Self {
-        self.upstream_overrides = Arc::new(
+    pub fn with_target_clients(mut self, clients: forwarding::TargetClients) -> Self {
+        self.target_overrides = Arc::new(
             clients
                 .into_iter()
-                .map(|(id, client)| (id, self.upstream.with_client(client)))
+                .map(|(upstream_id, targets)| {
+                    let executors = targets
+                        .into_iter()
+                        .map(|(url, client)| (url, self.upstream.with_client(client)))
+                        .collect();
+                    (upstream_id, executors)
+                })
                 .collect(),
         );
         self
     }
 
-    /// The executor for one upstream: its own when it has one, else the
-    /// shared one.
-    fn upstream_for(&self, upstream_id: &str) -> &forwarding::Upstream {
-        self.upstream_overrides
+    /// The executor for one target: its own when it has one, else the shared
+    /// one.
+    ///
+    /// A target with no `ca_file` falls back to the **shared** client, never to
+    /// a sibling target's. A sibling's client trusts roots configured for that
+    /// sibling, and [`tls::client_config_with`] adds them to the platform trust
+    /// store rather than replacing it, so dialling this target with it would
+    /// verify the target against roots its operator never configured. That is
+    /// the trust-scope hole #395 closed, and this fallback is where it would
+    /// reappear.
+    fn upstream_for(
+        &self,
+        upstream_id: &str,
+        target: &config::ValidatedTarget,
+    ) -> &forwarding::Upstream {
+        self.target_overrides
             .get(upstream_id)
+            .and_then(|targets| targets.get(target.url.as_str()))
             .unwrap_or(&self.upstream)
     }
 
@@ -298,11 +328,9 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     let client =
         forwarding::build_client_with_connect_timeout(validated.timeouts.upstream_connect)?;
     let admin_address = validated.admin_address;
-    let upstream_clients = forwarding::clients_for_upstreams(
-        &validated.upstreams,
-        validated.timeouts.upstream_connect,
-    )?;
-    let state = AppState::new(validated, client).with_upstream_clients(upstream_clients);
+    let target_clients =
+        forwarding::clients_for_targets(&validated.upstreams, validated.timeouts.upstream_connect)?;
+    let state = AppState::new(validated, client).with_target_clients(target_clients);
 
     let address = state.config().address;
     let bound = TcpListener::bind(address)
@@ -1220,6 +1248,16 @@ async fn forward(
         );
     };
 
+    // The chosen target goes on the access event and nowhere else. It is not a
+    // counter label: the number of targets is configuration, so labelling by
+    // target would make metric cardinality grow with the config file, which is
+    // what `Outcome::ALL` being a fixed array prevents. Recorded before the
+    // request is dispatched, so a forward that fails still names the target it
+    // failed on -- which is the question rotation creates.
+    if let Some(record) = record.as_mut() {
+        record.selected(chosen.url.as_str());
+    }
+
     let target = match forwarding::build_upstream_uri(&chosen.url, path, query) {
         Ok(target) => target,
         Err(_) => return (GatewayError::BadRequest.response(request_id), "bad_request"),
@@ -1307,7 +1345,13 @@ async fn forward(
             }
         };
 
-        match state.upstream_for(upstream_id).execute(request).await {
+        // The executor is chosen with the target, not with the upstream: the
+        // client that dials `chosen` carries `chosen`'s roots and no sibling's.
+        match state
+            .upstream_for(upstream_id, chosen)
+            .execute(request)
+            .await
+        {
             Ok(response) => break Ok((response, retried)),
             // At most one retry, only for a bodyless idempotent request that
             // failed before any response byte: see ADR-0012 and ADR-0017.

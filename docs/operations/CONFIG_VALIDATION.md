@@ -56,9 +56,10 @@ reports its line.
 | Queue wait | set without `max_in_flight` on the same upstream: there is no per-upstream permit to wait for | `upstreams[i].queue_wait` |
 | Upstream count | none | `upstreams` |
 | Upstream id | empty or duplicated | `upstreams[i].id` |
-| Targets | not exactly one | `upstreams[i].targets` |
-| Target URL | scheme not `http` or `https`, missing host, port `0`, credentials, path, query, or fragment | `upstreams[i].targets[0].url` |
-| Target CA bundle | set on a target whose URL is not `https`; file missing, not a regular file, over 1 MiB, holding no PEM certificate, or holding one that cannot be a trust anchor | `upstreams[i].targets[0].ca_file` |
+| Target count | none | `upstreams[i].targets` |
+| Target URL | scheme not `http` or `https`, missing host, port `0`, credentials, path, query, or fragment; or naming the same origin as an earlier target of the same upstream (`http://host:80` and `http://host` are one origin) | `upstreams[i].targets[j].url` |
+| Target CA bundle | set on a target whose URL is not `https`; file missing, not a regular file, over 1 MiB, holding no PEM certificate, or holding one that cannot be a trust anchor | `upstreams[i].targets[j].ca_file` |
+| Target CA agreement | two targets of one upstream naming different `ca_file` values, including one naming a file and another naming none. Temporary: one client serves all of an upstream's targets, so one target's extra roots would be trusted when dialling the rest (#395) | `upstreams[i].targets[j].ca_file` |
 | Route count | none | `routes` |
 | Route id | empty or duplicated | `routes[i].id` |
 | Route path | no leading `/`; query or fragment; trailing `/` (except root); empty segment; backslash; control character; `%2F`, `%5C`, or `%00`; a non-ASCII character (percent-encode it); `.` or `..` segment; duplicate `(path_type, path)` | `routes[i].match.path` |
@@ -69,6 +70,84 @@ reports its line.
 
 An exact route and a prefix route may share a path: precedence is deterministic
 (exact first), so they are different matches rather than duplicates.
+
+## Targets, rotation, and health
+
+An upstream may declare more than one `[[upstreams.targets]]` entry. Requests
+to that upstream are then sent to its targets in rotation, one per request, in
+the order the file lists them. Each upstream rotates independently, and nothing
+about a request — path, method, headers, or client address — influences which
+target it gets.
+
+### Every target of one upstream needs the same `ca_file`
+
+Validation refuses an upstream whose targets name different `ca_file` values,
+and that includes the asymmetric case: target 1 naming a bundle and target 2
+naming none is refused too.
+
+One HTTP client serves all of an upstream's targets, and it is built from the
+first target's trust settings; a `ca_file` **adds** its roots to the operating
+system's trust store rather than replacing it. So a bundle written for one
+target would also be trusted when dialling every other target of that upstream,
+and in the asymmetric case target 2 would be verified against roots nobody
+configured for it. While only the first target was ever dialled this could not
+happen; rotation dials them all, so the configuration is refused rather than
+trust widened silently.
+
+A single target, several targets naming the same `ca_file`, and targets naming
+none at all all validate as before. **This is a temporary restriction, not a
+design rule:** #395 gives each target its own client and lifts it. Until then,
+put a private-CA target and a public-CA target under separate upstreams — which
+also keeps each one's trust where an operator can see it.
+
+### A target that is down keeps its share
+
+**Rotation is not health checking, and 0.3.0 has none.** Nothing in this
+release observes whether a target is up, so a target that is down keeps
+receiving its full share of the rotation until 0.4.0 adds per-target health
+state ([ADR-0021](../architecture/adr/0021-milestone-structure-to-1.0.md)).
+
+The arithmetic is the whole of it: with `N` targets under one upstream and one
+of them down, roughly `1/N` of that upstream's requests fail. With two targets
+and one down, half of them do. **Adding a second target raises the number of
+requests that fail when one backend dies; it does not lower it.** A single
+target that is down fails every request to its upstream, which an operator
+notices at once; two targets with one down fail half of them intermittently,
+which is harder to see and no better to serve.
+
+So multiple targets in 0.3.0 are **load spreading, not failover and not high
+availability**. Do not deploy them as a way to survive a backend going away.
+("Static redundancy" is the milestone's name in
+[ADR-0021](../architecture/adr/0021-milestone-structure-to-1.0.md), not a
+description of this behaviour.)
+
+### The one mitigation, and its limits
+
+[ADR-0022](../architecture/adr/0022-cross-target-failover-on-connect.md) allows
+a request whose **connection** to the chosen target fails to be tried once on
+another target, under the limits ADR-0012 and ADR-0017 already impose: one
+extra attempt per request, and only for a request with no body using an
+idempotent method (`GET`, `HEAD`, `OPTIONS`, `PUT`, `DELETE`). A target that
+refuses connections outright is therefore largely survivable for that class of
+request, and for nothing else: any request with a body, and every
+non-idempotent method, sees the failure. Two targets do not mean two retries.
+(The fail-over itself is the remaining half of #398; until that lands, and for
+every request these limits exclude, a failed connection is answered `502` with
+log outcome `upstream_connect`.)
+
+**Nothing else moves a request to another target.** A target that accepts a
+connection and then fails or stalls is not failed over: the request head has
+reached it and it may already have acted, so the exchange runs out
+`timeouts.upstream_ttfb` and is answered `504` with log outcome
+`upstream_timeout`. A hung target is the failure mode this release handles
+worst, and it is the one health checking closes in 0.4.0.
+
+### There is no "no healthy target" response
+
+Nothing in 0.3.0 can make a target ineligible, so the eligible set is never
+empty and the `503` for an empty one does not exist here; it moved to 0.4.0
+with the health machine (#405). An upstream whose targets are all failing
+produces the per-request answers above — `502` or `504` — not a `503`.
 
 ## TLS files
 
