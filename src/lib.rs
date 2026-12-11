@@ -127,6 +127,10 @@ impl AppState {
     /// configured `timeouts.upstream_ttfb`.
     ///
     /// Tests use this so a 504 case does not wait for the configured value.
+    ///
+    /// Production does not: startup builds state with [`AppState::new`] and
+    /// then [`AppState::with_upstream_clients`]. Anyone tracing the header
+    /// deadline through here is reading a path no deployment takes (#358).
     #[must_use]
     pub fn with_header_timeout(
         config: config::ValidatedConfig,
@@ -197,12 +201,6 @@ impl AppState {
     #[must_use]
     pub fn routes(&self) -> &routing::RouteTable {
         &self.routes
-    }
-
-    /// Returns the shared upstream client.
-    #[must_use]
-    pub fn client(&self) -> &reqwest::Client {
-        self.upstream.client()
     }
 
     /// Returns the upstream executor, including its header deadline.
@@ -374,18 +372,6 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     result
 }
 
-/// Serves on a connection-limited listener until the process stops.
-///
-/// # Errors
-///
-/// Returns [`StartupError::Serve`] when the server stops with an I/O failure.
-pub async fn serve_limited(
-    listener: listener::LimitedListener,
-    state: AppState,
-) -> Result<(), StartupError> {
-    serve_limited_with_drain_timeout(listener, state, shutdown_signal(), DRAIN_TIMEOUT).await
-}
-
 /// Serves on a limited listener and bounds the drain after `shutdown`.
 ///
 /// # Errors
@@ -508,6 +494,15 @@ where
                 let tls = tls.clone();
 
                 connections.spawn(async move {
+                    // Counted below the TLS layer, because above it nothing
+                    // tells the write deadline that bytes are still moving:
+                    // see `idle::IdleTimeoutStream::watching_socket` and
+                    // ADR-0024. The plaintext path is wrapped on the same
+                    // terms, where the count is what the spike called progress
+                    // all along.
+                    let socket = idle::SocketProgress::new();
+                    let io = idle::CountingStream::new(io, socket.clone());
+
                     // The handshake runs here, in the connection's own task, so
                     // a slow one never delays the accept loop. It has the same
                     // deadline as a request head: a client can stall either.
@@ -554,7 +549,8 @@ where
                         .max_buf_size(max_header_bytes)
                         .max_headers(max_header_count);
 
-                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate);
+                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate)
+                        .watching_socket(socket);
                     let connection = builder.serve_connection(
                         hyper_util::rt::TokioIo::new(io),
                         hyper_util::service::TowerToHyperService::new(service),
@@ -1016,8 +1012,14 @@ fn is_host_and_port(value: &str) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
     });
     // An empty port (`host:`) is allowed by the grammar and means the default.
-    let port_ok =
-        port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()));
+    // Digits are checked before the range so that `+80`, which `u16::from_str`
+    // would accept, stays refused; the range then rules out `65536` upwards,
+    // which five digits of length check cannot.
+    let port_ok = port.is_none_or(|port| {
+        port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && (port.is_empty() || port.parse::<u16>().is_ok())
+    });
 
     host_ok && port_ok
 }
@@ -1054,12 +1056,29 @@ fn caused_by_client_abort(error: &reqwest::Error) -> bool {
     false
 }
 
-/// True when the request has no `Transfer-Encoding`, or exactly `chunked`.
+/// True when the request has no `Transfer-Encoding`, or names only `chunked`.
 ///
 /// `gzip, chunked` names a coding the gateway cannot remove, and
 /// `chunked, chunked` a body chunked twice; the HTTP layer would decode one
 /// layer of either and pass the rest on as if it were the content. Two header
 /// lines are one list (RFC 9110 section 5.3), so they are refused as well.
+///
+/// Empty list elements are ignored rather than refused. RFC 9110 section
+/// 5.6.1.2 requires it -- "a recipient MUST parse and ignore a reasonable
+/// number of empty list elements" -- so `, chunked` is the same request as
+/// `chunked`. That section's own examples still make a list with *no*
+/// non-empty element invalid, so a bare `,` is refused.
+///
+/// The "reasonable number" the RFC asks for needs no explicit cap here: the
+/// request head is already bounded by `limits.max_header_bytes`, so the number
+/// of elements is bounded with it and the scan is linear in a bounded input.
+///
+/// Compliance is partial and the remainder is not this function's to give. A
+/// *trailing* empty element, as in `chunked,`, is refused before this runs:
+/// the HTTP layer requires the list to end in `chunked`, and a trailing empty
+/// element means it does not. `tests/framing_tests.rs` pins that boundary so a
+/// change in the HTTP layer's parsing is noticed here rather than in
+/// production.
 fn transfer_encoding_is_acceptable(headers: &axum::http::HeaderMap) -> bool {
     let mut values = headers
         .get_all(axum::http::header::TRANSFER_ENCODING)
@@ -1067,9 +1086,18 @@ fn transfer_encoding_is_acceptable(headers: &axum::http::HeaderMap) -> bool {
 
     match (values.next(), values.next()) {
         (None, _) => true,
-        (Some(value), None) => value
-            .to_str()
-            .is_ok_and(|coding| coding.trim().eq_ignore_ascii_case("chunked")),
+        (Some(value), None) => value.to_str().is_ok_and(|list| {
+            let mut codings = list
+                .split(',')
+                .map(str::trim)
+                .filter(|element| !element.is_empty());
+
+            match (codings.next(), codings.next()) {
+                (Some(only), None) => only.eq_ignore_ascii_case("chunked"),
+                // No non-empty element, or more than one coding.
+                _ => false,
+            }
+        }),
         (Some(_), Some(_)) => false,
     }
 }
@@ -1294,10 +1322,48 @@ async fn forward(
             }
 
             let headers = forwarding::filter_response_headers(response.headers());
+
+            // A body that is already broken when the head arrives can still be
+            // answered, because the status is only fixed once this function
+            // returns a response. The HTTP layer has not flushed anything yet,
+            // so relaying a `200` and then failing leaves the client with no
+            // answer at all (#330).
+            //
+            // The stream is polled once with a waker that wakes nothing. An
+            // error sitting in the buffer -- which is where it is when the
+            // chunk shared a packet with the head -- is seen now, and a body
+            // whose first chunk has not arrived reads as `Pending` and is
+            // relayed unchanged. Nothing waits for a chunk, so a response that
+            // sends its head early and its first chunk much later, as a
+            // server-sent-events stream does, is not held back.
+            //
+            // `Pending` here leaves the no-op waker registered, which wakes
+            // nothing. That is safe because the stream is handed straight to
+            // the HTTP layer, whose first poll registers the real waker before
+            // anything can be missed.
+            let mut upstream_body = Box::pin(response.bytes_stream());
+            let mut peek = std::task::Context::from_waker(std::task::Waker::noop());
+            let (first, rest) =
+                match futures_core::Stream::poll_next(upstream_body.as_mut(), &mut peek) {
+                    std::task::Poll::Ready(Some(Err(_))) => {
+                        return (
+                            GatewayError::Upstream.response(request_id),
+                            "upstream_error",
+                        );
+                    }
+                    std::task::Poll::Ready(Some(chunk)) => (Some(chunk), Some(upstream_body)),
+                    // The body ended on the first poll: there is nothing to relay
+                    // and nothing left to poll.
+                    std::task::Poll::Ready(None) => (None, None),
+                    std::task::Poll::Pending => (None, Some(upstream_body)),
+                };
+
             // `read_idle` on the upstream side: a body that stops arriving is
             // cut, which releases the permits the stream owns.
-            let body =
-                idle::IdleStream::new(response.bytes_stream(), state.config().timeouts.read_idle);
+            let body = idle::IdleStream::new(
+                body::Prepended::new(first, rest),
+                state.config().timeouts.read_idle,
+            );
             let body = capacity::GuardedStream::new(body, guard);
 
             // The exchange is final only when this body ends, so the record
@@ -1648,6 +1714,9 @@ path = "/api/users"
             "[::1]:8080",
             "[2001:db8::1]:443",
             "example.com:",
+            // The highest port there is. The boundary is asserted from both
+            // sides so a range check cannot be off by one.
+            "example.com:65535",
         ] {
             assert!(is_host_and_port(valid), "{valid:?} must be accepted");
         }
@@ -1667,6 +1736,12 @@ path = "/api/users"
             "example.com/path",
             "example.com:port",
             "example.com:123456",
+            // Five digits, so the length check accepts them; they are still
+            // not ports. `example.com:123456` above is caught by the length
+            // check alone, which is why it never exercised the range.
+            "example.com:65536",
+            "example.com:99999",
+            "localhost:99999",
             ":8080",
             "[::1",
             "[::1]x",
