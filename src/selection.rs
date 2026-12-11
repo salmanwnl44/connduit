@@ -101,6 +101,7 @@ impl Rotation {
 mod tests {
     use super::{Cursor, Rotation, index_for};
     use crate::config::{ValidatedTarget, ValidatedUpstream};
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     fn upstream(id: &str, urls: &[&str]) -> ValidatedUpstream {
@@ -231,6 +232,25 @@ mod tests {
                 .map(|_| cursor.next(3).expect("a position"))
                 .collect::<Vec<_>>(),
             vec![0, 1, 2, 0, 1]
+        );
+    }
+
+    /// The wrap through a real cursor, not through [`index_for`] alone:
+    /// `fetch_add` wraps rather than failing, so the rotation continues across
+    /// the boundary. The counter is seeded next to it because no test can
+    /// drive a cursor 2^64 steps, which is also why this one reaches for the
+    /// private field: there is no public path to the state under test.
+    #[test]
+    fn a_cursor_at_the_wrap_keeps_rotating() {
+        let cursor = Cursor(AtomicUsize::new(usize::MAX - 1));
+
+        assert_eq!(
+            (0..4)
+                .map(|_| cursor.next(3).expect("a position"))
+                .collect::<Vec<_>>(),
+            // The expected values are written as the arithmetic rather than
+            // as digits so a 32-bit target asserts its own boundary.
+            vec![(usize::MAX - 1) % 3, usize::MAX % 3, 0, 1]
         );
     }
 }

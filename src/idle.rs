@@ -881,6 +881,116 @@ mod tests {
         assert_eq!(started.elapsed(), IDLE);
     }
 
+    /// Polls a read once and reports whether it is waiting.
+    async fn read_is_pending<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> bool {
+        let mut scratch = [0u8; 1];
+        std::future::poll_fn(|cx| {
+            let mut buffer = tokio::io::ReadBuf::new(&mut scratch);
+            std::task::Poll::Ready(
+                std::pin::Pin::new(&mut *stream)
+                    .poll_read(cx, &mut buffer)
+                    .is_pending(),
+            )
+        })
+        .await
+    }
+
+    /// A read deadline that was already running when the gate suspended it
+    /// starts again from the resume, not from where it left off.
+    ///
+    /// The suspension is not time the client owes anything in, so counting it
+    /// would cut the keep-alive wait that follows an upload short -- at once,
+    /// in the worst case, since the suspension can outlast the bound.
+    /// `the_read_deadline_is_suspended_while_the_upstream_is_awaited` covers a
+    /// deadline suspended before it ever armed, which cannot show this.
+    #[tokio::test(start_paused = true)]
+    async fn a_resumed_read_deadline_starts_from_the_resume() {
+        let (input, _peer) = duplex(64);
+        let gate = ReadIdleGate::new();
+        let mut stream = IdleTimeoutStream::new(input, IDLE, LONG, gate.clone());
+
+        // An upload the gateway is waiting for: the deadline runs.
+        gate.request_started(false);
+        gate.body_awaited(true);
+        assert!(read_is_pending(&mut stream).await, "the upload is awaited");
+        tokio::time::advance(IDLE / 2).await;
+
+        // The body ends and the exchange runs on, for longer than the bound.
+        gate.body_finished();
+        assert!(read_is_pending(&mut stream).await, "and now suspended");
+        tokio::time::advance(IDLE * 4).await;
+
+        // Keep-alive: the client owes bytes again, and owes them for a whole
+        // period from now rather than what was left of the first one.
+        gate.exchange_finished();
+        let started = tokio::time::Instant::now();
+        let mut buffer = [0u8; 1];
+        let error = stream
+            .read(&mut buffer)
+            .await
+            .expect_err("the keep-alive wait is bounded");
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            started.elapsed(),
+            IDLE,
+            "the whole bound, measured from the resume"
+        );
+    }
+
+    /// Activity outside a wait does not start one: a read that begins after a
+    /// quiet period gets its whole bound, not what is left of another
+    /// operation's.
+    ///
+    /// The read-side mirror of #197. Writes credit the read deadline, and a
+    /// write while no read is pending must not arm it, or a connection quiet
+    /// since its last response is reset before its keep-alive wait has run.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_starts_after_a_write_gets_its_whole_bound() {
+        let (output, mut peer) = duplex(64);
+        let mut stream = IdleTimeoutStream::new(output, IDLE, LONG, ReadIdleGate::new());
+
+        stream.write_all(b"x").await.expect("the write moves");
+        let mut byte = [0u8; 1];
+        peer.read_exact(&mut byte).await.expect("the byte arrives");
+        tokio::time::advance(IDLE * 3 / 4).await;
+
+        let started = tokio::time::Instant::now();
+        let mut buffer = [0u8; 1];
+        let error = stream
+            .read(&mut buffer)
+            .await
+            .expect_err("a stalled read must fail");
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            started.elapsed(),
+            IDLE,
+            "the whole bound, measured from the read"
+        );
+    }
+
+    /// A bound no `Instant` can represent leaves the operation waiting instead
+    /// of panicking: `due` saturates far in the future.
+    ///
+    /// `tokio::time::sleep` makes the same choice for the same reason, and the
+    /// timer resets its sleep from `due` on every poll, so an overflow here
+    /// would abort the whole connection task rather than one request.
+    #[tokio::test(start_paused = true)]
+    async fn a_bound_no_instant_can_hold_does_not_overflow() {
+        let (input, _peer) = duplex(64);
+        let mut stream =
+            IdleTimeoutStream::new(input, Duration::MAX, Duration::MAX, ReadIdleGate::new());
+
+        let mut buffer = [0u8; 1];
+        let waited = tokio::time::timeout(IDLE * 4, stream.read(&mut buffer)).await;
+
+        assert!(
+            waited.is_err(),
+            "the read is still waiting, and nothing panicked"
+        );
+    }
+
     /// A body that never produces a frame.
     struct NeverBody;
 
@@ -925,6 +1035,57 @@ mod tests {
         assert!(waited.is_err(), "nothing is owed after the body is gone");
     }
 
+    /// A body with one frame in it, and nothing after.
+    struct OneFrame(Option<&'static str>);
+
+    impl hyper::body::Body for OneFrame {
+        type Data = axum::body::Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+            std::task::Poll::Ready(
+                self.0
+                    .take()
+                    .map(|chunk| Ok(hyper::body::Frame::data(axum::body::Bytes::from(chunk)))),
+            )
+        }
+    }
+
+    /// A frame that arrived suspends the read deadline again: between frames
+    /// the client owes nothing, because nothing has asked it for anything.
+    ///
+    /// The gate is armed before the poll and disarmed by the frame that
+    /// answers it. Leaving it armed passed the whole suite, and what it costs
+    /// is a client cut while nobody is waiting on it: an upstream applying
+    /// backpressure for longer than `read_idle` is enough, and the client that
+    /// pays is the one that already sent its frame.
+    #[tokio::test(start_paused = true)]
+    async fn a_frame_that_arrived_suspends_the_read_deadline_again() {
+        let (input, _peer) = duplex(64);
+        let gate = ReadIdleGate::new();
+        let mut stream = IdleTimeoutStream::new(input, IDLE, LONG, gate.clone());
+        gate.request_started(false);
+
+        let mut body = super::GatedBody::new(OneFrame(Some("a")), gate.clone());
+        let frame = std::future::poll_fn(|cx| {
+            hyper::body::Body::poll_frame(std::pin::Pin::new(&mut body), cx)
+        })
+        .await;
+        assert!(frame.is_some(), "the frame arrives");
+
+        // The gateway is forwarding that frame now. It has asked the client
+        // for nothing, so the client's clock must not be running.
+        assert!(read_is_pending(&mut stream).await, "the read parks");
+        tokio::time::advance(IDLE * 2).await;
+        assert!(
+            read_is_pending(&mut stream).await,
+            "and must still be waiting: nothing is owed between frames"
+        );
+    }
+
     /// A stream that yields its items, then stays pending for ever.
     struct ThenStall(std::collections::VecDeque<&'static str>);
 
@@ -967,6 +1128,61 @@ mod tests {
             .expect("the idle error is an I/O error");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(next(&mut stream).await.is_none(), "the stream is fused");
+    }
+
+    /// A stream that yields its items, then ends, counting every poll it gets.
+    struct CountedStream {
+        items: std::collections::VecDeque<&'static str>,
+        polls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl futures_core::Stream for CountedStream {
+        type Item = Result<axum::body::Bytes, io::Error>;
+
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            self.polls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            std::task::Poll::Ready(
+                self.items
+                    .pop_front()
+                    .map(|chunk| Ok(axum::body::Bytes::from(chunk))),
+            )
+        }
+    }
+
+    /// A body that has ended is not polled again.
+    ///
+    /// `a_stalled_upstream_stream_fails_at_the_idle_bound_then_ends` pins the
+    /// same flag for a stall, which sets it in the expiry arm. Nothing covered
+    /// the arm that sets it when the inner stream itself ends, which is the
+    /// path every successful response takes, and `Stream` says a caller must
+    /// not poll a stream that has returned `None`.
+    #[tokio::test(start_paused = true)]
+    async fn an_ended_upstream_stream_is_not_polled_again() {
+        use std::sync::atomic::Ordering;
+
+        let polls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut stream = IdleStream::new(
+            CountedStream {
+                items: ["a"].into(),
+                polls: std::sync::Arc::clone(&polls),
+            },
+            IDLE,
+        );
+
+        assert!(matches!(next(&mut stream).await, Some(Ok(_))));
+        assert!(next(&mut stream).await.is_none(), "the body ended");
+
+        let polled = polls.load(Ordering::Relaxed);
+        assert!(next(&mut stream).await.is_none(), "and stays ended");
+        assert_eq!(
+            polls.load(Ordering::Relaxed),
+            polled,
+            "a stream that has ended must not be polled again"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -1051,6 +1267,106 @@ mod tests {
             "the linger must end at its bound, took {elapsed:?}"
         );
         client.abort();
+    }
+
+    /// A client that floods the socket: every read brings more, until the
+    /// flood runs out and the client closes. The first read reports `Pending`
+    /// so the clock can reach the linger bound before the flood starts; a
+    /// flood with no pause at all would spin any linger loop for ever under
+    /// paused time, because the clock cannot advance while a task is
+    /// runnable, which is as true of the real loop as of a broken one.
+    struct Flooding {
+        /// Reads that still bring bytes.
+        left: usize,
+        /// Reads so far, the flood included.
+        reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        /// Whether the one `Pending` has been served.
+        paused: bool,
+    }
+
+    impl tokio::io::AsyncRead for Flooding {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buffer: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if !self.paused {
+                // No waker: the linger loop polls its deadline after this,
+                // and that is what wakes the task.
+                self.paused = true;
+                return std::task::Poll::Pending;
+            }
+            if self.left == 0 {
+                // Nothing filled: the client closed.
+                return std::task::Poll::Ready(Ok(()));
+            }
+            self.left -= 1;
+            buffer.put_slice(b"more");
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    impl tokio::io::AsyncWrite for Flooding {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buffer: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            std::task::Poll::Ready(Ok(buffer.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Past the bound, the linger ends on the next read rather than draining
+    /// what the client is still sending.
+    ///
+    /// `shutdown_is_bounded_against_a_client_that_keeps_sending` promises this
+    /// in its name and does not reach it: its client writes once every 10 ms,
+    /// so every read but one returns `Pending`, and `Pending` is the arm that
+    /// polls the deadline anyway. The arm that matters is the one that got
+    /// bytes -- the loop must look at the deadline there too, or a client that
+    /// keeps the socket full holds `poll_shutdown` inside its loop and spins a
+    /// core for as long as it cares to.
+    #[tokio::test(start_paused = true)]
+    async fn the_linger_ends_at_its_bound_without_draining_the_client() {
+        use std::sync::atomic::Ordering;
+
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut stream = IdleTimeoutStream::new(
+            Flooding {
+                left: 1000,
+                reads: std::sync::Arc::clone(&reads),
+                paused: false,
+            },
+            LONG,
+            LONG,
+            ReadIdleGate::new(),
+        );
+        let started = tokio::time::Instant::now();
+
+        stream.shutdown().await.expect("shutdown completes");
+
+        assert_eq!(started.elapsed(), LINGER);
+        assert!(
+            reads.load(Ordering::Relaxed) <= 3,
+            "the loop must stop at the deadline, not drain the flood: {} reads",
+            reads.load(Ordering::Relaxed)
+        );
     }
 
     /// A second call after the linger is finished returns at once.
@@ -1260,7 +1576,12 @@ mod tests {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        write_rounds(stream, frame, usize::MAX)
+        // Bounded rather than `usize::MAX`: a deadline that never fires
+        // would otherwise spin this loop for ever instead of failing, which a
+        // mutation pass over this module did (docs/engineering/MUTATION_PASSES.md).
+        // Each round costs a whole period of paused time, so 1000 is far more
+        // than any test here needs.
+        write_rounds(stream, frame, 1000)
             .await
             .expect("the deadline must cut a writer that never moves bytes")
     }
@@ -1432,6 +1753,117 @@ mod tests {
         );
     }
 
+    /// Stands in for `tokio-rustls` with a full plaintext buffer, which is the
+    /// state #415 measured the expiry in: `poll_write` returns `Pending`
+    /// because the TLS layer took no plaintext, having pushed TLS bytes onto
+    /// the socket on its way out. `Stream::poll_write` returns `Pending`
+    /// exactly when the rustls writer accepted nothing, whatever `write_io`
+    /// moved first, so nothing above the socket reports that advance.
+    struct PendingWriteThatDrains {
+        socket: SocketProgress,
+        /// How many more polls move bytes. `usize::MAX` is a client that keeps
+        /// reading.
+        accepting: usize,
+    }
+
+    impl tokio::io::AsyncRead for PendingWriteThatDrains {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buffer: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl tokio::io::AsyncWrite for PendingWriteThatDrains {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buffer: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            if self.accepting > 0 {
+                self.accepting -= 1;
+                self.socket.accepted(buffer.len());
+            }
+            // The socket took bytes and the TLS layer still took no
+            // plaintext, so there is nothing to report but `Pending`.
+            std::task::Poll::Pending
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Pending
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The write arm takes socket credit too, not only the flush arm.
+    ///
+    /// The deadline is applied in two places and the difference is the whole of
+    /// #387: `after_write` for a flush or a shutdown, which prove the socket
+    /// moved, and `after_buffered_write` for a write, which does not. #415
+    /// measured the expiry firing in the second one -- 702 polls of
+    /// `poll_write` against 58 of `poll_flush`, and the cut on a pending
+    /// write -- so the credit has to reach that arm as well. It was held only
+    /// in `after_write`: removing `write_is_idle` from the write arm alone
+    /// passed every test in the crate.
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_write_takes_credit_for_bytes_the_socket_accepted() {
+        let socket = SocketProgress::new();
+        let inner = PendingWriteThatDrains {
+            socket: socket.clone(),
+            accepting: usize::MAX,
+        };
+        let mut stream =
+            IdleTimeoutStream::new(inner, LONG, WRITE, ReadIdleGate::new()).watching_socket(socket);
+        let started = tokio::time::Instant::now();
+
+        let cut = write_rounds(&mut stream, b"frame", 5).await;
+
+        assert!(
+            cut.is_none(),
+            "a socket that keeps accepting bytes is not idle: {cut:?}"
+        );
+        assert!(
+            started.elapsed() > WRITE * 2,
+            "the transfer must outlast the bound for this to prove anything, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    /// #333 through the same arm: the credit stops when the socket stops, so
+    /// the cut lands one period after the last poll that moved bytes rather
+    /// than never.
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_write_the_socket_stops_taking_is_cut_one_period_later() {
+        let socket = SocketProgress::new();
+        let inner = PendingWriteThatDrains {
+            socket: socket.clone(),
+            accepting: 2,
+        };
+        let mut stream =
+            IdleTimeoutStream::new(inner, LONG, WRITE, ReadIdleGate::new()).watching_socket(socket);
+        let started = tokio::time::Instant::now();
+
+        let error = write_until_cut(&mut stream, b"frame").await;
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            started.elapsed(),
+            WRITE * 2,
+            "two polls accepted bytes, then one period"
+        );
+    }
+
     /// #333 with the counter in place: a socket that takes nothing from the
     /// start never advances it, so one period is still the whole bound.
     ///
@@ -1481,5 +1913,124 @@ mod tests {
             .await
             .expect("the bytes reached the peer");
         assert_eq!(&buffer, b"ab");
+    }
+
+    /// A write the socket accepts only part of counts the part that moved.
+    ///
+    /// `the_counting_stream_counts_only_accepted_bytes` covers a write the
+    /// socket refuses outright; between the two, "accepted" is pinned against
+    /// "offered", which is what the counter would say if it added the buffer
+    /// length. ADR-0024 commits the response-throughput floor to this count as
+    /// a byte count, not only as a changed-or-not signal.
+    #[tokio::test(start_paused = true)]
+    async fn the_counting_stream_counts_a_partly_accepted_write() {
+        let progress = SocketProgress::new();
+        // Capacity two, and the peer does not read: four offered, two taken.
+        let (socket, mut peer) = duplex(2);
+        let mut stream = CountingStream::new(socket, progress.clone());
+
+        let written = stream
+            .write(b"abcd")
+            .await
+            .expect("the pipe takes what it can");
+
+        assert_eq!(written, 2, "the socket accepted two of four bytes");
+        assert_eq!(progress.count(), 2, "and two are counted, not four");
+
+        let mut buffer = [0u8; 2];
+        peer.read_exact(&mut buffer)
+            .await
+            .expect("the bytes reached the peer");
+        assert_eq!(&buffer, b"ab");
+    }
+
+    /// A socket that reports vectored writes, the way a `TcpStream` does. Its
+    /// `poll_write` must not be reached: `is_write_vectored` is true, so the
+    /// writer above it uses `poll_write_vectored`.
+    struct VectoredSocket {
+        room: usize,
+    }
+
+    impl tokio::io::AsyncRead for VectoredSocket {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buffer: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Pending
+        }
+    }
+
+    impl tokio::io::AsyncWrite for VectoredSocket {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buffer: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            panic!("a vectored socket is written through poll_write_vectored")
+        }
+
+        fn poll_write_vectored(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buffers: &[io::IoSlice<'_>],
+        ) -> std::task::Poll<io::Result<usize>> {
+            let offered: usize = buffers.iter().map(|slice| slice.len()).sum();
+            let taken = offered.min(self.room);
+            if taken == 0 {
+                return std::task::Poll::Pending;
+            }
+            self.room -= taken;
+            std::task::Poll::Ready(Ok(taken))
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            true
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The vectored path counts what the socket accepted, and it is the path
+    /// that runs in production: rustls writes a record as several slices and
+    /// `CountingStream` reports the socket's own `is_write_vectored`, so over
+    /// TLS on a `TcpStream` every counted byte goes through
+    /// `poll_write_vectored`. Nothing covered that arm, so deleting its credit
+    /// left the write deadline with no signal at all mid-response -- which is
+    /// the #415 cut again, by another route.
+    #[tokio::test(start_paused = true)]
+    async fn the_counting_stream_counts_an_accepted_vectored_write() {
+        let progress = SocketProgress::new();
+        let mut stream = CountingStream::new(VectoredSocket { room: 4 }, progress.clone());
+
+        assert!(
+            tokio::io::AsyncWrite::is_write_vectored(&stream),
+            "the socket's own answer is reported, so rustls writes vectored"
+        );
+
+        let written = stream
+            .write_vectored(&[io::IoSlice::new(b"abc"), io::IoSlice::new(b"def")])
+            .await
+            .expect("the socket takes what it has room for");
+
+        assert_eq!(written, 4, "six bytes offered, four accepted");
+        assert_eq!(progress.count(), 4, "and four are counted, not six");
+
+        let refused =
+            tokio::time::timeout(IDLE, stream.write_vectored(&[io::IoSlice::new(b"g")])).await;
+        assert!(refused.is_err(), "a full socket accepts nothing more");
+        assert_eq!(progress.count(), 4, "and nothing more is counted");
     }
 }
