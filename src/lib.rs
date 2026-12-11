@@ -54,15 +54,20 @@ use routing::RouteMatch;
 /// Process-wide state shared by every request.
 ///
 /// Built once at startup from a validated configuration and one HTTP client.
-/// Cloning is cheap: the configuration is behind an [`Arc`], the route table
-/// holds no request state, and [`reqwest::Client`] is a handle.
+///
+/// Cloning is cheap because every field is a shared handle: the configuration,
+/// the route table, and the per-upstream executors are behind an [`Arc`],
+/// [`reqwest::Client`] is itself a handle, and [`capacity::Capacity`] shares
+/// its semaphores. This matters on the hot path — axum clones the state twice
+/// per request, once in `Handler::call` and once in the `State` extractor — so
+/// a field that owns a collection is copied twice for every request.
 #[derive(Debug, Clone)]
 pub struct AppState {
     config: Arc<config::ValidatedConfig>,
-    routes: routing::RouteTable,
+    routes: Arc<routing::RouteTable>,
     upstream: forwarding::Upstream,
     /// Executors for upstreams with their own trust roots, by upstream ID.
-    upstream_overrides: std::collections::HashMap<String, forwarding::Upstream>,
+    upstream_overrides: Arc<std::collections::HashMap<String, forwarding::Upstream>>,
     capacity: capacity::Capacity,
     counters: Arc<telemetry::counters::Counters>,
 }
@@ -95,9 +100,9 @@ impl AppState {
 
         Self {
             config: Arc::new(config),
-            routes: routing::RouteTable::new(routes),
+            routes: Arc::new(routing::RouteTable::new(routes)),
             upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
-            upstream_overrides: std::collections::HashMap::new(),
+            upstream_overrides: Arc::new(std::collections::HashMap::new()),
             capacity,
             counters,
         }
@@ -107,6 +112,10 @@ impl AppState {
     /// configured `timeouts.upstream_ttfb`.
     ///
     /// Tests use this so a 504 case does not wait for the configured value.
+    ///
+    /// Production does not: startup builds state with [`AppState::new`] and
+    /// then [`AppState::with_upstream_clients`]. Anyone tracing the header
+    /// deadline through here is reading a path no deployment takes (#358).
     #[must_use]
     pub fn with_header_timeout(
         config: config::ValidatedConfig,
@@ -132,10 +141,12 @@ impl AppState {
         mut self,
         clients: std::collections::HashMap<String, reqwest::Client>,
     ) -> Self {
-        self.upstream_overrides = clients
-            .into_iter()
-            .map(|(id, client)| (id, self.upstream.with_client(client)))
-            .collect();
+        self.upstream_overrides = Arc::new(
+            clients
+                .into_iter()
+                .map(|(id, client)| (id, self.upstream.with_client(client)))
+                .collect(),
+        );
         self
     }
 
@@ -175,12 +186,6 @@ impl AppState {
     #[must_use]
     pub fn routes(&self) -> &routing::RouteTable {
         &self.routes
-    }
-
-    /// Returns the shared upstream client.
-    #[must_use]
-    pub fn client(&self) -> &reqwest::Client {
-        self.upstream.client()
     }
 
     /// Returns the upstream executor, including its header deadline.
@@ -352,18 +357,6 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     result
 }
 
-/// Serves on a connection-limited listener until the process stops.
-///
-/// # Errors
-///
-/// Returns [`StartupError::Serve`] when the server stops with an I/O failure.
-pub async fn serve_limited(
-    listener: listener::LimitedListener,
-    state: AppState,
-) -> Result<(), StartupError> {
-    serve_limited_with_drain_timeout(listener, state, shutdown_signal(), DRAIN_TIMEOUT).await
-}
-
 /// Serves on a limited listener and bounds the drain after `shutdown`.
 ///
 /// # Errors
@@ -486,6 +479,15 @@ where
                 let tls = tls.clone();
 
                 connections.spawn(async move {
+                    // Counted below the TLS layer, because above it nothing
+                    // tells the write deadline that bytes are still moving:
+                    // see `idle::IdleTimeoutStream::watching_socket` and
+                    // ADR-0024. The plaintext path is wrapped on the same
+                    // terms, where the count is what the spike called progress
+                    // all along.
+                    let socket = idle::SocketProgress::new();
+                    let io = idle::CountingStream::new(io, socket.clone());
+
                     // The handshake runs here, in the connection's own task, so
                     // a slow one never delays the accept loop. It has the same
                     // deadline as a request head: a client can stall either.
@@ -532,7 +534,8 @@ where
                         .max_buf_size(max_header_bytes)
                         .max_headers(max_header_count);
 
-                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate);
+                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate)
+                        .watching_socket(socket);
                     let connection = builder.serve_connection(
                         hyper_util::rt::TokioIo::new(io),
                         hyper_util::service::TowerToHyperService::new(service),
@@ -994,8 +997,14 @@ fn is_host_and_port(value: &str) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
     });
     // An empty port (`host:`) is allowed by the grammar and means the default.
-    let port_ok =
-        port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()));
+    // Digits are checked before the range so that `+80`, which `u16::from_str`
+    // would accept, stays refused; the range then rules out `65536` upwards,
+    // which five digits of length check cannot.
+    let port_ok = port.is_none_or(|port| {
+        port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && (port.is_empty() || port.parse::<u16>().is_ok())
+    });
 
     host_ok && port_ok
 }
@@ -1166,7 +1175,18 @@ async fn forward(
         );
     };
 
-    let target = match forwarding::build_upstream_uri(&upstream.url, path, query) {
+    // Validation guarantees at least one target; treat a miss as internal, the
+    // same way an unresolvable upstream reference is treated above. This is not
+    // the "no eligible target" case that target health introduces later: that
+    // one is a 503 and is decided separately.
+    let Some(chosen) = upstream.targets.first() else {
+        return (
+            GatewayError::Internal.response(request_id),
+            "internal_error",
+        );
+    };
+
+    let target = match forwarding::build_upstream_uri(&chosen.url, path, query) {
         Ok(target) => target,
         Err(_) => return (GatewayError::BadRequest.response(request_id), "bad_request"),
     };
@@ -1176,7 +1196,7 @@ async fn forward(
     // a method that is safe to repeat (ADR-0017).
     let replayable = is_bodyless(&parts.headers) && is_idempotent(&parts.method);
     let context = forwarding::ForwardContext {
-        target: &upstream.url,
+        target: &chosen.url,
         peer,
         trusted: state.config().trusts(peer),
         preserve_host: upstream.preserve_host,
@@ -1282,10 +1302,48 @@ async fn forward(
             }
 
             let headers = forwarding::filter_response_headers(response.headers());
+
+            // A body that is already broken when the head arrives can still be
+            // answered, because the status is only fixed once this function
+            // returns a response. The HTTP layer has not flushed anything yet,
+            // so relaying a `200` and then failing leaves the client with no
+            // answer at all (#330).
+            //
+            // The stream is polled once with a waker that wakes nothing. An
+            // error sitting in the buffer -- which is where it is when the
+            // chunk shared a packet with the head -- is seen now, and a body
+            // whose first chunk has not arrived reads as `Pending` and is
+            // relayed unchanged. Nothing waits for a chunk, so a response that
+            // sends its head early and its first chunk much later, as a
+            // server-sent-events stream does, is not held back.
+            //
+            // `Pending` here leaves the no-op waker registered, which wakes
+            // nothing. That is safe because the stream is handed straight to
+            // the HTTP layer, whose first poll registers the real waker before
+            // anything can be missed.
+            let mut upstream_body = Box::pin(response.bytes_stream());
+            let mut peek = std::task::Context::from_waker(std::task::Waker::noop());
+            let (first, rest) =
+                match futures_core::Stream::poll_next(upstream_body.as_mut(), &mut peek) {
+                    std::task::Poll::Ready(Some(Err(_))) => {
+                        return (
+                            GatewayError::Upstream.response(request_id),
+                            "upstream_error",
+                        );
+                    }
+                    std::task::Poll::Ready(Some(chunk)) => (Some(chunk), Some(upstream_body)),
+                    // The body ended on the first poll: there is nothing to relay
+                    // and nothing left to poll.
+                    std::task::Poll::Ready(None) => (None, None),
+                    std::task::Poll::Pending => (None, Some(upstream_body)),
+                };
+
             // `read_idle` on the upstream side: a body that stops arriving is
             // cut, which releases the permits the stream owns.
-            let body =
-                idle::IdleStream::new(response.bytes_stream(), state.config().timeouts.read_idle);
+            let body = idle::IdleStream::new(
+                body::Prepended::new(first, rest),
+                state.config().timeouts.read_idle,
+            );
             let body = capacity::GuardedStream::new(body, guard);
 
             // The exchange is final only when this body ends, so the record
@@ -1363,7 +1421,8 @@ mod tests {
         AppState, StartupError, generate_request_id, is_host_and_port, is_identifier, run,
     };
     use crate::config::{
-        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget,
+        ValidatedUpstream,
     };
 
     const VALID: &str = r#"
@@ -1434,11 +1493,13 @@ path = "/api/users"
             tls: None,
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
-                url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                targets: vec![ValidatedTarget {
+                    url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                    ca: None,
+                }],
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
-                ca: None,
             }],
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),
@@ -1542,7 +1603,15 @@ path = "/api/users"
         // Pointer equality proves the configuration was not duplicated: both
         // handles dereference to the same `Arc` target.
         assert!(std::ptr::eq(state.config(), clone.config()));
-        assert_eq!(clone.routes().len(), state.routes().len());
+
+        // The route table must be shared, not copied. Comparing lengths would
+        // pass for a deep copy, which is what this assertion is here to rule
+        // out: axum clones the state twice per request, so a copied table is
+        // two allocations of every route on the hot path.
+        assert!(
+            std::ptr::eq(state.routes(), clone.routes()),
+            "cloning the state must share the route table, not duplicate it"
+        );
     }
 
     /// Installing the handlers must neither panic nor resolve on its own: the
@@ -1625,6 +1694,9 @@ path = "/api/users"
             "[::1]:8080",
             "[2001:db8::1]:443",
             "example.com:",
+            // The highest port there is. The boundary is asserted from both
+            // sides so a range check cannot be off by one.
+            "example.com:65535",
         ] {
             assert!(is_host_and_port(valid), "{valid:?} must be accepted");
         }
@@ -1644,6 +1716,12 @@ path = "/api/users"
             "example.com/path",
             "example.com:port",
             "example.com:123456",
+            // Five digits, so the length check accepts them; they are still
+            // not ports. `example.com:123456` above is caught by the length
+            // check alone, which is why it never exercised the range.
+            "example.com:65536",
+            "example.com:99999",
+            "localhost:99999",
             ":8080",
             "[::1",
             "[::1]x",
