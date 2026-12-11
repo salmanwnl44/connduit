@@ -54,15 +54,20 @@ use routing::RouteMatch;
 /// Process-wide state shared by every request.
 ///
 /// Built once at startup from a validated configuration and one HTTP client.
-/// Cloning is cheap: the configuration is behind an [`Arc`], the route table
-/// holds no request state, and [`reqwest::Client`] is a handle.
+///
+/// Cloning is cheap because every field is a shared handle: the configuration,
+/// the route table, and the per-upstream executors are behind an [`Arc`],
+/// [`reqwest::Client`] is itself a handle, and [`capacity::Capacity`] shares
+/// its semaphores. This matters on the hot path — axum clones the state twice
+/// per request, once in `Handler::call` and once in the `State` extractor — so
+/// a field that owns a collection is copied twice for every request.
 #[derive(Debug, Clone)]
 pub struct AppState {
     config: Arc<config::ValidatedConfig>,
-    routes: routing::RouteTable,
+    routes: Arc<routing::RouteTable>,
     upstream: forwarding::Upstream,
     /// Executors for upstreams with their own trust roots, by upstream ID.
-    upstream_overrides: std::collections::HashMap<String, forwarding::Upstream>,
+    upstream_overrides: Arc<std::collections::HashMap<String, forwarding::Upstream>>,
     capacity: capacity::Capacity,
     counters: Arc<telemetry::counters::Counters>,
 }
@@ -95,9 +100,9 @@ impl AppState {
 
         Self {
             config: Arc::new(config),
-            routes: routing::RouteTable::new(routes),
+            routes: Arc::new(routing::RouteTable::new(routes)),
             upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
-            upstream_overrides: std::collections::HashMap::new(),
+            upstream_overrides: Arc::new(std::collections::HashMap::new()),
             capacity,
             counters,
         }
@@ -132,10 +137,12 @@ impl AppState {
         mut self,
         clients: std::collections::HashMap<String, reqwest::Client>,
     ) -> Self {
-        self.upstream_overrides = clients
-            .into_iter()
-            .map(|(id, client)| (id, self.upstream.with_client(client)))
-            .collect();
+        self.upstream_overrides = Arc::new(
+            clients
+                .into_iter()
+                .map(|(id, client)| (id, self.upstream.with_client(client)))
+                .collect(),
+        );
         self
     }
 
@@ -1150,7 +1157,18 @@ async fn forward(
         );
     };
 
-    let target = match forwarding::build_upstream_uri(&upstream.url, path, query) {
+    // Validation guarantees at least one target; treat a miss as internal, the
+    // same way an unresolvable upstream reference is treated above. This is not
+    // the "no eligible target" case that target health introduces later: that
+    // one is a 503 and is decided separately.
+    let Some(chosen) = upstream.targets.first() else {
+        return (
+            GatewayError::Internal.response(request_id),
+            "internal_error",
+        );
+    };
+
+    let target = match forwarding::build_upstream_uri(&chosen.url, path, query) {
         Ok(target) => target,
         Err(_) => return (GatewayError::BadRequest.response(request_id), "bad_request"),
     };
@@ -1160,7 +1178,7 @@ async fn forward(
     // a method that is safe to repeat (ADR-0017).
     let replayable = is_bodyless(&parts.headers) && is_idempotent(&parts.method);
     let context = forwarding::ForwardContext {
-        target: &upstream.url,
+        target: &chosen.url,
         peer,
         trusted: state.config().trusts(peer),
         preserve_host: upstream.preserve_host,
@@ -1347,7 +1365,8 @@ mod tests {
         AppState, StartupError, generate_request_id, is_host_and_port, is_identifier, run,
     };
     use crate::config::{
-        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget,
+        ValidatedUpstream,
     };
 
     const VALID: &str = r#"
@@ -1418,11 +1437,13 @@ path = "/api/users"
             tls: None,
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
-                url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                targets: vec![ValidatedTarget {
+                    url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                    ca: None,
+                }],
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
-                ca: None,
             }],
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),
@@ -1526,7 +1547,15 @@ path = "/api/users"
         // Pointer equality proves the configuration was not duplicated: both
         // handles dereference to the same `Arc` target.
         assert!(std::ptr::eq(state.config(), clone.config()));
-        assert_eq!(clone.routes().len(), state.routes().len());
+
+        // The route table must be shared, not copied. Comparing lengths would
+        // pass for a deep copy, which is what this assertion is here to rule
+        // out: axum clones the state twice per request, so a copied table is
+        // two allocations of every route on the hot path.
+        assert!(
+            std::ptr::eq(state.routes(), clone.routes()),
+            "cloning the state must share the route table, not duplicate it"
+        );
     }
 
     /// Installing the handlers must neither panic nor resolve on its own: the

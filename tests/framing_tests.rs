@@ -12,7 +12,7 @@ use std::time::Duration;
 mod support;
 
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use connduit::{AppState, serve};
 use http::Method;
@@ -31,11 +31,13 @@ fn config() -> ValidatedConfig {
         tls: None,
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
-            url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+            targets: vec![ValidatedTarget {
+                url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                ca: None,
+            }],
             preserve_host: false,
             max_in_flight: None,
             queue_wait: std::time::Duration::ZERO,
-            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),
@@ -204,7 +206,7 @@ async fn send_with_both_framing_headers(request: &'static [u8]) -> (String, Stri
     let upstream = MockUpstream::builder().body("ok").start();
 
     let mut config = config();
-    config.upstreams[0].url = url::Url::parse(&upstream.url()).expect("upstream URL");
+    config.upstreams[0].targets[0].url = url::Url::parse(&upstream.url()).expect("upstream URL");
     config.routes[0].methods = vec![Method::POST];
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
