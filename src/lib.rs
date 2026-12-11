@@ -491,6 +491,15 @@ where
                     // deadline as a request head: a client can stall either.
                     // On failure or expiry the connection is dropped, which
                     // releases its permit; there is no request to answer.
+                    // Counted below the TLS layer, because above it nothing
+                    // tells the write deadline that bytes are still moving:
+                    // see `idle::IdleTimeoutStream::watching_socket` and
+                    // ADR-0024. The plaintext path is wrapped on the same
+                    // terms, where the count is what the spike called progress
+                    // all along.
+                    let socket = idle::SocketProgress::new();
+                    let io = idle::CountingStream::new(io, socket.clone());
+
                     let (io, scheme) = match tls {
                         None => (tls::MaybeTls::Plain(io), listener::Scheme::Http),
                         Some(tls) => {
@@ -532,7 +541,8 @@ where
                         .max_buf_size(max_header_bytes)
                         .max_headers(max_header_count);
 
-                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate);
+                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate)
+                        .watching_socket(socket);
                     let connection = builder.serve_connection(
                         hyper_util::rt::TokioIo::new(io),
                         hyper_util::service::TowerToHyperService::new(service),
