@@ -493,6 +493,15 @@ where
                 let tls = tls.clone();
 
                 connections.spawn(async move {
+                    // Counted below the TLS layer, because above it nothing
+                    // tells the write deadline that bytes are still moving:
+                    // see `idle::IdleTimeoutStream::watching_socket` and
+                    // ADR-0024. The plaintext path is wrapped on the same
+                    // terms, where the count is what the spike called progress
+                    // all along.
+                    let socket = idle::SocketProgress::new();
+                    let io = idle::CountingStream::new(io, socket.clone());
+
                     // The handshake runs here, in the connection's own task, so
                     // a slow one never delays the accept loop. It has the same
                     // deadline as a request head: a client can stall either.
@@ -539,7 +548,8 @@ where
                         .max_buf_size(max_header_bytes)
                         .max_headers(max_header_count);
 
-                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate);
+                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate)
+                        .watching_socket(socket);
                     let connection = builder.serve_connection(
                         hyper_util::rt::TokioIo::new(io),
                         hyper_util::service::TowerToHyperService::new(service),
