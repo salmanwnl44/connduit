@@ -164,6 +164,7 @@ async fn the_request_event_has_every_required_field() {
         "\"request_id\"",
         "\"route_id\"",
         "\"upstream_id\"",
+        "\"upstream_target\"",
         "\"method\"",
         "\"status\"",
         "\"duration_ms\"",
@@ -249,7 +250,10 @@ async fn event_for_id(capture: &Capture, id: &str) -> String {
 }
 
 /// A failed forward is the line an operator reads to find the broken
-/// upstream, so it must name it.
+/// upstream, so it must name it -- and, with more than one target behind that
+/// upstream, which target broke. The target is recorded when selection makes
+/// it, before the request is dispatched, which is what makes it present on a
+/// forward that never reached its target at all.
 #[tokio::test]
 async fn a_refused_connection_names_its_upstream() {
     let capture = capture();
@@ -274,6 +278,10 @@ async fn a_refused_connection_names_its_upstream() {
     let line = event_for(&capture, &response).await;
     assert!(line.contains("\"upstream_id\":\"users\""), "got: {line}");
     assert!(line.contains("\"route_id\":\"users-api\""), "got: {line}");
+    assert!(
+        line.contains(&format!("\"upstream_target\":\"http://{closed}/\"")),
+        "got: {line}"
+    );
 }
 
 #[tokio::test]
@@ -393,6 +401,11 @@ async fn a_client_that_leaves_before_the_answer_is_logged_as_499() {
     assert!(line.contains("\"bytes_out\":0"), "got: {line}");
 }
 
+/// A request that never routed names neither an upstream nor a target.
+///
+/// `-` rather than an absent key or an empty string: the field is on every
+/// line, so an operator's query does not have to treat "no target" as a
+/// missing field, which is how `route_id` and `upstream_id` already behave.
 #[tokio::test]
 async fn an_unmatched_request_names_no_upstream() {
     let capture = capture();
@@ -408,6 +421,7 @@ async fn an_unmatched_request_names_no_upstream() {
     assert_eq!(response.status(), 404);
     let line = event_for(&capture, &response).await;
     assert!(line.contains("\"upstream_id\":\"-\""), "got: {line}");
+    assert!(line.contains("\"upstream_target\":\"-\""), "got: {line}");
 }
 
 #[tokio::test]

@@ -89,6 +89,7 @@ or has been abandoned.
 | `request_id` | also returned as `X-Request-Id` |
 | `route_id` | matched route, or `-` |
 | `upstream_id` | upstream selected for the request, also when the forward failed; `-` when none was selected |
+| `upstream_target` | the target that upstream's rotation chose, as an origin URL, also when the forward failed; `-` when no target was chosen. It is the only place the target is reported: no counter is labelled by target, because the number of targets is configuration and `/stats` has a fixed shape. With several targets behind one upstream, this field is what tells you whether errors come from one target or all of them — group the failing lines by it |
 | `method`, `status` | what happened; for an aborted stream, the status already sent. `499` with `client_abort` means the connection ended before the gateway had a response: the client left, or an idle deadline closed the connection. It is a log value only; nothing was sent |
 | `duration_ms` | the whole exchange, including the response body |
 | `upstream_ttfb_ms` | dispatch to upstream response headers; absent unless forwarded |
