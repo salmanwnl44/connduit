@@ -51,6 +51,7 @@ This directory is the operating system for the project: how decisions are made, 
 | [`docs/engineering/TESTING_STRATEGY.md`](engineering/TESTING_STRATEGY.md) | Test layers, determinism, coverage, fuzzing, load |
 | [`docs/engineering/CODE_REVIEW.md`](engineering/CODE_REVIEW.md) | Review rubric, severity, AI-generated code policy |
 | [`docs/engineering/OBSERVABILITY.md`](engineering/OBSERVABILITY.md) | Logs, metrics, traces, SLOs, redaction |
+| [`docs/engineering/TARGET_RESOURCE_COST.md`](engineering/TARGET_RESOURCE_COST.md) | What a target costs in descriptors, pools, and memory, and why the budget has no target term |
 | [`docs/engineering/RELEASE_ENGINEERING.md`](engineering/RELEASE_ENGINEERING.md) | Versioning, release checklist, rollback, supply chain |
 | [`docs/engineering/BOOTSTRAP_AUDIT.md`](engineering/BOOTSTRAP_AUDIT.md) | Current repository gaps and blocking actions |
 

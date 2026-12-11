@@ -12,6 +12,32 @@
 //! be wrong when the service unit raises it. The gateway therefore assumes at
 //! least [`BUDGET_FLOOR`] descriptors, which is documented in
 //! `docs/operations/CONFIG_VALIDATION.md`.
+//!
+//! # Targets are not in this arithmetic, and must not be put in it
+//!
+//! An upstream may name several targets, each with its own client. #395
+//! claimed that N targets cost N times the descriptors; the claim is false and
+//! was retracted. Measurement (#412, recorded in
+//! `docs/engineering/TARGET_RESOURCE_COST.md`) found **zero** descriptors per
+//! idle per-target client at 1, 16, 64 and 256 clients, and sixteen upstream
+//! connections for sixteen targets under traffic whether clients are keyed per
+//! upstream or per target. A connection pool dials the target it is asked for
+//! and nothing else, so the descriptors upstream traffic spends track the
+//! targets **actually dialled** and the requests in flight to them — bounded by
+//! `limits.max_in_flight`, a global semaphore — never the number of targets a
+//! file configures.
+//!
+//! [`check`] therefore takes no target count, and adding one would refuse
+//! configurations that run comfortably. `validation.rs` pins this: see
+//! `the_connection_budget_ignores_how_many_targets_an_upstream_has` and its two
+//! neighbours (#397).
+//!
+//! What this budget does *not* cover is the upstream side of a request: a
+//! forwarded request holds a second descriptor, and nothing beyond
+//! [`RESERVED_DESCRIPTORS`] is kept for it. That term is the same at one target
+//! as at sixteen, so it is not a multi-target question; it is open as #418, and
+//! the sizing figure operators need meanwhile is in
+//! `docs/operations/CONFIG_VALIDATION.md`.
 
 /// Descriptors reserved for stdio, listeners, and transient files.
 pub const RESERVED_DESCRIPTORS: u64 = 32;

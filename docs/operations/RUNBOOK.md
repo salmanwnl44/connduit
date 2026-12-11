@@ -254,6 +254,12 @@ The connection limit is validated against `max(detected RLIMIT_NOFILE, 4096) -
 2. Raise the unit's `LimitNOFILE` before raising `limits.max_connections`.
 3. Restart; the validation will accept the new pair if the budget allows it.
 
+The limit to size against is `max_connections + max_in_flight + 32`: the
+validated budget covers the accepted connections only, and a forwarded request
+also holds an upstream connection. Adding a target to an upstream does not
+raise that figure — see "Sizing with several targets" in
+`docs/operations/CONFIG_VALIDATION.md`.
+
 ### 7.5 Log drops
 
 `log_drops_total` increasing means the bounded queue overflowed. Audit data is
