@@ -53,6 +53,7 @@ This directory is the operating system for the project: how decisions are made, 
 | [`docs/engineering/OBSERVABILITY.md`](engineering/OBSERVABILITY.md) | Logs, metrics, traces, SLOs, redaction |
 | [`docs/engineering/TARGET_RESOURCE_COST.md`](engineering/TARGET_RESOURCE_COST.md) | What a target costs in descriptors, pools, and memory, and why the budget has no target term |
 | [`docs/engineering/RELEASE_ENGINEERING.md`](engineering/RELEASE_ENGINEERING.md) | Versioning, release checklist, rollback, supply chain |
+| [`docs/engineering/PERFORMANCE_BASELINE.md`](engineering/PERFORMANCE_BASELINE.md) | What the gateway measures against the previous release, the method, and the noise floor |
 | [`docs/engineering/BOOTSTRAP_AUDIT.md`](engineering/BOOTSTRAP_AUDIT.md) | Current repository gaps and blocking actions |
 
 ### AI / LLMOps
