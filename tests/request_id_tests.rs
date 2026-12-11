@@ -11,8 +11,8 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
-    units::parse_cidr,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget,
+    ValidatedUpstream, units::parse_cidr,
 };
 use connduit::{AppState, serve};
 use http::Method;
@@ -200,11 +200,13 @@ fn routed(trusted: &[&str], upstream: &MockUpstream) -> ValidatedConfig {
     let mut config = config(trusted);
     config.upstreams = vec![ValidatedUpstream {
         id: "users".to_owned(),
-        url: url::Url::parse(&upstream.url()).expect("the test URL parses"),
+        targets: vec![ValidatedTarget {
+            url: url::Url::parse(&upstream.url()).expect("the test URL parses"),
+            ca: None,
+        }],
         preserve_host: false,
         max_in_flight: None,
         queue_wait: std::time::Duration::ZERO,
-        ca: None,
     }];
     config.routes = vec![ValidatedRoute {
         id: "users-api".to_owned(),

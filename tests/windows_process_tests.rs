@@ -16,7 +16,7 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use support::MockUpstream;
+use support::{MockUpstream, watch_for_listening};
 
 /// `CREATE_NEW_PROCESS_GROUP`: the child becomes the root of its own group, so
 /// a control event can be addressed to it alone.
@@ -87,35 +87,33 @@ impl Drop for TempConfig {
 }
 
 /// Kills the child if a test fails before it has exited.
-struct Gateway(Child);
+struct Gateway(Option<Child>);
 
 impl Drop for Gateway {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        // `None` once a test has taken the child to wait on it directly.
+        if let Some(child) = self.0.as_mut() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
-fn start(config: &TempConfig) -> Gateway {
-    let child = Command::new(env!("CARGO_BIN_EXE_connduit"))
+fn start(config: &TempConfig) -> (Gateway, support::Listening) {
+    // stderr is piped rather than discarded so the readiness line can be read
+    // from it; see `watch_for_listening`.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_connduit"))
         .arg("--config")
         .arg(&config.0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NEW_PROCESS_GROUP)
         .spawn()
         .expect("spawn the binary");
-    Gateway(child)
-}
+    let listening = watch_for_listening(child.stderr.take().expect("stderr is piped"));
 
-/// Polls until the address accepts a connection.
-async fn wait_until_listening(address: SocketAddr) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while std::net::TcpStream::connect(address).is_err() {
-        assert!(Instant::now() < deadline, "the gateway never listened");
-        tokio::task::yield_now().await;
-    }
+    (Gateway(Some(child)), listening)
 }
 
 /// Sends `CTRL_BREAK` to the process group rooted at `pid`.
@@ -138,18 +136,22 @@ fn send_ctrl_break(pid: u32) {
 }
 
 /// Waits for the child to exit and returns its exit code.
+///
+/// Blocks on `wait` in a worker thread rather than spinning on `try_wait`, for
+/// the reason given in `watch_for_listening`: the spin competed for CPU with
+/// the process it was waiting for (#389).
 async fn exit_code(mut gateway: Gateway) -> Option<i32> {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if let Some(status) = gateway.0.try_wait().expect("poll the child") {
-            return status.code();
-        }
-        assert!(
-            Instant::now() < deadline,
-            "the gateway did not exit after CTRL_BREAK"
-        );
-        tokio::task::yield_now().await;
-    }
+    let mut child = gateway.0.take().expect("the child has not been waited on");
+
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        tokio::task::spawn_blocking(move || child.wait()),
+    )
+    .await
+    .expect("the gateway did not exit after CTRL_BREAK")
+    .expect("the wait task completes")
+    .expect("wait on the child")
+    .code()
 }
 
 /// `CTRL_BREAK` drains: a request already in flight is completed, and the
@@ -167,9 +169,9 @@ async fn ctrl_break_drains_in_flight_requests_and_exits_zero() {
     let public = free_address();
     let admin = free_address();
     let config = TempConfig::new("drain", public, admin, &upstream.url());
-    let gateway = start(&config);
-    let pid = gateway.0.id();
-    wait_until_listening(public).await;
+    let (gateway, listening) = start(&config);
+    let pid = gateway.0.as_ref().expect("the child is held").id();
+    listening.wait().await;
 
     let request = tokio::spawn(async move {
         connduit::forwarding::build_client()
@@ -215,9 +217,9 @@ async fn ctrl_break_stops_an_idle_gateway() {
     let public = free_address();
     let admin = free_address();
     let config = TempConfig::new("idle", public, admin, &upstream.url());
-    let gateway = start(&config);
-    let pid = gateway.0.id();
-    wait_until_listening(public).await;
+    let (gateway, listening) = start(&config);
+    let pid = gateway.0.as_ref().expect("the child is held").id();
+    listening.wait().await;
 
     tokio::task::spawn_blocking(move || send_ctrl_break(pid))
         .await
