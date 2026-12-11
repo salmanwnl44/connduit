@@ -112,6 +112,10 @@ impl AppState {
     /// configured `timeouts.upstream_ttfb`.
     ///
     /// Tests use this so a 504 case does not wait for the configured value.
+    ///
+    /// Production does not: startup builds state with [`AppState::new`] and
+    /// then [`AppState::with_upstream_clients`]. Anyone tracing the header
+    /// deadline through here is reading a path no deployment takes (#358).
     #[must_use]
     pub fn with_header_timeout(
         config: config::ValidatedConfig,
@@ -182,12 +186,6 @@ impl AppState {
     #[must_use]
     pub fn routes(&self) -> &routing::RouteTable {
         &self.routes
-    }
-
-    /// Returns the shared upstream client.
-    #[must_use]
-    pub fn client(&self) -> &reqwest::Client {
-        self.upstream.client()
     }
 
     /// Returns the upstream executor, including its header deadline.
@@ -357,18 +355,6 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     signal.abort();
 
     result
-}
-
-/// Serves on a connection-limited listener until the process stops.
-///
-/// # Errors
-///
-/// Returns [`StartupError::Serve`] when the server stops with an I/O failure.
-pub async fn serve_limited(
-    listener: listener::LimitedListener,
-    state: AppState,
-) -> Result<(), StartupError> {
-    serve_limited_with_drain_timeout(listener, state, shutdown_signal(), DRAIN_TIMEOUT).await
 }
 
 /// Serves on a limited listener and bounds the drain after `shutdown`.
