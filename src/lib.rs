@@ -142,7 +142,7 @@ impl AppState {
     /// Tests use this so a 504 case does not wait for the configured value.
     ///
     /// Production does not: startup builds state with [`AppState::new`] and
-    /// then [`AppState::with_upstream_clients`]. Anyone tracing the header
+    /// then [`AppState::with_target_clients`]. Anyone tracing the header
     /// deadline through here is reading a path no deployment takes (#358).
     #[must_use]
     pub fn with_header_timeout(
