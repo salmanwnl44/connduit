@@ -24,7 +24,9 @@ use crate::config::{Limits, ValidatedUpstream};
 #[derive(Debug, Clone)]
 pub struct Capacity {
     global: Arc<Semaphore>,
-    upstreams: HashMap<String, UpstreamCapacity>,
+    /// Shared, not owned: the gateway's state is cloned twice per request, so
+    /// an owned map here is copied twice for every request served.
+    upstreams: Arc<HashMap<String, UpstreamCapacity>>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,7 +62,10 @@ impl Capacity {
             })
             .collect();
 
-        Self { global, upstreams }
+        Self {
+            global,
+            upstreams: Arc::new(upstreams),
+        }
     }
 
     /// Available global permits. Used to prove cancellation returns them.
@@ -146,16 +151,18 @@ mod tests {
     use std::time::Duration;
 
     use super::Capacity;
-    use crate::config::{Limits, ValidatedUpstream};
+    use crate::config::{Limits, ValidatedTarget, ValidatedUpstream};
 
     fn upstream(id: &str, limit: Option<usize>, wait: Duration) -> ValidatedUpstream {
         ValidatedUpstream {
             id: id.to_owned(),
-            url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+            targets: vec![ValidatedTarget {
+                url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                ca: None,
+            }],
             preserve_host: false,
             max_in_flight: limit,
             queue_wait: wait,
-            ca: None,
         }
     }
 
@@ -210,6 +217,26 @@ mod tests {
             started.elapsed(),
             Duration::ZERO,
             "zero wait must not block"
+        );
+    }
+
+    /// The gateway's state is cloned twice for every request, so an owned map
+    /// here would be copied twice per request. Only a shared one is acceptable.
+    #[test]
+    fn cloning_shares_the_per_upstream_budgets() {
+        let capacity = Capacity::new(
+            &Limits::default(),
+            &[upstream("users", Some(2), Duration::ZERO)],
+        );
+        let clone = capacity.clone();
+
+        assert!(
+            std::sync::Arc::ptr_eq(&capacity.upstreams, &clone.upstreams),
+            "cloning must share the per-upstream budgets, not duplicate them"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&capacity.global, &clone.global),
+            "cloning must share the global budget"
         );
     }
 }

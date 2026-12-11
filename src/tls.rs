@@ -135,15 +135,6 @@ pub fn client_config_with(extra: Option<&TrustRoots>) -> Result<rustls::ClientCo
     Ok(config)
 }
 
-/// The client configuration that trusts only the operating system's roots.
-///
-/// # Errors
-///
-/// As [`client_config_with`].
-pub fn client_config() -> Result<rustls::ClientConfig, TlsError> {
-    client_config_with(None)
-}
-
 /// The largest certificate or key file the gateway will read.
 ///
 /// A real chain is a few kilobytes. The cap keeps a path that points at
@@ -358,12 +349,12 @@ pub fn load_server(
 
 #[cfg(test)]
 mod tests {
-    use super::{client_config, provider};
+    use super::{client_config_with, provider};
 
     #[test]
     fn the_client_configuration_builds_without_a_process_default_provider() {
         // No provider has been installed process-wide in this test binary.
-        assert!(client_config().is_ok());
+        assert!(client_config_with(None).is_ok());
     }
 
     #[test]

@@ -8,9 +8,8 @@ mod support;
 
 use std::net::SocketAddr;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
 
-use support::MockUpstream;
+use support::{MockUpstream, watch_for_listening};
 
 /// Returns a loopback address that was free a moment ago.
 fn free_address() -> SocketAddr {
@@ -84,15 +83,6 @@ impl Drop for Gateway {
     }
 }
 
-/// Polls until the address accepts a connection.
-async fn wait_until_listening(address: SocketAddr) {
-    let deadline = Instant::now() + Duration::from_secs(15);
-    while std::net::TcpStream::connect(address).is_err() {
-        assert!(Instant::now() < deadline, "the gateway never listened");
-        tokio::task::yield_now().await;
-    }
-}
-
 /// Proxy variables in the environment do not redirect upstream requests.
 ///
 /// The variables point at a port nothing listens on. A client that honoured
@@ -113,7 +103,7 @@ async fn proxy_environment_variables_are_ignored() {
         .arg(&config.0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     for name in [
         "HTTP_PROXY",
         "http_proxy",
@@ -127,8 +117,10 @@ async fn proxy_environment_variables_are_ignored() {
     // A bypass list would hide the defect: make sure none is inherited.
     command.env_remove("NO_PROXY").env_remove("no_proxy");
 
-    let _gateway = Gateway(command.spawn().expect("spawn the binary"));
-    wait_until_listening(public).await;
+    let mut child = command.spawn().expect("spawn the binary");
+    let listening = watch_for_listening(child.stderr.take().expect("stderr is piped"));
+    let _gateway = Gateway(child);
+    listening.wait().await;
 
     let response = connduit::forwarding::build_client()
         .expect("the test client builds")
