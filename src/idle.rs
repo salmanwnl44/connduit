@@ -55,6 +55,8 @@ use hyper::body::{Body, Frame, SizeHint};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{Instant, Sleep};
 
+use crate::throughput::{RateMeter, ResponseFloor};
+
 /// Tells the stream whether the client currently owes the gateway bytes.
 ///
 /// One gate is shared by a connection's stream and its request service. While
@@ -327,7 +329,7 @@ impl IdleTimer {
 }
 
 /// `start + idle`, saturating far in the future instead of overflowing.
-fn due(start: Instant, idle: Duration) -> Instant {
+pub(crate) fn due(start: Instant, idle: Duration) -> Instant {
     const FAR: Duration = Duration::from_secs(60 * 60 * 24 * 365 * 30);
     start
         .checked_add(idle)
@@ -467,6 +469,10 @@ enum Closing {
 /// Wraps a stream and aborts a read or write that stays idle too long.
 ///
 /// Shutting the stream down also lingers for up to [`LINGER`]; see there.
+///
+/// It is also where the minimum response throughput is measured, when one is
+/// configured: this is the only layer that sees bytes reach the socket. See
+/// [`crate::throughput`].
 #[derive(Debug)]
 pub struct IdleTimeoutStream<S> {
     inner: S,
@@ -475,6 +481,9 @@ pub struct IdleTimeoutStream<S> {
     gate: ReadIdleGate,
     closing: Closing,
     socket: Option<SocketWatch>,
+    /// The response throughput floor. `None` unless `min_response_rate` is
+    /// set, which is what keeps the default off the write path entirely.
+    floor: Option<Box<RateMeter>>,
 }
 
 /// A socket byte counter and the last total the stream above it saw.
@@ -495,6 +504,7 @@ impl<S> IdleTimeoutStream<S> {
             gate,
             closing: Closing::Open,
             socket: None,
+            floor: None,
         }
     }
 
@@ -545,6 +555,20 @@ impl<S> IdleTimeoutStream<S> {
         }
 
         self.write.expired(cx)
+    }
+
+    /// Requires `rate` bytes per second of this client while a response is
+    /// being written. A rate of `0` is off and installs nothing.
+    #[must_use]
+    pub fn with_rate_floor(mut self, rate: u64, floor: ResponseFloor) -> Self {
+        self.floor = (rate > 0).then(|| Box::new(RateMeter::new(rate, floor)));
+        self
+    }
+
+    /// Whether a throughput meter is installed, for the test that `0` is off.
+    #[cfg(test)]
+    pub(crate) fn meters_throughput(&self) -> bool {
+        self.floor.is_some()
     }
 
     /// Applies the write deadline to a poll that proves the socket moved.
@@ -606,6 +630,28 @@ fn timed_out(operation: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, operation)
 }
 
+/// The throughput floor's verdict on a write-path poll.
+///
+/// Returns the error to fail with when this client has missed the floor. The
+/// connection is cut, as it is for a client that leaves: the response head has
+/// long since been sent, so there is no status to answer with.
+///
+/// A poll that already failed is left alone. The connection is ending either
+/// way, and the floor must not relabel another failure as a slow client.
+fn too_slow<T>(
+    floor: Option<&mut Box<RateMeter>>,
+    cx: &mut Context<'_>,
+    result: &Poll<io::Result<T>>,
+) -> Option<Poll<io::Result<T>>> {
+    if matches!(result, Poll::Ready(Err(_))) {
+        return None;
+    }
+
+    floor
+        .is_some_and(|meter| meter.observe(cx, result.is_pending()))
+        .then(|| Poll::Ready(Err(timed_out("minimum response throughput"))))
+}
+
 impl<S: AsyncRead + Unpin> AsyncRead for IdleTimeoutStream<S> {
     fn poll_read(
         self: Pin<&mut Self>,
@@ -645,12 +691,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
             this.read.touch();
         }
 
+        if let (Some(meter), Poll::Ready(Ok(written))) = (this.floor.as_mut(), &result) {
+            meter.wrote(*written);
+        }
+        if let Some(cut) = too_slow(this.floor.as_mut(), cx, &result) {
+            return cut;
+        }
+
         this.after_buffered_write(cx, result)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let result = Pin::new(&mut this.inner).poll_flush(cx);
+
+        // A flush that completes is the one poll that proves the socket took
+        // what was written, so it is where those bytes count (#333).
+        if let (Some(meter), Poll::Ready(Ok(()))) = (this.floor.as_mut(), &result) {
+            meter.flushed();
+        }
+        if let Some(cut) = too_slow(this.floor.as_mut(), cx, &result) {
+            return cut;
+        }
+
         this.after_write(cx, result)
     }
 

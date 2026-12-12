@@ -84,6 +84,11 @@ pub struct LimitsConfig {
     pub max_header_count: usize,
     /// Maximum request body size, for example `10MiB`.
     pub max_request_body: String,
+    /// Bytes per second a client must take while a response body is written.
+    ///
+    /// `0`, the default, turns the floor off (ADR-0023).
+    #[serde(default)]
+    pub min_response_rate: u64,
 }
 
 /// The `[timeouts]` table.
@@ -400,6 +405,7 @@ max_in_flight = 800
 max_header_bytes = 16384
 max_header_count = 100
 max_request_body = "10MiB"
+min_response_rate = 1024
 
 [timeouts]
 client_header = "10s"
@@ -435,6 +441,7 @@ strip_prefix = true
 
         assert_eq!(config.listeners[0].trusted_proxies, ["10.0.0.0/8"]);
         assert_eq!(config.limits.max_request_body, "10MiB");
+        assert_eq!(config.limits.min_response_rate, 1024);
         assert_eq!(config.upstreams[0].max_in_flight, Some(50));
         assert!(!config.upstreams[0].preserve_host, "default is false");
         assert_eq!(config.upstreams[0].queue_wait.as_deref(), Some("250ms"));
@@ -446,6 +453,25 @@ strip_prefix = true
                 .as_ref()
                 .is_some_and(|rewrite| rewrite.strip_prefix)
         );
+    }
+
+    /// The floor is bytes per second, so there is no such thing as a negative
+    /// one: the schema refuses it before validation sees the document.
+    #[test]
+    fn a_negative_response_rate_is_refused_by_the_schema() {
+        let text = FULL.replace("min_response_rate = 1024", "min_response_rate = -1");
+        let error = toml::from_str::<AppConfig>(&text).expect_err("a negative must fail");
+        let rendered = error.to_string();
+
+        assert!(rendered.contains("min_response_rate"), "got: {rendered}");
+    }
+
+    #[test]
+    fn the_floor_defaults_to_off_when_the_field_is_absent() {
+        let text = FULL.replace("min_response_rate = 1024", "");
+        let config: AppConfig = toml::from_str(&text).expect("the field is optional");
+
+        assert_eq!(config.limits.min_response_rate, 0);
     }
 
     #[test]

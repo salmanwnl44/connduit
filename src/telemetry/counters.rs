@@ -54,11 +54,18 @@ pub enum Outcome {
     /// `ALL` fixes the order the snapshot reports. Inserting would renumber
     /// every counter after it.
     ClientTimeout,
+    /// The client took bytes more slowly than `min_response_rate` while a
+    /// response was being written to it, so the connection was cut.
+    ///
+    /// Appended rather than grouped with [`Outcome::ClientAbort`]: `index` is
+    /// the discriminant and [`Outcome::ALL`] fixes the order `/stats` reports
+    /// (ADR-0023).
+    ClientTooSlow,
 }
 
 impl Outcome {
     /// Every variant, in a fixed order. This is the whole cardinality.
-    pub const ALL: [Outcome; 17] = [
+    pub const ALL: [Outcome; 18] = [
         Outcome::Forwarded,
         Outcome::ForwardedAfterRetry,
         Outcome::ClientAbort,
@@ -76,6 +83,7 @@ impl Outcome {
         Outcome::PayloadTooLarge,
         Outcome::NotImplemented,
         Outcome::ClientTimeout,
+        Outcome::ClientTooSlow,
     ];
 
     /// The stable log outcome this counter tracks.
@@ -99,6 +107,7 @@ impl Outcome {
             Outcome::PayloadTooLarge => "payload_too_large",
             Outcome::NotImplemented => "not_implemented",
             Outcome::ClientTimeout => "client_timeout",
+            Outcome::ClientTooSlow => "client_too_slow",
         }
     }
 
