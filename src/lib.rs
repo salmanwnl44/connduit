@@ -60,6 +60,44 @@ use routing::RouteMatch;
 type TargetExecutors =
     std::collections::HashMap<String, std::collections::HashMap<String, forwarding::Upstream>>;
 
+/// The upstream a route points at, resolved when the state was built.
+///
+/// A configured route names its upstream by identifier. Turning that
+/// identifier into the upstream itself is not request work: the route table
+/// and the configuration are both built in [`AppState::new`] and neither
+/// changes afterwards, so the upstream's position in `config.upstreams` is
+/// settled there. Forwarding reads it; it does not search for it (#396).
+#[derive(Debug, Clone)]
+pub struct RouteUpstream {
+    /// The identifier the route was configured with.
+    ///
+    /// Kept whether or not it resolved, because the access log, the counters
+    /// and the capacity key all name the upstream the route asked for — a
+    /// request that fails to resolve still has to say which upstream it
+    /// wanted.
+    id: String,
+    /// Position of that upstream in `config.upstreams`.
+    ///
+    /// `None` when no upstream carries the identifier. Validation refuses such
+    /// a configuration, so this is unreachable through the binary; it is
+    /// reachable from a [`config::ValidatedConfig`] assembled by hand, and
+    /// then the request is answered `500`, which is what the per-request
+    /// search answered on a miss. Not a fallback to some other upstream: that
+    /// would forward the request somewhere nobody configured.
+    index: Option<usize>,
+}
+
+impl RouteUpstream {
+    /// The identifier of the upstream this route was configured with.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// The route table, with every route's upstream already resolved.
+type Routes = routing::RouteTable<RouteUpstream>;
+
 /// Process-wide state shared by every request.
 ///
 /// Built once at startup from a validated configuration and one HTTP client.
@@ -73,7 +111,7 @@ type TargetExecutors =
 #[derive(Debug, Clone)]
 pub struct AppState {
     config: Arc<config::ValidatedConfig>,
-    routes: Arc<routing::RouteTable>,
+    routes: Arc<Routes>,
     upstream: forwarding::Upstream,
     /// Executors for targets with their own trust roots, by upstream ID and
     /// then by target URL.
@@ -102,7 +140,9 @@ impl AppState {
     /// Builds the state from a validated configuration and a shared client.
     ///
     /// The route table is derived here, once, so request handling never walks
-    /// the configuration.
+    /// the configuration — including each route's upstream reference, which is
+    /// resolved to a position in `config.upstreams` here rather than searched
+    /// for on every request.
     #[must_use]
     pub fn new(config: config::ValidatedConfig, client: reqwest::Client) -> Self {
         let header_timeout = config.timeouts.upstream_ttfb;
@@ -120,14 +160,23 @@ impl AppState {
                     config::PathType::Prefix => routing::MatchType::Prefix,
                 },
                 strip_prefix: route.strip_prefix,
-                upstream: route.upstream.clone(),
+                // The scan that used to run per request runs here instead,
+                // once per configured route, over a list that never changes
+                // again.
+                upstream: RouteUpstream {
+                    id: route.upstream.clone(),
+                    index: config
+                        .upstreams
+                        .iter()
+                        .position(|upstream| upstream.id == route.upstream),
+                },
                 methods: route.methods.clone(),
             })
             .collect();
 
         Self {
             config: Arc::new(config),
-            routes: Arc::new(routing::RouteTable::new(routes)),
+            routes: Arc::new(routing::RouteTable::with_upstreams(routes)),
             upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
             target_overrides: Arc::new(TargetExecutors::new()),
             capacity,
@@ -229,8 +278,17 @@ impl AppState {
 
     /// Returns the immutable route table.
     #[must_use]
-    pub fn routes(&self) -> &routing::RouteTable {
+    pub fn routes(&self) -> &Routes {
         &self.routes
+    }
+
+    /// The upstream a matched route points at.
+    ///
+    /// A read at a position fixed when the state was built, not a search by
+    /// identifier. `None` only for a route whose identifier names no upstream,
+    /// which validation refuses and which the caller answers `500`.
+    fn upstream_of(&self, route: &RouteUpstream) -> Option<&config::ValidatedUpstream> {
+        self.config.upstreams.get(route.index?)
     }
 
     /// Returns the upstream executor, including its header deadline.
@@ -933,7 +991,7 @@ async fn decide(
         }
         RouteMatch::Matched(route) => {
             let route_id = route.id.clone();
-            let upstream_id = route.upstream.clone();
+            let upstream_id = route.upstream.id().to_owned();
 
             // Rewriting happens after the one normalization, on the same value
             // the route was selected with.
@@ -971,7 +1029,7 @@ async fn decide(
                 path: &forwarded,
                 query: query.as_deref(),
                 route_id: &route_id,
-                upstream_id: &upstream_id,
+                upstream: &route.upstream,
                 peer,
                 request_id,
             };
@@ -1194,7 +1252,9 @@ struct Matched<'a> {
     path: &'a routing::NormalizedPath,
     query: Option<&'a str>,
     route_id: &'a str,
-    upstream_id: &'a str,
+    /// The route's upstream, already resolved: [`forward`] reads it rather
+    /// than looking one up by identifier.
+    upstream: &'a RouteUpstream,
     peer: IpAddr,
     request_id: &'a str,
 }
@@ -1214,18 +1274,17 @@ async fn forward(
         path,
         query,
         route_id,
-        upstream_id,
+        upstream: route_upstream,
         peer,
         request_id,
     } = *matched;
 
-    // Validation guarantees the reference resolves; treat a miss as internal.
-    let Some(upstream) = state
-        .config()
-        .upstreams
-        .iter()
-        .find(|candidate| candidate.id == upstream_id)
-    else {
+    let upstream_id = route_upstream.id();
+
+    // The position was resolved when the state was built, so this is a read
+    // and not a search. Validation guarantees the reference resolves; treat a
+    // miss as internal, exactly as the search did.
+    let Some(upstream) = state.upstream_of(route_upstream) else {
         return (
             GatewayError::Internal.response(request_id),
             "internal_error",
@@ -1610,6 +1669,61 @@ path = "/api/users"
         assert!(state.routes().route_for("/other").is_none());
         assert_eq!(state.config().address.to_string(), "127.0.0.1:8080");
         assert_eq!(state.config().upstreams[0].id, "users");
+    }
+
+    #[test]
+    fn a_route_carries_the_upstream_it_names_already_resolved() {
+        // Two upstreams, with the route naming the second one: a resolution
+        // that always landed on the first position would pass against the
+        // single-upstream fixture and fail here.
+        let mut config = validated();
+        config.upstreams.insert(
+            0,
+            ValidatedUpstream {
+                id: "other".to_owned(),
+                targets: vec![ValidatedTarget {
+                    url: url::Url::parse("http://127.0.0.1:3002").expect("the test URL parses"),
+                    ca: None,
+                }],
+                preserve_host: false,
+                max_in_flight: None,
+                queue_wait: std::time::Duration::ZERO,
+            },
+        );
+        let state = AppState::new(config, client());
+
+        let route = state
+            .routes()
+            .route_for("/api/users")
+            .expect("the route matches");
+
+        assert_eq!(route.upstream.id(), "users");
+        assert_eq!(
+            state
+                .upstream_of(&route.upstream)
+                .map(|upstream| upstream.id.as_str()),
+            Some("users"),
+            "the route must reach its own upstream, not whichever one is first"
+        );
+    }
+
+    #[test]
+    fn a_route_naming_no_upstream_resolves_to_nothing() {
+        // Validation refuses this configuration; building state from one
+        // assembled by hand must neither panic nor quietly pick another
+        // upstream. The request path turns the `None` into a 500, which
+        // `a_route_with_a_missing_upstream_is_500` covers end to end.
+        let mut config = validated();
+        config.routes[0].upstream = "absent".to_owned();
+        let state = AppState::new(config, client());
+
+        let route = state
+            .routes()
+            .route_for("/api/users")
+            .expect("the route matches");
+
+        assert_eq!(route.upstream.id(), "absent");
+        assert!(state.upstream_of(&route.upstream).is_none());
     }
 
     #[test]
