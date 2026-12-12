@@ -36,6 +36,13 @@ request, and `-` where no target was chosen. It is a log field and never a
 metric label; see section 3.3. `target` is the emitting module, which is why
 the selected target is not called that.
 
+A request that failed over to another target (ADR-0022) names **one** target,
+the one the reported outcome belongs to: the target that served it when the
+second attempt succeeded, and the target of the last attempt when both failed.
+It is not a list, and the target it failed over *from* is not reported. Use
+`retries_total` and the `forwarded_after_retry` outcome to see that a second
+attempt happened at all.
+
 ### 2.2 Levels
 
 | Level | Use |

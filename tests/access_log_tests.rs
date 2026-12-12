@@ -41,6 +41,15 @@ const UPSTREAM_DELAY: Duration = Duration::from_millis(400);
 /// broken conversion would report for every request.
 const FLOOR_MS: u64 = 50;
 
+/// Two addresses nothing can answer on, for the fail-over tests.
+///
+/// Both are in the privileged range, so no test can bind them and none can be
+/// handed one by the operating system. Binding an ephemeral port and dropping
+/// the listener does not reserve it, which is why `tests/failover_tests.rs` and
+/// `tests/retry_tests.rs` use this form too.
+const REFUSED: &str = "http://127.0.0.1:1/";
+const ALSO_REFUSED: &str = "http://127.0.0.1:2/";
+
 /// A sink the test can read after the response completes.
 #[derive(Clone, Default)]
 struct Capture(Arc<Mutex<Vec<u8>>>);
@@ -270,6 +279,79 @@ async fn consecutive_requests_name_the_target_that_served_each_one() {
     // internally consistent -- it matches which backend actually answered.
     assert_eq!(first.requests().len(), 1, "the first target served one");
     assert_eq!(second.requests().len(), 1, "the second target served one");
+}
+
+/// A request that failed over names the target that **served** it.
+///
+/// The field is recorded before each attempt and overwritten, not once before
+/// the first. #411 recorded it before dispatch so a forward that fails still
+/// names the target it failed on; under fail-over (ADR-0022) keeping that
+/// intent means re-recording per attempt. Recorded once, this line would name
+/// the target that refused the connection while a different target answered
+/// `200` -- an operator reading it would chase a backend that never saw the
+/// request.
+#[tokio::test]
+async fn a_request_that_failed_over_names_the_target_that_served_it() {
+    let capture = capture();
+    let healthy = MockUpstream::builder().body("second").start();
+    let healthy_url = url::Url::parse(&healthy.url())
+        .expect("the mock URL parses")
+        .to_string();
+    // Target 1 is refused outright, so the request moves to target 2. Port 1 is
+    // privileged: no test can bind it, and none can be handed it, which is the
+    // convention `tests/failover_tests.rs` and `tests/retry_tests.rs` use for
+    // an address nothing answers on.
+    let address = start(config_with(&[REFUSED.to_owned(), healthy_url.clone()])).await;
+
+    let line = forwarded_event(&capture, address).await;
+
+    assert_eq!(
+        text_field(&line, "upstream_target"),
+        healthy_url,
+        "the event must name the target that answered, not the one that refused"
+    );
+    assert_eq!(
+        text_field(&line, "outcome"),
+        "forwarded_after_retry",
+        "the fail-over spends the one retry, so the outcome records it"
+    );
+    assert_eq!(healthy.requests().len(), 1, "the second target served one");
+}
+
+/// A request that exhausts its attempts names the **last** target that failed.
+///
+/// The other half of recording per attempt: both targets refuse, nothing
+/// serves the request, and the target the `502` belongs to is the second one --
+/// the attempt whose failure became the answer. ADR-0022 fixes the reported
+/// class as the second attempt's, so the reported target has to agree with it.
+#[tokio::test]
+async fn a_request_that_ran_out_of_targets_names_the_last_one_it_tried() {
+    let capture = capture();
+    let address = start(config_with(&[REFUSED.to_owned(), ALSO_REFUSED.to_owned()])).await;
+
+    let response = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 502);
+    let id = request_id_of(&response);
+    let _ = response.bytes().await.expect("the error body arrives");
+    let line = event_for_id(&capture, &id).await;
+
+    assert_eq!(
+        text_field(&line, "outcome"),
+        "upstream_connect",
+        "both attempts failed to connect"
+    );
+    assert_eq!(
+        text_field(&line, "upstream_target"),
+        url::Url::parse(ALSO_REFUSED)
+            .expect("the test URL parses")
+            .to_string(),
+        "the event must name the target the answered failure came from"
+    );
 }
 
 /// The target is a log field and no counter's label.
