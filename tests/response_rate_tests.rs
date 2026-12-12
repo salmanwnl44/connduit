@@ -17,7 +17,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use connduit::telemetry::counters::Outcome;
 use connduit::{AppState, serve};
@@ -41,11 +41,13 @@ fn config(upstream: &str, rate: u64) -> ValidatedConfig {
         },
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
-            url: url::Url::parse(upstream).expect("the upstream URL parses"),
+            targets: vec![ValidatedTarget {
+                url: url::Url::parse(upstream).expect("the upstream URL parses"),
+                ca: None,
+            }],
             preserve_host: false,
             max_in_flight: None,
             queue_wait: Duration::ZERO,
-            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

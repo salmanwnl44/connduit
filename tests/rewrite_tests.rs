@@ -8,7 +8,7 @@ mod support;
 use std::net::SocketAddr;
 
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use connduit::{AppState, serve};
 use http::Method;
@@ -27,11 +27,13 @@ fn config(upstream: &str, path: &str, path_type: PathType, strip_prefix: bool) -
         tls: None,
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
-            url: url::Url::parse(upstream).expect("the test URL parses"),
+            targets: vec![ValidatedTarget {
+                url: url::Url::parse(upstream).expect("the test URL parses"),
+                ca: None,
+            }],
             preserve_host: false,
             max_in_flight: None,
             queue_wait: std::time::Duration::ZERO,
-            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

@@ -14,3 +14,9 @@ cargo clippy --all-targets --all-features -- -D warnings
 
 echo "==> cargo test"
 cargo test --all-features
+
+# Matches CI's `docs` job exactly, including the flag that makes it bite.
+# Without --document-private-items rustdoc cannot resolve a private link
+# target, so it reports something weaker and the failure does not reproduce.
+echo "==> cargo doc"
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --locked

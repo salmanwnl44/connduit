@@ -47,6 +47,13 @@ pub enum Outcome {
     PayloadTooLarge,
     /// A protocol upgrade was requested.
     NotImplemented,
+    /// The client stopped sending its request body past `read_idle`.
+    ///
+    /// Appended rather than placed beside [`Outcome::ClientAbort`], which
+    /// would read better, because `Outcome::index` is the discriminant and
+    /// `ALL` fixes the order the snapshot reports. Inserting would renumber
+    /// every counter after it.
+    ClientTimeout,
     /// The client took bytes more slowly than `min_response_rate` while a
     /// response was being written to it, so the connection was cut.
     ///
@@ -58,7 +65,7 @@ pub enum Outcome {
 
 impl Outcome {
     /// Every variant, in a fixed order. This is the whole cardinality.
-    pub const ALL: [Outcome; 17] = [
+    pub const ALL: [Outcome; 18] = [
         Outcome::Forwarded,
         Outcome::ForwardedAfterRetry,
         Outcome::ClientAbort,
@@ -75,6 +82,7 @@ impl Outcome {
         Outcome::CapacityExceeded,
         Outcome::PayloadTooLarge,
         Outcome::NotImplemented,
+        Outcome::ClientTimeout,
         Outcome::ClientTooSlow,
     ];
 
@@ -98,6 +106,7 @@ impl Outcome {
             Outcome::CapacityExceeded => "capacity_exceeded",
             Outcome::PayloadTooLarge => "payload_too_large",
             Outcome::NotImplemented => "not_implemented",
+            Outcome::ClientTimeout => "client_timeout",
             Outcome::ClientTooSlow => "client_too_slow",
         }
     }
@@ -151,7 +160,9 @@ impl Counters {
         }
     }
 
-    /// Records one stale-connection retry attempt.
+    /// Records one retry attempt: a stale-connection retry on the same target
+    /// (ADR-0012) or a cross-target fail-over after a connect failure
+    /// (ADR-0022).
     pub fn record_retry(&self) {
         self.retries.fetch_add(1, Ordering::Relaxed);
     }
@@ -189,7 +200,7 @@ impl Default for Counters {
 pub struct Snapshot {
     /// Requests that reached the handler.
     pub requests_total: u64,
-    /// Stale-connection retries attempted.
+    /// Retries attempted: stale connections and cross-target fail-overs.
     pub retries_total: u64,
     /// Capacity refusals.
     pub capacity_rejections_total: u64,

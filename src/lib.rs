@@ -29,6 +29,7 @@ pub mod errors;
 pub mod forwarding;
 pub mod listener;
 pub mod routing;
+mod selection;
 pub mod telemetry;
 mod throughput;
 pub mod tls;
@@ -42,7 +43,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderName, HeaderValue, Request, header::ALLOW};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, header::ALLOW};
 use axum::response::Response;
 use http::Method;
 use hyper::body::Incoming;
@@ -52,18 +53,86 @@ use tower::Service;
 use errors::GatewayError;
 use routing::RouteMatch;
 
+/// Upstream executors for the targets that carry their own trust roots, keyed
+/// by upstream id and then by target URL.
+///
+/// The shape mirrors [`forwarding::TargetClients`]; only the value differs,
+/// because an executor also carries the response-header deadline.
+type TargetExecutors =
+    std::collections::HashMap<String, std::collections::HashMap<String, forwarding::Upstream>>;
+
+/// The upstream a route points at, resolved when the state was built.
+///
+/// A configured route names its upstream by identifier. Turning that
+/// identifier into the upstream itself is not request work: the route table
+/// and the configuration are both built in [`AppState::new`] and neither
+/// changes afterwards, so the upstream's position in `config.upstreams` is
+/// settled there. Forwarding reads it; it does not search for it (#396).
+#[derive(Debug, Clone)]
+pub struct RouteUpstream {
+    /// The identifier the route was configured with.
+    ///
+    /// Kept whether or not it resolved, because the access log, the counters
+    /// and the capacity key all name the upstream the route asked for — a
+    /// request that fails to resolve still has to say which upstream it
+    /// wanted.
+    id: String,
+    /// Position of that upstream in `config.upstreams`.
+    ///
+    /// `None` when no upstream carries the identifier. Validation refuses such
+    /// a configuration, so this is unreachable through the binary; it is
+    /// reachable from a [`config::ValidatedConfig`] assembled by hand, and
+    /// then the request is answered `500`, which is what the per-request
+    /// search answered on a miss. Not a fallback to some other upstream: that
+    /// would forward the request somewhere nobody configured.
+    index: Option<usize>,
+}
+
+impl RouteUpstream {
+    /// The identifier of the upstream this route was configured with.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// The route table, with every route's upstream already resolved.
+type Routes = routing::RouteTable<RouteUpstream>;
+
 /// Process-wide state shared by every request.
 ///
 /// Built once at startup from a validated configuration and one HTTP client.
-/// Cloning is cheap: the configuration is behind an [`Arc`], the route table
-/// holds no request state, and [`reqwest::Client`] is a handle.
+///
+/// Cloning is cheap because every field is a shared handle: the configuration,
+/// the route table, and the per-upstream executors are behind an [`Arc`],
+/// [`reqwest::Client`] is itself a handle, and [`capacity::Capacity`] shares
+/// its semaphores. This matters on the hot path — axum clones the state twice
+/// per request, once in `Handler::call` and once in the `State` extractor — so
+/// a field that owns a collection is copied twice for every request.
 #[derive(Debug, Clone)]
 pub struct AppState {
     config: Arc<config::ValidatedConfig>,
-    routes: routing::RouteTable,
+    routes: Arc<Routes>,
     upstream: forwarding::Upstream,
-    /// Executors for upstreams with their own trust roots, by upstream ID.
-    upstream_overrides: std::collections::HashMap<String, forwarding::Upstream>,
+    /// Executors for targets with their own trust roots, by upstream ID and
+    /// then by target URL.
+    ///
+    /// Keyed by target, not by upstream: `ca_file` is a per-target field, and a
+    /// client built from one target's roots must never be used to dial another
+    /// (see [`forwarding::clients_for_targets`]).
+    target_overrides: Arc<TargetExecutors>,
+    /// Round-robin cursors, one per upstream.
+    ///
+    /// Behind an [`Arc`] so every clone of the state shares the same cursors.
+    /// Cursors held by value would restart at zero on each of the two clones
+    /// axum makes per request, and every request would go to the first target.
+    ///
+    /// The compiler rules that out today rather than this comment: an atomic
+    /// counter is not [`Clone`], so neither is [`selection::Rotation`], and
+    /// deriving `Clone` for this struct fails without the `Arc`. Giving
+    /// `Rotation` a hand-written `Clone` would reopen the hole, which is the
+    /// reason the reasoning is written down.
+    rotation: Arc<selection::Rotation>,
     capacity: capacity::Capacity,
     counters: Arc<telemetry::counters::Counters>,
 }
@@ -72,12 +141,15 @@ impl AppState {
     /// Builds the state from a validated configuration and a shared client.
     ///
     /// The route table is derived here, once, so request handling never walks
-    /// the configuration.
+    /// the configuration — including each route's upstream reference, which is
+    /// resolved to a position in `config.upstreams` here rather than searched
+    /// for on every request.
     #[must_use]
     pub fn new(config: config::ValidatedConfig, client: reqwest::Client) -> Self {
         let header_timeout = config.timeouts.upstream_ttfb;
         let capacity = capacity::Capacity::new(&config.limits, &config.upstreams);
         let counters = Arc::new(telemetry::counters::Counters::new());
+        let rotation = Arc::new(selection::Rotation::for_upstreams(&config.upstreams));
         let routes = config
             .routes
             .iter()
@@ -89,18 +161,28 @@ impl AppState {
                     config::PathType::Prefix => routing::MatchType::Prefix,
                 },
                 strip_prefix: route.strip_prefix,
-                upstream: route.upstream.clone(),
+                // The scan that used to run per request runs here instead,
+                // once per configured route, over a list that never changes
+                // again.
+                upstream: RouteUpstream {
+                    id: route.upstream.clone(),
+                    index: config
+                        .upstreams
+                        .iter()
+                        .position(|upstream| upstream.id == route.upstream),
+                },
                 methods: route.methods.clone(),
             })
             .collect();
 
         Self {
             config: Arc::new(config),
-            routes: routing::RouteTable::new(routes),
+            routes: Arc::new(routing::RouteTable::with_upstreams(routes)),
             upstream: forwarding::Upstream::with_header_timeout(client, header_timeout),
-            upstream_overrides: std::collections::HashMap::new(),
+            target_overrides: Arc::new(TargetExecutors::new()),
             capacity,
             counters,
+            rotation,
         }
     }
 
@@ -108,6 +190,10 @@ impl AppState {
     /// configured `timeouts.upstream_ttfb`.
     ///
     /// Tests use this so a 504 case does not wait for the configured value.
+    ///
+    /// Production does not: startup builds state with [`AppState::new`] and
+    /// then [`AppState::with_target_clients`]. Anyone tracing the header
+    /// deadline through here is reading a path no deployment takes (#358).
     #[must_use]
     pub fn with_header_timeout(
         config: config::ValidatedConfig,
@@ -122,29 +208,48 @@ impl AppState {
         state
     }
 
-    /// Gives the named upstreams their own clients.
+    /// Gives the named targets their own clients.
     ///
-    /// An upstream with a `ca_file` trusts extra roots that no other upstream
-    /// may trust, so it needs a client of its own
-    /// ([`forwarding::clients_for_upstreams`]). The response-header deadline
-    /// and the retry counter stay shared.
+    /// A target with a `ca_file` trusts extra roots that nothing else may
+    /// trust, so it needs a client of its own
+    /// ([`forwarding::clients_for_targets`]). The map is keyed by upstream id
+    /// and then by target URL; the response-header deadline and the retry
+    /// counter stay shared.
     #[must_use]
-    pub fn with_upstream_clients(
-        mut self,
-        clients: std::collections::HashMap<String, reqwest::Client>,
-    ) -> Self {
-        self.upstream_overrides = clients
-            .into_iter()
-            .map(|(id, client)| (id, self.upstream.with_client(client)))
-            .collect();
+    pub fn with_target_clients(mut self, clients: forwarding::TargetClients) -> Self {
+        self.target_overrides = Arc::new(
+            clients
+                .into_iter()
+                .map(|(upstream_id, targets)| {
+                    let executors = targets
+                        .into_iter()
+                        .map(|(url, client)| (url, self.upstream.with_client(client)))
+                        .collect();
+                    (upstream_id, executors)
+                })
+                .collect(),
+        );
         self
     }
 
-    /// The executor for one upstream: its own when it has one, else the
-    /// shared one.
-    fn upstream_for(&self, upstream_id: &str) -> &forwarding::Upstream {
-        self.upstream_overrides
+    /// The executor for one target: its own when it has one, else the shared
+    /// one.
+    ///
+    /// A target with no `ca_file` falls back to the **shared** client, never to
+    /// a sibling target's. A sibling's client trusts roots configured for that
+    /// sibling, and [`tls::client_config_with`] adds them to the platform trust
+    /// store rather than replacing it, so dialling this target with it would
+    /// verify the target against roots its operator never configured. That is
+    /// the trust-scope hole #395 closed, and this fallback is where it would
+    /// reappear.
+    fn upstream_for(
+        &self,
+        upstream_id: &str,
+        target: &config::ValidatedTarget,
+    ) -> &forwarding::Upstream {
+        self.target_overrides
             .get(upstream_id)
+            .and_then(|targets| targets.get(target.url.as_str()))
             .unwrap_or(&self.upstream)
     }
 
@@ -174,14 +279,17 @@ impl AppState {
 
     /// Returns the immutable route table.
     #[must_use]
-    pub fn routes(&self) -> &routing::RouteTable {
+    pub fn routes(&self) -> &Routes {
         &self.routes
     }
 
-    /// Returns the shared upstream client.
-    #[must_use]
-    pub fn client(&self) -> &reqwest::Client {
-        self.upstream.client()
+    /// The upstream a matched route points at.
+    ///
+    /// A read at a position fixed when the state was built, not a search by
+    /// identifier. `None` only for a route whose identifier names no upstream,
+    /// which validation refuses and which the caller answers `500`.
+    fn upstream_of(&self, route: &RouteUpstream) -> Option<&config::ValidatedUpstream> {
+        self.config.upstreams.get(route.index?)
     }
 
     /// Returns the upstream executor, including its header deadline.
@@ -279,11 +387,9 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     let client =
         forwarding::build_client_with_connect_timeout(validated.timeouts.upstream_connect)?;
     let admin_address = validated.admin_address;
-    let upstream_clients = forwarding::clients_for_upstreams(
-        &validated.upstreams,
-        validated.timeouts.upstream_connect,
-    )?;
-    let state = AppState::new(validated, client).with_upstream_clients(upstream_clients);
+    let target_clients =
+        forwarding::clients_for_targets(&validated.upstreams, validated.timeouts.upstream_connect)?;
+    let state = AppState::new(validated, client).with_target_clients(target_clients);
 
     let address = state.config().address;
     let bound = TcpListener::bind(address)
@@ -351,18 +457,6 @@ pub async fn run(config_path: &Path) -> Result<(), StartupError> {
     signal.abort();
 
     result
-}
-
-/// Serves on a connection-limited listener until the process stops.
-///
-/// # Errors
-///
-/// Returns [`StartupError::Serve`] when the server stops with an I/O failure.
-pub async fn serve_limited(
-    listener: listener::LimitedListener,
-    state: AppState,
-) -> Result<(), StartupError> {
-    serve_limited_with_drain_timeout(listener, state, shutdown_signal(), DRAIN_TIMEOUT).await
 }
 
 /// Serves on a limited listener and bounds the drain after `shutdown`.
@@ -493,6 +587,15 @@ where
                 let tls = tls.clone();
 
                 connections.spawn(async move {
+                    // Counted below the TLS layer, because above it nothing
+                    // tells the write deadline that bytes are still moving:
+                    // see `idle::IdleTimeoutStream::watching_socket` and
+                    // ADR-0024. The plaintext path is wrapped on the same
+                    // terms, where the count is what the spike called progress
+                    // all along.
+                    let socket = idle::SocketProgress::new();
+                    let io = idle::CountingStream::new(io, socket.clone());
+
                     // The handshake runs here, in the connection's own task, so
                     // a slow one never delays the accept loop. It has the same
                     // deadline as a request head: a client can stall either.
@@ -556,7 +659,8 @@ where
                         .max_buf_size(max_header_bytes)
                         .max_headers(max_header_count);
 
-                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate);
+                    let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate)
+                        .watching_socket(socket);
                     // The stream is the only layer that sees bytes reach the
                     // socket, so it is where the floor is measured (#333).
                     let io = match stream_floor {
@@ -917,7 +1021,7 @@ async fn decide(
         }
         RouteMatch::Matched(route) => {
             let route_id = route.id.clone();
-            let upstream_id = route.upstream.clone();
+            let upstream_id = route.upstream.id().to_owned();
 
             // Rewriting happens after the one normalization, on the same value
             // the route was selected with.
@@ -955,7 +1059,7 @@ async fn decide(
                 path: &forwarded,
                 query: query.as_deref(),
                 route_id: &route_id,
-                upstream_id: &upstream_id,
+                upstream: &route.upstream,
                 peer,
                 request_id,
             };
@@ -1024,8 +1128,14 @@ fn is_host_and_port(value: &str) -> bool {
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_'))
     });
     // An empty port (`host:`) is allowed by the grammar and means the default.
-    let port_ok =
-        port.is_none_or(|port| port.len() <= 5 && port.bytes().all(|byte| byte.is_ascii_digit()));
+    // Digits are checked before the range so that `+80`, which `u16::from_str`
+    // would accept, stays refused; the range then rules out `65536` upwards,
+    // which five digits of length check cannot.
+    let port_ok = port.is_none_or(|port| {
+        port.len() <= 5
+            && port.bytes().all(|byte| byte.is_ascii_digit())
+            && (port.is_empty() || port.parse::<u16>().is_ok())
+    });
 
     host_ok && port_ok
 }
@@ -1049,6 +1159,20 @@ fn caused_by_body_limit(error: &reqwest::Error) -> bool {
 
 /// Returns `true` when the upstream request failed because the client's own
 /// body did: the client is gone, so this is not an upstream failure.
+fn caused_by_client_stall(error: &reqwest::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+
+    while let Some(current) = source {
+        if current.downcast_ref::<body::BodyStalled>().is_some() {
+            return true;
+        }
+        source = current.source();
+    }
+
+    false
+}
+
+/// True when the client went away while its request body was being read.
 fn caused_by_client_abort(error: &reqwest::Error) -> bool {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
 
@@ -1062,12 +1186,29 @@ fn caused_by_client_abort(error: &reqwest::Error) -> bool {
     false
 }
 
-/// True when the request has no `Transfer-Encoding`, or exactly `chunked`.
+/// True when the request has no `Transfer-Encoding`, or names only `chunked`.
 ///
 /// `gzip, chunked` names a coding the gateway cannot remove, and
 /// `chunked, chunked` a body chunked twice; the HTTP layer would decode one
 /// layer of either and pass the rest on as if it were the content. Two header
 /// lines are one list (RFC 9110 section 5.3), so they are refused as well.
+///
+/// Empty list elements are ignored rather than refused. RFC 9110 section
+/// 5.6.1.2 requires it -- "a recipient MUST parse and ignore a reasonable
+/// number of empty list elements" -- so `, chunked` is the same request as
+/// `chunked`. That section's own examples still make a list with *no*
+/// non-empty element invalid, so a bare `,` is refused.
+///
+/// The "reasonable number" the RFC asks for needs no explicit cap here: the
+/// request head is already bounded by `limits.max_header_bytes`, so the number
+/// of elements is bounded with it and the scan is linear in a bounded input.
+///
+/// Compliance is partial and the remainder is not this function's to give. A
+/// *trailing* empty element, as in `chunked,`, is refused before this runs:
+/// the HTTP layer requires the list to end in `chunked`, and a trailing empty
+/// element means it does not. `tests/framing_tests.rs` pins that boundary so a
+/// change in the HTTP layer's parsing is noticed here rather than in
+/// production.
 fn transfer_encoding_is_acceptable(headers: &axum::http::HeaderMap) -> bool {
     let mut values = headers
         .get_all(axum::http::header::TRANSFER_ENCODING)
@@ -1075,9 +1216,18 @@ fn transfer_encoding_is_acceptable(headers: &axum::http::HeaderMap) -> bool {
 
     match (values.next(), values.next()) {
         (None, _) => true,
-        (Some(value), None) => value
-            .to_str()
-            .is_ok_and(|coding| coding.trim().eq_ignore_ascii_case("chunked")),
+        (Some(value), None) => value.to_str().is_ok_and(|list| {
+            let mut codings = list
+                .split(',')
+                .map(str::trim)
+                .filter(|element| !element.is_empty());
+
+            match (codings.next(), codings.next()) {
+                (Some(only), None) => only.eq_ignore_ascii_case("chunked"),
+                // No non-empty element, or more than one coding.
+                _ => false,
+            }
+        }),
         (Some(_), Some(_)) => false,
     }
 }
@@ -1116,7 +1266,15 @@ fn is_idempotent(method: &Method) -> bool {
 /// True for the error class a stale pooled connection produces.
 ///
 /// A timeout is a slow upstream, a connect failure is an unreachable one, and
-/// neither is the race this retry exists for. ADR-0012 records the predicate.
+/// neither is the race *this* retry exists for. ADR-0012 records the predicate,
+/// and it still decides the only case that is retried against the **same**
+/// target.
+///
+/// A connect failure is handled separately and elsewhere: ADR-0022 lets it be
+/// tried once on a *different* target, which [`is_connect_failure`] selects.
+/// The two share one budget rather than adding up, so the exclusion of connect
+/// failures here is not a hole that predicate fills — it is the division of
+/// labour between them.
 fn is_retryable_stale(error: &forwarding::UpstreamError) -> bool {
     match error {
         forwarding::UpstreamError::Transport(error) => {
@@ -1126,13 +1284,45 @@ fn is_retryable_stale(error: &forwarding::UpstreamError) -> bool {
     }
 }
 
+/// True when the connection to the target was never established.
+///
+/// The failures ADR-0022 moves to another target. No request byte arrived, so
+/// the upstream cannot have acted on anything — which is what makes trying
+/// elsewhere safe, where replaying a request that timed out *after* the head
+/// was sent is not (ADR-0017).
+///
+/// Both halves of "never established" count. A refusal
+/// ([`forwarding::UpstreamError::Connect`]: refused, unresolved, or reset
+/// before send) is a host that answered "no". A connect timeout
+/// ([`forwarding::UpstreamError::ConnectTimeout`]) is a host that said nothing
+/// at all — a dead machine, or a firewall dropping `SYN`s — and that is the
+/// commoner shape of a target being down. Covering only the refusal would make
+/// fail-over miss most real outages. The price is that the worst case now costs
+/// two full `upstream_connect` budgets before the request is answered, which
+/// the ADR weighs and accepts: it is bounded, and operators set it.
+///
+/// Two neighbouring classes stay out. [`forwarding::UpstreamError::Timeout`] is
+/// the `upstream_ttfb` case: the target accepted the connection, so it holds
+/// the request head and may have acted on it — the boundary the ADR draws, and
+/// the one that only health checking can close.
+/// [`forwarding::UpstreamError::Tls`] is a handshake the target took part in,
+/// and `FailureClass` in [`forwarding`] already fixes TLS as never retried.
+fn is_connect_failure(error: &forwarding::UpstreamError) -> bool {
+    matches!(
+        error,
+        forwarding::UpstreamError::Connect(_) | forwarding::UpstreamError::ConnectTimeout(_)
+    )
+}
+
 /// What routing decided about a request, for [`forward`].
 #[derive(Debug, Clone, Copy)]
 struct Matched<'a> {
     path: &'a routing::NormalizedPath,
     query: Option<&'a str>,
     route_id: &'a str,
-    upstream_id: &'a str,
+    /// The route's upstream, already resolved: [`forward`] reads it rather
+    /// than looking one up by identifier.
+    upstream: &'a RouteUpstream,
     peer: IpAddr,
     request_id: &'a str,
 }
@@ -1152,27 +1342,37 @@ async fn forward(
         path,
         query,
         route_id,
-        upstream_id,
+        upstream: route_upstream,
         peer,
         request_id,
     } = *matched;
 
-    // Validation guarantees the reference resolves; treat a miss as internal.
-    let Some(upstream) = state
-        .config()
-        .upstreams
-        .iter()
-        .find(|candidate| candidate.id == upstream_id)
-    else {
+    let upstream_id = route_upstream.id();
+
+    // The position was resolved when the state was built, so this is a read
+    // and not a search. Validation guarantees the reference resolves; treat a
+    // miss as internal, exactly as the search did.
+    let Some(upstream) = state.upstream_of(route_upstream) else {
         return (
             GatewayError::Internal.response(request_id),
             "internal_error",
         );
     };
 
-    let target = match forwarding::build_upstream_uri(&upstream.url, path, query) {
-        Ok(target) => target,
-        Err(_) => return (GatewayError::BadRequest.response(request_id), "bad_request"),
+    // Rotation picks nothing only when the upstream has no targets, which
+    // validation prevents, or when it has no cursor, which cannot happen for an
+    // upstream resolved from the same configuration the cursors were built
+    // from. Treat either as internal, the same way an unresolvable upstream
+    // reference is treated above.
+    //
+    // This is still not the "no eligible target" case. That one is a 503, and
+    // nothing in 0.3.0 can make a target ineligible -- selection has no notion
+    // of health -- so it moved to 0.4.0 with the health machine (#405).
+    let Some(mut chosen) = state.rotation.choose(upstream) else {
+        return (
+            GatewayError::Internal.response(request_id),
+            "internal_error",
+        );
     };
 
     let (parts, body) = request.into_parts();
@@ -1182,26 +1382,46 @@ async fn forward(
     // A retry replays the request, so it needs both: nothing to re-send, and
     // a method that is safe to repeat (ADR-0017).
     let replayable = is_bodyless(&parts.headers) && is_idempotent(&parts.method);
-    let context = forwarding::ForwardContext {
-        target: &upstream.url,
-        peer,
-        trusted: state.config().trusts(peer),
-        preserve_host: upstream.preserve_host,
-        scheme: parts
-            .extensions
-            .get::<listener::Scheme>()
-            .copied()
-            .unwrap_or_default(),
+    let trusted = state.config().trusts(peer);
+    let scheme = parts
+        .extensions
+        .get::<listener::Scheme>()
+        .copied()
+        .unwrap_or_default();
+
+    // Everything that names the target: the request URI and the `Host` header.
+    // A fail-over to another target (ADR-0022) rebuilds both, which is why this
+    // is a closure and not two values computed once -- the second target must
+    // be addressed as itself, not as the one that refused the connection.
+    //
+    // `None` is the invalid-URI case, which the caller answers `400`. It cannot
+    // depend on which target was chosen (every target URL is validated and
+    // every path is normalized), so the first attempt deciding it for the
+    // request is not a judgement the fail-over revisits.
+    let prepare = |chosen: &selection::Chosen<'_>| -> Option<(axum::http::Uri, HeaderMap)> {
+        let uri = forwarding::build_upstream_uri(&chosen.target().url, path, query).ok()?;
+        let context = forwarding::ForwardContext {
+            target: &chosen.target().url,
+            peer,
+            trusted,
+            preserve_host: upstream.preserve_host,
+            scheme,
+        };
+        let mut filtered = forwarding::filter_request_headers(&parts.headers, &context);
+        // The upstream gets this request's ID and no other: an inbound value
+        // was either honoured (and is this ID) or was not trusted.
+        if let Ok(value) = HeaderValue::from_str(request_id) {
+            filtered.insert(request_id_header(), value);
+        }
+
+        Some((uri, filtered))
     };
-    let mut filtered = forwarding::filter_request_headers(&parts.headers, &context);
-    // The upstream gets this request's ID and no other: an inbound value was
-    // either honoured (and is this ID) or was not trusted.
-    if let Ok(value) = HeaderValue::from_str(request_id) {
-        filtered.insert(request_id_header(), value);
-    }
+
+    let Some((mut uri, mut filtered)) = prepare(&chosen) else {
+        return (GatewayError::BadRequest.response(request_id), "bad_request");
+    };
 
     let method = parts.method.clone();
-    let uri = target.clone();
     let max_body = state.config().limits.max_request_body;
     let mut pending_body = Some(body);
     let bytes_in = record
@@ -1210,10 +1430,13 @@ async fn forward(
         .unwrap_or_default();
     let dispatched = std::time::Instant::now();
 
-    let build = |body: Body| -> Result<reqwest::Request, GatewayError> {
+    let build = |uri: &axum::http::Uri,
+                 headers: &HeaderMap,
+                 body: Body|
+     -> Result<reqwest::Request, GatewayError> {
         let mut builder = Request::builder().method(method.clone()).uri(uri.clone());
         if let Some(slot) = builder.headers_mut() {
-            *slot = filtered.clone();
+            *slot = headers.clone();
         }
 
         let limited = body::limit_body(body, max_body, Arc::clone(&bytes_in));
@@ -1246,8 +1469,25 @@ async fn forward(
     let mut retried = false;
 
     let executed = loop {
+        // The chosen target goes on the access event and nowhere else. It is
+        // not a counter label: the number of targets is configuration, so
+        // labelling by target would make metric cardinality grow with the
+        // config file, which is what `Outcome::ALL` being a fixed array
+        // prevents.
+        //
+        // Recorded inside the loop, before each attempt, overwriting what the
+        // previous one wrote. #411 recorded it before dispatch so that a
+        // forward which fails still names the target it failed on; under
+        // fail-over that intent means re-recording rather than recording once.
+        // A request that succeeds then names the target that served it, and one
+        // that exhausts its attempts names the last target that failed -- in
+        // both cases the target the logged outcome belongs to (#399).
+        if let Some(record) = record.as_mut() {
+            record.selected(chosen.target().url.as_str());
+        }
+
         let attempt_body = pending_body.take().unwrap_or_else(Body::empty);
-        let request = match build(attempt_body) {
+        let request = match build(&uri, &filtered, attempt_body) {
             Ok(request) => request,
             Err(GatewayError::BadRequest) => {
                 return (GatewayError::BadRequest.response(request_id), "bad_request");
@@ -1260,11 +1500,50 @@ async fn forward(
             }
         };
 
-        match state.upstream_for(upstream_id).execute(request).await {
+        // The executor is chosen with the target, not with the upstream: the
+        // client that dials `chosen` carries `chosen`'s roots and no sibling's.
+        //
+        // Resolved here, inside the loop, against the target *this* attempt
+        // dials -- not once before it. A `ca_file` adds its roots to the
+        // platform trust store rather than replacing it
+        // ([`tls::client_config_with`]), so reusing the first target's executor
+        // after a fail-over would dial the second target with the first one's
+        // roots: the trust-scope hole #395 closed and #412 fixed by keying
+        // clients per target. Hoisting this out of the loop reopens it.
+        match state
+            .upstream_for(upstream_id, chosen.target())
+            .execute(request)
+            .await
+        {
             Ok(response) => break Ok((response, retried)),
             // At most one retry, only for a bodyless idempotent request that
             // failed before any response byte: see ADR-0012 and ADR-0017.
             Err(error) if !retried && replayable && is_retryable_stale(&error) => {
+                retried = true;
+                state.upstream().record_retry();
+                state.counters().record_retry();
+            }
+            // The same single attempt, spent on a different target instead of
+            // the same one (ADR-0022). `retried` is shared with the branch
+            // above on purpose: two targets do not buy two retries, so a
+            // request that has already been tried twice is answered.
+            //
+            // Nothing happens when the upstream has one target, which is what
+            // keeps the single-target gateway answering a refused connection
+            // exactly as it did before ADR-0022.
+            Err(error) if !retried && replayable && is_connect_failure(&error) => {
+                let Some(next) = chosen.failover() else {
+                    break Err(error);
+                };
+                // Report the connect failure rather than a `400` invented on
+                // the way to the second target: what happened to the request
+                // is that target A refused it.
+                let Some(prepared) = prepare(&next) else {
+                    break Err(error);
+                };
+
+                chosen = next;
+                (uri, filtered) = prepared;
                 retried = true;
                 state.upstream().record_retry();
                 state.counters().record_retry();
@@ -1289,10 +1568,48 @@ async fn forward(
             }
 
             let headers = forwarding::filter_response_headers(response.headers());
+
+            // A body that is already broken when the head arrives can still be
+            // answered, because the status is only fixed once this function
+            // returns a response. The HTTP layer has not flushed anything yet,
+            // so relaying a `200` and then failing leaves the client with no
+            // answer at all (#330).
+            //
+            // The stream is polled once with a waker that wakes nothing. An
+            // error sitting in the buffer -- which is where it is when the
+            // chunk shared a packet with the head -- is seen now, and a body
+            // whose first chunk has not arrived reads as `Pending` and is
+            // relayed unchanged. Nothing waits for a chunk, so a response that
+            // sends its head early and its first chunk much later, as a
+            // server-sent-events stream does, is not held back.
+            //
+            // `Pending` here leaves the no-op waker registered, which wakes
+            // nothing. That is safe because the stream is handed straight to
+            // the HTTP layer, whose first poll registers the real waker before
+            // anything can be missed.
+            let mut upstream_body = Box::pin(response.bytes_stream());
+            let mut peek = std::task::Context::from_waker(std::task::Waker::noop());
+            let (first, rest) =
+                match futures_core::Stream::poll_next(upstream_body.as_mut(), &mut peek) {
+                    std::task::Poll::Ready(Some(Err(_))) => {
+                        return (
+                            GatewayError::Upstream.response(request_id),
+                            "upstream_error",
+                        );
+                    }
+                    std::task::Poll::Ready(Some(chunk)) => (Some(chunk), Some(upstream_body)),
+                    // The body ended on the first poll: there is nothing to relay
+                    // and nothing left to poll.
+                    std::task::Poll::Ready(None) => (None, None),
+                    std::task::Poll::Pending => (None, Some(upstream_body)),
+                };
+
             // `read_idle` on the upstream side: a body that stops arriving is
             // cut, which releases the permits the stream owns.
-            let body =
-                idle::IdleStream::new(response.bytes_stream(), state.config().timeouts.read_idle);
+            let body = idle::IdleStream::new(
+                body::Prepended::new(first, rest),
+                state.config().timeouts.read_idle,
+            );
             let body = capacity::GuardedStream::new(body, guard);
 
             // The exchange is final only when this body ends, so the record
@@ -1335,6 +1652,13 @@ async fn forward(
             "payload_too_large",
         ),
         // The response is unlikely to be read; the outcome is what matters.
+        // A stall and an abort both answer 400 and are told apart only here:
+        // one means `read_idle` is tighter than the clients, the other means
+        // the client or the network went away (#322).
+        Err(forwarding::UpstreamError::Transport(error)) if caused_by_client_stall(&error) => (
+            GatewayError::BadRequest.response(request_id),
+            "client_timeout",
+        ),
         Err(forwarding::UpstreamError::Transport(error)) if caused_by_client_abort(&error) => (
             GatewayError::BadRequest.response(request_id),
             "client_abort",
@@ -1371,7 +1695,8 @@ mod tests {
         AppState, StartupError, generate_request_id, is_host_and_port, is_identifier, run,
     };
     use crate::config::{
-        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+        Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget,
+        ValidatedUpstream,
     };
 
     const VALID: &str = r#"
@@ -1442,11 +1767,13 @@ path = "/api/users"
             tls: None,
             upstreams: vec![ValidatedUpstream {
                 id: "users".to_owned(),
-                url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                targets: vec![ValidatedTarget {
+                    url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                    ca: None,
+                }],
                 preserve_host: false,
                 max_in_flight: None,
                 queue_wait: std::time::Duration::ZERO,
-                ca: None,
             }],
             routes: vec![ValidatedRoute {
                 id: "users-api".to_owned(),
@@ -1472,6 +1799,61 @@ path = "/api/users"
         assert!(state.routes().route_for("/other").is_none());
         assert_eq!(state.config().address.to_string(), "127.0.0.1:8080");
         assert_eq!(state.config().upstreams[0].id, "users");
+    }
+
+    #[test]
+    fn a_route_carries_the_upstream_it_names_already_resolved() {
+        // Two upstreams, with the route naming the second one: a resolution
+        // that always landed on the first position would pass against the
+        // single-upstream fixture and fail here.
+        let mut config = validated();
+        config.upstreams.insert(
+            0,
+            ValidatedUpstream {
+                id: "other".to_owned(),
+                targets: vec![ValidatedTarget {
+                    url: url::Url::parse("http://127.0.0.1:3002").expect("the test URL parses"),
+                    ca: None,
+                }],
+                preserve_host: false,
+                max_in_flight: None,
+                queue_wait: std::time::Duration::ZERO,
+            },
+        );
+        let state = AppState::new(config, client());
+
+        let route = state
+            .routes()
+            .route_for("/api/users")
+            .expect("the route matches");
+
+        assert_eq!(route.upstream.id(), "users");
+        assert_eq!(
+            state
+                .upstream_of(&route.upstream)
+                .map(|upstream| upstream.id.as_str()),
+            Some("users"),
+            "the route must reach its own upstream, not whichever one is first"
+        );
+    }
+
+    #[test]
+    fn a_route_naming_no_upstream_resolves_to_nothing() {
+        // Validation refuses this configuration; building state from one
+        // assembled by hand must neither panic nor quietly pick another
+        // upstream. The request path turns the `None` into a 500, which
+        // `a_route_with_a_missing_upstream_is_500` covers end to end.
+        let mut config = validated();
+        config.routes[0].upstream = "absent".to_owned();
+        let state = AppState::new(config, client());
+
+        let route = state
+            .routes()
+            .route_for("/api/users")
+            .expect("the route matches");
+
+        assert_eq!(route.upstream.id(), "absent");
+        assert!(state.upstream_of(&route.upstream).is_none());
     }
 
     #[test]
@@ -1550,7 +1932,15 @@ path = "/api/users"
         // Pointer equality proves the configuration was not duplicated: both
         // handles dereference to the same `Arc` target.
         assert!(std::ptr::eq(state.config(), clone.config()));
-        assert_eq!(clone.routes().len(), state.routes().len());
+
+        // The route table must be shared, not copied. Comparing lengths would
+        // pass for a deep copy, which is what this assertion is here to rule
+        // out: axum clones the state twice per request, so a copied table is
+        // two allocations of every route on the hot path.
+        assert!(
+            std::ptr::eq(state.routes(), clone.routes()),
+            "cloning the state must share the route table, not duplicate it"
+        );
     }
 
     /// Installing the handlers must neither panic nor resolve on its own: the
@@ -1633,6 +2023,9 @@ path = "/api/users"
             "[::1]:8080",
             "[2001:db8::1]:443",
             "example.com:",
+            // The highest port there is. The boundary is asserted from both
+            // sides so a range check cannot be off by one.
+            "example.com:65535",
         ] {
             assert!(is_host_and_port(valid), "{valid:?} must be accepted");
         }
@@ -1652,6 +2045,12 @@ path = "/api/users"
             "example.com/path",
             "example.com:port",
             "example.com:123456",
+            // Five digits, so the length check accepts them; they are still
+            // not ports. `example.com:123456` above is caught by the length
+            // check alone, which is why it never exercised the range.
+            "example.com:65536",
+            "example.com:99999",
+            "localhost:99999",
             ":8080",
             "[::1",
             "[::1]x",

@@ -6,7 +6,7 @@ use std::time::Duration;
 use connduit::AppState;
 use connduit::admin::{AdminState, Readiness};
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use connduit::telemetry::counters::Counters;
 use tokio::net::TcpListener;
@@ -100,11 +100,13 @@ fn config() -> ValidatedConfig {
         admin_address: "127.0.0.1:0".parse().expect("the admin address parses"),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
-            url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+            targets: vec![ValidatedTarget {
+                url: url::Url::parse("http://127.0.0.1:3001").expect("the test URL parses"),
+                ca: None,
+            }],
             preserve_host: false,
             max_in_flight: None,
             queue_wait: Duration::ZERO,
-            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

@@ -11,6 +11,13 @@
 //!
 //! This module is pure: no I/O, no allocation per lookup, and no method
 //! awareness. Method policy is applied by the caller.
+//!
+//! What a route points at is the caller's type, not this module's: [`Route`]
+//! is generic over it and nothing here reads it. That is what lets the gateway
+//! store an upstream it has already resolved — matching stays a comparison of
+//! paths, and the request path gets a handle rather than an identifier it has
+//! to look up (#396). The parameter defaults to [`String`], the configured
+//! upstream id, so a caller that only needs matching can ignore it.
 
 use http::Method;
 
@@ -62,8 +69,14 @@ pub enum MatchType {
 }
 
 /// One configured route, without any request-specific state.
+///
+/// `U` is whatever the route points at. Matching reads `path` and
+/// `match_type` only, so this module never inspects it and the caller decides
+/// what it holds: the configured upstream id by default, or — as the gateway
+/// does — a handle resolved once when the state was built, so that forwarding
+/// never searches for an upstream per request.
 #[derive(Debug, Clone)]
-pub struct Route {
+pub struct Route<U = String> {
     /// Stable identifier from the configuration.
     pub id: String,
     /// Absolute path, matched at a segment boundary or exactly.
@@ -72,13 +85,14 @@ pub struct Route {
     pub match_type: MatchType,
     /// Whether the matched prefix is removed before forwarding.
     pub strip_prefix: bool,
-    /// Identifier of the upstream that serves this route.
-    pub upstream: String,
+    /// The upstream that serves this route: its configured identifier, or
+    /// whatever the caller resolved that identifier to.
+    pub upstream: U,
     /// Methods this route accepts. Never empty for a validated route.
     pub methods: Vec<Method>,
 }
 
-impl Route {
+impl<U> Route<U> {
     /// Returns `true` when `method` is explicitly allowed by this route.
     ///
     /// The comparison is exact. `HEAD` and `OPTIONS` are never implied by
@@ -94,9 +108,9 @@ impl Route {
 /// The caller maps this to a response: `404` for [`RouteMatch::NotFound`], `405`
 /// with the `Allow` header for [`RouteMatch::MethodNotAllowed`].
 #[derive(Debug)]
-pub enum RouteMatch<'a> {
+pub enum RouteMatch<'a, U = String> {
     /// The path matched and the method is allowed.
-    Matched(&'a Route),
+    Matched(&'a Route<U>),
     /// No route prefix matched the path.
     NotFound,
     /// The path matched but the method is not allowed.
@@ -104,7 +118,7 @@ pub enum RouteMatch<'a> {
     /// `allow` holds exactly the configured methods, for the `Allow` header.
     MethodNotAllowed {
         /// The route whose prefix matched.
-        route: &'a Route,
+        route: &'a Route<U>,
         /// Methods the route accepts, in configuration order.
         allow: &'a [Method],
     },
@@ -116,18 +130,34 @@ pub enum RouteMatch<'a> {
 /// is a linear scan over a short, pre-sorted list. Duplicate prefixes are
 /// impossible here because configuration validation rejects them.
 #[derive(Debug, Clone)]
-pub struct RouteTable {
-    routes: Vec<Route>,
+pub struct RouteTable<U = String> {
+    routes: Vec<Route<U>>,
 }
 
 impl RouteTable {
-    /// Builds a table from validated routes.
+    /// Builds a table from validated routes that carry their upstream's
+    /// configured identifier.
+    ///
+    /// This is the only constructor that fixes what a route points at, which
+    /// is what lets `RouteTable::new(Vec::new())` compile: with the type
+    /// parameter otherwise unconstrained, an empty table would have no way to
+    /// say what its routes would have pointed at. Resolved upstreams go
+    /// through [`RouteTable::with_upstreams`], the same split `HashMap` makes
+    /// between `new` and `with_hasher`.
+    #[must_use]
+    pub fn new(routes: Vec<Route>) -> Self {
+        Self::with_upstreams(routes)
+    }
+}
+
+impl<U> RouteTable<U> {
+    /// Builds a table from validated routes pointing at anything.
     ///
     /// Routes are sorted by descending prefix length, so the first match found
     /// by a linear scan is the longest one. The sort is stable, so equal lengths
     /// keep their input order; validation guarantees equal lengths cannot occur.
     #[must_use]
-    pub fn new(mut routes: Vec<Route>) -> Self {
+    pub fn with_upstreams(mut routes: Vec<Route<U>>) -> Self {
         // Descending length, so the first match found is the longest one.
         routes.sort_by_key(|route| std::cmp::Reverse(route.path.len()));
         Self { routes }
@@ -139,7 +169,7 @@ impl RouteTable {
     /// every prefix route, even a longer one; among prefixes the longest wins.
     /// Returns `None` when no route matches, which the caller maps to `404`.
     #[must_use]
-    pub fn route_for(&self, path: &str) -> Option<&Route> {
+    pub fn route_for(&self, path: &str) -> Option<&Route<U>> {
         // Exact first: `/a` and `/a/` are different paths, and an exact route
         // is a stronger statement than any prefix.
         if let Some(route) = self
@@ -165,7 +195,7 @@ impl RouteTable {
     /// A path match with a disallowed method is [`RouteMatch::MethodNotAllowed`],
     /// never `NotFound`: the path exists, the method does not.
     #[must_use]
-    pub fn resolve(&self, path: &NormalizedPath, method: &Method) -> RouteMatch<'_> {
+    pub fn resolve(&self, path: &NormalizedPath, method: &Method) -> RouteMatch<'_, U> {
         match self.route_for(path.as_str()) {
             None => RouteMatch::NotFound,
             Some(route) if route.allows(method) => RouteMatch::Matched(route),

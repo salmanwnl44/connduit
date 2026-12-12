@@ -43,6 +43,44 @@ impl fmt::Display for BodyAborted {
 
 impl std::error::Error for BodyAborted {}
 
+/// The client stopped sending its request body for longer than `read_idle`.
+///
+/// Kept apart from [`BodyAborted`] because the two have opposite remedies. A
+/// stall usually means `read_idle` is tighter than the clients in front of the
+/// gateway, which is a tuning problem; an abort is the client or the network.
+/// Both were logged `client_abort` until #322, so an operator could not tell
+/// which they had.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BodyStalled;
+
+impl fmt::Display for BodyStalled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "client stopped sending the request body")
+    }
+}
+
+impl std::error::Error for BodyStalled {}
+
+/// True when an idle bound produced this error.
+///
+/// The idle wrappers report an `io::Error` of kind `TimedOut`, which arrives
+/// here wrapped by hyper and axum, so the whole chain is walked.
+fn caused_by_idle_timeout(error: &axum::Error) -> bool {
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+
+    while let Some(current) = source {
+        if current
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::TimedOut)
+        {
+            return true;
+        }
+        source = current.source();
+    }
+
+    false
+}
+
 /// Wraps `body` so it fails once more than `max` bytes have been produced.
 ///
 /// Every byte passed on is added to `forwarded`, for the access event.
@@ -93,17 +131,69 @@ where
                 this.forwarded.fetch_add(length, Ordering::Relaxed);
                 Poll::Ready(Some(Ok(chunk)))
             }
-            // The client went away or sent a malformed body. This must stay an
-            // error: a clean end would complete the upstream request.
-            Poll::Ready(Some(Err(_))) => {
+            // The client went away, stalled, or sent a malformed body. This
+            // must stay an error: a clean end would complete the upstream
+            // request. Which of the three it was is kept, because the cause is
+            // what an operator acts on.
+            Poll::Ready(Some(Err(error))) => {
                 this.finished = true;
-                Poll::Ready(Some(Err(BodyAborted.into())))
+                if caused_by_idle_timeout(&error) {
+                    Poll::Ready(Some(Err(BodyStalled.into())))
+                } else {
+                    Poll::Ready(Some(Err(BodyAborted.into())))
+                }
             }
             Poll::Ready(None) => {
                 this.finished = true;
                 Poll::Ready(None)
             }
             Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// A stream whose first item was already taken, put back in front of it.
+///
+/// The gateway polls an upstream response body once before it commits to a
+/// status, so that a body already known to be broken is answered rather than
+/// relayed (#330). Whatever that poll produced has to go back to the stream,
+/// which is what this does.
+///
+/// `inner` is `None` when that poll ended the stream, so a finished stream is
+/// never polled again.
+#[derive(Debug)]
+pub struct Prepended<S, I> {
+    first: Option<I>,
+    inner: Option<Pin<Box<S>>>,
+}
+
+impl<S, I> Prepended<S, I> {
+    /// Puts `first`, if any, in front of `inner`.
+    #[must_use]
+    pub fn new(first: Option<I>, inner: Option<Pin<Box<S>>>) -> Self {
+        Self { first, inner }
+    }
+}
+
+// The boxed stream is already pinned; the buffered item is plain state.
+impl<S, I> Unpin for Prepended<S, I> {}
+
+impl<S, I> Stream for Prepended<S, I>
+where
+    S: Stream<Item = I>,
+{
+    type Item = I;
+
+    fn poll_next(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<I>> {
+        let this = self.get_mut();
+
+        if let Some(first) = this.first.take() {
+            return Poll::Ready(Some(first));
+        }
+
+        match this.inner.as_mut() {
+            Some(inner) => inner.as_mut().poll_next(context),
+            None => Poll::Ready(None),
         }
     }
 }

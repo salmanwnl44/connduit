@@ -16,8 +16,9 @@ publish = ["crates-io"]
 
 # The crate ships the source, the tests, and the documents a user of the library
 # or the binary needs. Repository-only material (CI, engineering docs, the npm
-# launcher, the fuzz crate, the frozen specification pack) stays out of the
-# tarball: it is published with the repository, not with the crate.
+# launcher, the fuzz crate, the performance harness, the frozen specification
+# pack) stays out of the tarball: it is published with the repository, not with
+# the crate.
 exclude = [
     ".github/",
     ".githooks/",
@@ -26,6 +27,7 @@ exclude = [
     "examples/",
     "fuzz/",
     "npm/",
+    "scripts/",
     "versions/",
     "Dockerfile",
     ".dockerignore",

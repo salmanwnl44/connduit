@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use connduit::AppState;
 use connduit::config::{
-    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedUpstream,
+    Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget, ValidatedUpstream,
 };
 use http::Method;
 use rustls::pki_types::CertificateDer;
@@ -74,11 +74,13 @@ fn config(upstream: &str, identity: &Identity, client_header: Duration) -> Valid
         limits: Limits::default(),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
-            url: url::Url::parse(upstream).expect("the upstream URL parses"),
+            targets: vec![ValidatedTarget {
+                url: url::Url::parse(upstream).expect("the upstream URL parses"),
+                ca: None,
+            }],
             preserve_host: false,
             max_in_flight: None,
             queue_wait: Duration::ZERO,
-            ca: None,
         }],
         routes: vec![ValidatedRoute {
             id: "users-api".to_owned(),

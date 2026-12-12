@@ -29,7 +29,19 @@ The exact exporters are an open decision in `ARCHITECTURE.md`. The field contrac
 - One JSON object per line to stdout. No multi-line messages.
 - UTC timestamps in RFC 3339 with milliseconds.
 - Stable field names; do not rename fields casually.
-- `level`, `timestamp`, `target`, `message`, `request_id`, `route_id`, `upstream_id`, `status`, `duration_ms`, `error_code`.
+- `level`, `timestamp`, `target`, `message`, `request_id`, `route_id`, `upstream_id`, `upstream_target`, `status`, `duration_ms`, `error_code`.
+
+`upstream_target` is the origin URL of the target that selection chose for the
+request, and `-` where no target was chosen. It is a log field and never a
+metric label; see section 3.3. `target` is the emitting module, which is why
+the selected target is not called that.
+
+A request that failed over to another target (ADR-0022) names **one** target,
+the one the reported outcome belongs to: the target that served it when the
+second attempt succeeded, and the target of the last attempt when both failed.
+It is not a list, and the target it failed over *from* is not reported. Use
+`retries_total` and the `forwarded_after_retry` outcome to see that a second
+attempt happened at all.
 
 ### 2.2 Levels
 
@@ -68,6 +80,7 @@ The exact exporters are an open decision in `ARCHITECTURE.md`. The field contrac
   "request_id": "01J...",
   "route_id": "api-v1",
   "upstream_id": "api-primary",
+  "upstream_target": "http://127.0.0.1:3001/",
   "phase": "ttfb",
   "duration_ms": 3001,
   "error_code": "UPSTREAM_TTFB_TIMEOUT"
@@ -105,6 +118,11 @@ The exact exporters are an open decision in `ARCHITECTURE.md`. The field contrac
 ### 3.3 Cardinality rules
 
 - Never label by raw path, user ID, IP address, header value, or request ID.
+- Never label by **upstream target**. The number of targets is configuration,
+  so a per-target label makes cardinality grow with the config file. The
+  chosen target is reported in the access log (`upstream_target`), which is
+  per request and already unbounded; the counters stay a fixed array of
+  outcomes.
 - Cap the number of routes and upstreams; reject configuration that exceeds the cap.
 - Use histograms with explicit buckets tuned to the SLO, not default buckets.
 - Aggregate high-cardinality dimensions in logs, not metrics.
