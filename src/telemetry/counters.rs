@@ -47,11 +47,18 @@ pub enum Outcome {
     PayloadTooLarge,
     /// A protocol upgrade was requested.
     NotImplemented,
+    /// The client stopped sending its request body past `read_idle`.
+    ///
+    /// Appended rather than placed beside [`Outcome::ClientAbort`], which
+    /// would read better, because `Outcome::index` is the discriminant and
+    /// `ALL` fixes the order the snapshot reports. Inserting would renumber
+    /// every counter after it.
+    ClientTimeout,
 }
 
 impl Outcome {
     /// Every variant, in a fixed order. This is the whole cardinality.
-    pub const ALL: [Outcome; 16] = [
+    pub const ALL: [Outcome; 17] = [
         Outcome::Forwarded,
         Outcome::ForwardedAfterRetry,
         Outcome::ClientAbort,
@@ -68,6 +75,7 @@ impl Outcome {
         Outcome::CapacityExceeded,
         Outcome::PayloadTooLarge,
         Outcome::NotImplemented,
+        Outcome::ClientTimeout,
     ];
 
     /// The stable log outcome this counter tracks.
@@ -90,6 +98,7 @@ impl Outcome {
             Outcome::CapacityExceeded => "capacity_exceeded",
             Outcome::PayloadTooLarge => "payload_too_large",
             Outcome::NotImplemented => "not_implemented",
+            Outcome::ClientTimeout => "client_timeout",
         }
     }
 

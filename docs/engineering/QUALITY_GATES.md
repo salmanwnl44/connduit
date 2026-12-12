@@ -29,7 +29,15 @@ Run locally before committing:
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items --locked
 ```
+
+The last command is the one G1 runs as its `docs` job, and it is listed here
+because a public item's documentation may not link to a private one -- a
+mistake that renders correctly in an editor and fails only under
+`-D warnings`. `--document-private-items` is what makes it bite: without that
+flag rustdoc cannot resolve the private target at all, reports something
+weaker, and the failure does not reproduce locally.
 
 The repository includes a fast hook at `.githooks/pre-commit`. Enable it with `git config core.hooksPath .githooks`. The hook is a convenience, not a substitute for CI.
 

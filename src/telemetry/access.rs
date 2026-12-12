@@ -37,6 +37,18 @@ pub(crate) struct RequestRecord {
     /// The route and upstream, once routing has chosen them.
     route_id: Option<String>,
     upstream_id: Option<String>,
+    /// The target selection chose, once it has.
+    ///
+    /// This field is the whole of where the chosen target is reported. It is
+    /// deliberately absent from [`Counters`]: a target is an address out of the
+    /// configuration, so a per-target counter label would make metric
+    /// cardinality depend on how many targets an operator wrote down.
+    /// [`Outcome::ALL`] is a fixed array so that cannot happen
+    /// (`docs/engineering/OBSERVABILITY.md` section 3.3, and the v0.1.0 pack's
+    /// `DESIGN.md` section 13.2, which restricts labels to route ID, upstream
+    /// ID, and status class). The access event is per request and already
+    /// carries unbounded values, so a per-target dimension belongs here.
+    target: Option<String>,
     finished: bool,
 }
 
@@ -72,6 +84,7 @@ impl RequestRecord {
             bytes_in: Arc::new(AtomicU64::new(0)),
             route_id: None,
             upstream_id: None,
+            target: None,
             finished: false,
         }
     }
@@ -80,6 +93,19 @@ impl RequestRecord {
     pub(crate) fn routed(&mut self, route_id: &str, upstream_id: &str) {
         self.route_id = Some(route_id.to_owned());
         self.upstream_id = Some(upstream_id.to_owned());
+    }
+
+    /// Remembers which target selection chose for this request.
+    ///
+    /// Called once, before the request is dispatched, so every ending names
+    /// the target it was using: a connect failure, a missed deadline, and a
+    /// client that leaves mid-body all report it. The target is kept on the
+    /// record rather than passed through [`Ending`] because selection happens
+    /// inside the forwarding path, below the point where the ending is
+    /// decided, and because the same value has to reach the forwarded-body
+    /// ending, which is emitted from [`RecordedStream`] much later.
+    pub(crate) fn selected(&mut self, target: &str) {
+        self.target = Some(target.to_owned());
     }
 
     /// A shared counter for request-body bytes forwarded upstream.
@@ -91,6 +117,12 @@ impl RequestRecord {
     ///
     /// The path is deliberately absent: it can carry tokens, and the route
     /// identifier is the stable, bounded label.
+    ///
+    /// The chosen target is not part of [`Ending`]: it comes from whatever
+    /// [`selected`] recorded, so a request that never got as far as selection
+    /// reports `-` rather than making every caller supply a placeholder.
+    ///
+    /// [`selected`]: RequestRecord::selected
     pub(crate) fn finish(mut self, ending: &Ending<'_>) {
         self.finished = true;
         self.emit(
@@ -120,6 +152,10 @@ impl RequestRecord {
             request_id = %self.request_id,
             route_id = %route_id,
             upstream_id = %upstream_id,
+            // `-` where no target was chosen, the same way `route_id` reports a
+            // request that never routed. The name is not `target`, which the
+            // subscriber already uses for the emitting module.
+            upstream_target = self.target.as_deref().unwrap_or("-"),
             method = %self.method,
             status = status,
             duration_ms = millis(self.started.elapsed()),
@@ -267,7 +303,7 @@ mod tests {
     use http::{Method, StatusCode};
 
     use super::{Exchange, RecordedStream, RequestRecord};
-    use crate::telemetry::counters::Counters;
+    use crate::telemetry::counters::{Counters, Outcome};
 
     /// A stream over fixed items, so each ending can be staged exactly.
     struct Items(VecDeque<Result<Bytes, &'static str>>);
@@ -340,6 +376,39 @@ mod tests {
         drop(record);
 
         assert_eq!(counted(&counters, "client_abort"), 1);
+    }
+
+    /// The chosen target is a log field and not a counter dimension, so
+    /// recording one must leave the counters exactly as they were: the same
+    /// fixed list of outcome series, one of them incremented.
+    #[test]
+    fn a_recorded_target_adds_no_counter_series() {
+        let counters = Arc::new(Counters::new());
+        let mut record = RequestRecord::new(
+            "req-1".to_owned(),
+            Method::GET,
+            Instant::now(),
+            Arc::clone(&counters),
+        );
+        record.routed("route", "upstream");
+        record.selected("http://a.test/");
+
+        record.finish(&super::Ending {
+            route_id: "route",
+            upstream_id: "upstream",
+            status: StatusCode::OK,
+            outcome: "forwarded",
+            bytes_out: 0,
+            upstream_ttfb: None,
+        });
+
+        let snapshot = counters.snapshot();
+        assert_eq!(
+            snapshot.outcomes.len(),
+            Outcome::ALL.len(),
+            "the outcome list is the whole cardinality"
+        );
+        assert_eq!(counted(&counters, "forwarded"), 1);
     }
 
     #[test]

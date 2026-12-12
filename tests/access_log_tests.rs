@@ -1,4 +1,9 @@
-//! The access event's timing fields.
+//! The access event's measured fields: the timings, and the chosen target.
+//!
+//! What these fields have in common is that they are only as good as their
+//! values. A field whose value never changes is emitted, covered, and useless,
+//! so every assertion here reads the value out of the line as an operator's
+//! log pipeline would.
 //!
 //! `duration_ms` and `upstream_ttfb_ms` are the only numbers in the event that
 //! say how long anything took, and until this file nothing in the suite read
@@ -91,6 +96,11 @@ fn capture() -> Capture {
 }
 
 fn config(upstream: &str) -> ValidatedConfig {
+    config_with(&[upstream.to_owned()])
+}
+
+/// One upstream with every URL in `targets`, behind the `/api` route.
+fn config_with(targets: &[String]) -> ValidatedConfig {
     ValidatedConfig {
         address: "127.0.0.1:0".parse().expect("the test address parses"),
         trusted_proxies: Vec::new(),
@@ -102,10 +112,13 @@ fn config(upstream: &str) -> ValidatedConfig {
         limits: Limits::default(),
         upstreams: vec![ValidatedUpstream {
             id: "users".to_owned(),
-            targets: vec![ValidatedTarget {
-                url: url::Url::parse(upstream).expect("the test URL parses"),
-                ca: None,
-            }],
+            targets: targets
+                .iter()
+                .map(|target| ValidatedTarget {
+                    url: url::Url::parse(target).expect("the test URL parses"),
+                    ca: None,
+                })
+                .collect(),
             preserve_host: false,
             max_in_flight: None,
             queue_wait: Duration::ZERO,
@@ -179,6 +192,129 @@ fn millis_field(line: &str, field: &str) -> u64 {
         .and_then(|fields| fields.get(field))
         .and_then(serde_json::Value::as_u64)
         .unwrap_or_else(|| panic!("{field} must be a number in: {line}"))
+}
+
+/// One string field of an event, as the operator's log pipeline would read it.
+fn text_field(line: &str, field: &str) -> String {
+    let value: serde_json::Value =
+        serde_json::from_str(line).unwrap_or_else(|error| panic!("line is not JSON ({error})"));
+
+    value
+        .get("fields")
+        .and_then(|fields| fields.get(field))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("{field} must be a string in: {line}"))
+        .to_owned()
+}
+
+/// Sends one `GET /api/users`, reads its body, and returns its access event.
+async fn forwarded_event(capture: &Capture, address: SocketAddr) -> String {
+    let response = client()
+        .get(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 200);
+    let id = request_id_of(&response);
+    // A forwarded exchange is final when its body ends.
+    let _ = response.bytes().await.expect("the body arrives");
+
+    event_for_id(capture, &id).await
+}
+
+/// With two targets in rotation, two requests must name *different* targets.
+///
+/// Presence is not the property. A field hardcoded to the first target, or one
+/// that reported the upstream's whole target list, would satisfy "the event
+/// carries the chosen target" and would answer none of the questions rotation
+/// creates -- the first of which is whether errors come from one target or all
+/// of them. So this asserts the sequence, in the order rotation hands the
+/// targets out, which is the same standard `tests/selection_tests.rs` applies
+/// to selection itself.
+#[tokio::test]
+async fn consecutive_requests_name_the_target_that_served_each_one() {
+    let capture = capture();
+    let first = MockUpstream::builder().body("first").start();
+    let second = MockUpstream::builder().body("second").start();
+    let targets = [first.url(), second.url()];
+    let address = start(config_with(&targets)).await;
+
+    let first_line = forwarded_event(&capture, address).await;
+    let second_line = forwarded_event(&capture, address).await;
+    let logged = [
+        text_field(&first_line, "upstream_target"),
+        text_field(&second_line, "upstream_target"),
+    ];
+
+    assert_ne!(
+        logged[0], logged[1],
+        "two requests over two targets must name two targets, got {logged:?}"
+    );
+    // The URLs are compared as the gateway holds them: parsing normalizes an
+    // origin to a trailing slash, which the mock's address does not carry.
+    let expected: Vec<String> = targets
+        .iter()
+        .map(|target| {
+            url::Url::parse(target)
+                .expect("the test URL parses")
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        logged.to_vec(),
+        expected,
+        "the events must name the targets in rotation order"
+    );
+    // Both backends served exactly one request, so the log is not just
+    // internally consistent -- it matches which backend actually answered.
+    assert_eq!(first.requests().len(), 1, "the first target served one");
+    assert_eq!(second.requests().len(), 1, "the second target served one");
+}
+
+/// The target is a log field and no counter's label.
+///
+/// The mistake this guards against is the natural one: the outcome counters
+/// exist, a target looks like another dimension of them, and labelling by
+/// target makes `/stats` grow with the configuration. `Outcome::ALL` is a
+/// fixed array, so the only way to add a per-target series is to change the
+/// shape of the snapshot -- which this asserts has not happened after requests
+/// have gone to two different targets.
+#[tokio::test]
+async fn serving_two_targets_adds_no_counter_series() {
+    let capture = capture();
+    let first = MockUpstream::builder().body("first").start();
+    let second = MockUpstream::builder().body("second").start();
+    let targets = [first.url(), second.url()];
+    let state = AppState::new(config_with(&targets), client());
+    let observer = state.clone();
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a proxy port");
+    let address = listener.local_addr().expect("read the address");
+    tokio::spawn(connduit::serve(listener, state));
+
+    let first_line = forwarded_event(&capture, address).await;
+    let second_line = forwarded_event(&capture, address).await;
+    assert_ne!(
+        text_field(&first_line, "upstream_target"),
+        text_field(&second_line, "upstream_target"),
+        "the two requests must have gone to different targets for this to mean anything"
+    );
+
+    let snapshot = observer.counters().snapshot();
+    assert_eq!(
+        snapshot.outcomes.len(),
+        connduit::telemetry::counters::Outcome::ALL.len(),
+        "the outcome list is the whole of the counters' cardinality"
+    );
+    let serialized = serde_json::to_string(&snapshot).expect("the snapshot serializes");
+    for target in &targets {
+        assert!(
+            !serialized.contains(target.as_str()),
+            "a target reached the counters: {serialized}"
+        );
+    }
 }
 
 /// The two timing fields must carry the real elapsed times, not a constant that

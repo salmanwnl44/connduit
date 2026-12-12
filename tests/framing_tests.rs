@@ -318,7 +318,17 @@ async fn a_transfer_encoding_list_with_another_coding_is_rejected() {
 async fn chunked_alone_is_accepted_in_any_case_and_with_padding() {
     let address = start().await;
 
-    for coding in ["Transfer-Encoding: Chunked", "Transfer-Encoding:\tchunked "] {
+    for coding in [
+        "Transfer-Encoding: Chunked",
+        "Transfer-Encoding:\tchunked ",
+        // A leading or interior empty list element is ignored, not refused:
+        // RFC 9110 section 5.6.1.2 requires a recipient to parse and ignore
+        // them, so each of these is the same request as `chunked` alone
+        // (#364). A *trailing* empty element is a separate case; see
+        // `a_trailing_empty_element_is_refused_by_the_http_layer`.
+        "Transfer-Encoding: , chunked",
+        "Transfer-Encoding: ,,chunked",
+    ] {
         let request = format!(
             "POST /api/users HTTP/1.1\r\nHost: t\r\n{coding}\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
         );
@@ -534,6 +544,28 @@ async fn trace_is_answered_405_whether_or_not_a_route_matches() {
     }
 }
 
+/// #330, item 3: a port outside the valid range was accepted and handed to the
+/// backend as `X-Forwarded-Host`.
+///
+/// The route's upstream has nothing listening, so a forwarded request answers
+/// `502`. Asserting `400` therefore proves the request was refused at the head
+/// rather than attempted — a weaker assertion could not tell the two apart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_host_with_an_out_of_range_port_is_refused() {
+    let address = start().await;
+
+    let status = raw(
+        address,
+        b"GET /api/users HTTP/1.1\r\nHost: localhost:99999\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+
+    assert!(
+        status.contains("400"),
+        "a port above 65535 is not a port, so the request must be refused \
+         before it is forwarded, got: {status}"
+    );
+}
 /// One response read from a connection that is left open.
 struct Response {
     /// The status line and headers, as received.
@@ -693,5 +725,67 @@ async fn a_connection_survives_a_transfer_coding_refusal() {
              reasoning needs amending. Head was: {head}",
             head = response.head
         ),
+    }
+}
+
+/// A list with no non-empty element is still invalid.
+///
+/// RFC 9110 section 5.6.1.2 requires empty list elements to be ignored, and
+/// #364 made the gateway do that. The same section's examples keep `","` and
+/// `",   ,"` invalid, because at least one non-empty element is required. So
+/// ignoring empty elements must not slide into accepting a list that names no
+/// coding at all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_encoding_of_only_empty_elements_is_rejected() {
+    let address = start().await;
+
+    for coding in [
+        "Transfer-Encoding: ,",
+        "Transfer-Encoding: , ,",
+        "Transfer-Encoding:  ",
+    ] {
+        let request = format!(
+            "POST /api/users HTTP/1.1\r\nHost: t\r\n{coding}\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        );
+        let status = raw_owned(address, request.into_bytes()).await;
+
+        assert!(
+            status.contains("400"),
+            "a list naming no coding must be refused; {coding} got: {status}"
+        );
+    }
+}
+
+/// A trailing empty element is refused, and the gateway cannot change that.
+///
+/// RFC 9110 section 5.6.1.2's MUST covers this case too: `chunked,` should be
+/// read as `chunked`. It is not, because the HTTP layer requires the coding
+/// list to *end* in `chunked` and a trailing empty element means it does not,
+/// so the request is refused before `transfer_encoding_is_acceptable` ever
+/// runs. #364 closed the leading and interior cases, which are the gateway's
+/// to decide; this one sits in the dependency.
+///
+/// The test pins the behaviour rather than endorsing it, so that if the HTTP
+/// layer's parsing changes the divergence is noticed here instead of in
+/// production. The discriminator is the status: accepted framing reaches
+/// routing and comes back `405`, because the route allows only `GET`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_trailing_empty_element_is_refused_by_the_http_layer() {
+    let address = start().await;
+
+    for coding in [
+        "Transfer-Encoding: chunked,",
+        "Transfer-Encoding: chunked, ",
+        "Transfer-Encoding: , chunked ,",
+    ] {
+        let request = format!(
+            "POST /api/users HTTP/1.1\r\nHost: t\r\n{coding}\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n"
+        );
+        let status = raw_owned(address, request.into_bytes()).await;
+
+        assert!(
+            status.contains("400"),
+            "a trailing empty element is refused by the HTTP layer; {coding} got: {status}"
+        );
     }
 }

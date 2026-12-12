@@ -89,6 +89,7 @@ or has been abandoned.
 | `request_id` | also returned as `X-Request-Id` |
 | `route_id` | matched route, or `-` |
 | `upstream_id` | upstream selected for the request, also when the forward failed; `-` when none was selected |
+| `upstream_target` | the target that upstream's rotation chose, as an origin URL, also when the forward failed; `-` when no target was chosen. It is the only place the target is reported: no counter is labelled by target, because the number of targets is configuration and `/stats` has a fixed shape. With several targets behind one upstream, this field is what tells you whether errors come from one target or all of them — group the failing lines by it |
 | `method`, `status` | what happened; for an aborted stream, the status already sent. `499` with `client_abort` means the connection ended before the gateway had a response: the client left, or an idle deadline closed the connection. It is a log value only; nothing was sent |
 | `duration_ms` | the whole exchange, including the response body |
 | `upstream_ttfb_ms` | dispatch to upstream response headers; absent unless forwarded |
@@ -148,7 +149,7 @@ bytes (`src/idle.rs`):
 | Situation | Bound | Log outcome |
 |---|---|---|
 | A write to the client makes no progress | `write_idle`, then the connection is aborted | `client_abort` |
-| The client stalls while sending a request body the gateway is reading | `read_idle` | the request fails before a response |
+| The client stalls while sending a request body the gateway is reading | `read_idle` | `client_timeout`, answered `400` |
 | A request with a body waits for a capacity slot or an upstream connection | `queue_wait`, `upstream_connect`; `read_idle` does not run until the body is read | `capacity_exceeded`, `upstream_connect`, `upstream_connect_timeout` |
 | The upstream stops sending a response body | `read_idle` between chunks, then the client connection is aborted | `upstream_abort` |
 | A keep-alive connection waits for its next request | closed after `read_idle` | none |
@@ -156,6 +157,13 @@ bytes (`src/idle.rs`):
 
 An upstream that stops reading a request body is covered by the last row until
 it answers, and by the response rows afterwards.
+
+"Makes no progress" in the first row means **the socket accepted no bytes**,
+counted below the TLS layer (ADR-0024). It does not mean the client read them:
+a client that stops reading absorbs one kernel send buffer, plus one 64 KiB TLS
+buffer on a `tls` listener, and is cut one `write_idle` period after the socket
+stops accepting. Size `write_idle` for the slowest client you intend to serve,
+not for the fastest detection of a stalled one.
 
 ### TLS
 
@@ -250,6 +258,12 @@ The connection limit is validated against `max(detected RLIMIT_NOFILE, 4096) -
 1. Confirm the process limit: the startup log reports `max_connections`.
 2. Raise the unit's `LimitNOFILE` before raising `limits.max_connections`.
 3. Restart; the validation will accept the new pair if the budget allows it.
+
+The limit to size against is `max_connections + max_in_flight + 32`: the
+validated budget covers the accepted connections only, and a forwarded request
+also holds an upstream connection. Adding a target to an upstream does not
+raise that figure — see "Sizing with several targets" in
+`docs/operations/CONFIG_VALIDATION.md`.
 
 ### 7.5 Log drops
 

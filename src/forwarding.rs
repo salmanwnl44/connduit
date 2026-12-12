@@ -7,8 +7,6 @@
 use http::Uri;
 use reqwest::Client;
 use std::net::IpAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use url::Url;
 
 use http::header::{
@@ -16,6 +14,8 @@ use http::header::{
     TRANSFER_ENCODING, UPGRADE, VIA,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// The response-header deadline [`Upstream::new`] uses when the caller has no
@@ -92,12 +92,6 @@ impl Upstream {
         }
     }
 
-    /// Returns the shared client.
-    #[must_use]
-    pub fn client(&self) -> &Client {
-        &self.client
-    }
-
     /// Records that the one retry a request is allowed was attempted.
     ///
     /// Either kind: the stale-connection retry against the same target
@@ -110,9 +104,34 @@ impl Upstream {
     }
 
     /// Returns how many retries this process has attempted.
+    ///
+    /// This is how `tests/retry_tests.rs` proves ADR-0012's contract: that a
+    /// replayable request retries exactly once and that a request with a body,
+    /// or a non-idempotent method, retries not at all. Those assertions need a
+    /// count rather than a status, because both a retried success and an
+    /// un-retried success answer `200`.
+    ///
+    /// It is deliberately not the operator-visible number. That one is
+    /// `retries_total` in [`crate::telemetry::counters`], which is what
+    /// `/stats` reports; this counter exists so a test can read the decision
+    /// directly instead of inferring it (#358).
     #[must_use]
     pub fn retries(&self) -> u64 {
         self.retries.load(Ordering::Relaxed)
+    }
+
+    /// Returns the shared client.
+    ///
+    /// Public for one caller: [`crate::AppState::with_header_timeout`] rebuilds
+    /// the executor around this client. That constructor is test-only, so this
+    /// accessor is the whole of its production use -- which is why a mutation
+    /// that replaces it with a default `reqwest::Client` survives the suite
+    /// (#358). A default client has no redirect policy, no proxy exclusion and
+    /// no configured trust, so the mutant is alarming and unkillable; it is
+    /// recorded here rather than re-triaged on every run.
+    #[must_use]
+    pub fn client(&self) -> &Client {
+        &self.client
     }
 
     /// Executes the request and returns the response once its headers arrive.
@@ -261,37 +280,52 @@ pub fn build_client_with_roots(
         .build()?)
 }
 
-/// Builds one client for every upstream that has its own trust roots.
+/// Clients for the targets that carry their own trust roots, keyed by upstream
+/// id and then by target URL.
+pub type TargetClients =
+    std::collections::HashMap<String, std::collections::HashMap<String, Client>>;
+
+/// Builds one client for every target that has its own trust roots.
 ///
-/// An upstream's `ca_file` must be trusted for that upstream only, so it
-/// cannot share the default client. Upstreams without one are absent from the
-/// map and use the default client.
+/// A target's `ca_file` must be trusted when dialling that target and nowhere
+/// else, so the key is the target and not its upstream. The inner key is the
+/// target URL, which is the target's identity within its upstream: validation
+/// refuses two targets of one upstream naming the same origin, and the reload
+/// fingerprint is keyed on the same value.
+///
+/// # Why a target without a `ca_file` is absent from the map
+///
+/// Such a target must use the *shared* client.
+/// [`crate::tls::client_config_with`] **adds** a `ca_file`'s roots to the
+/// platform set rather than replacing it, so dialling a target with a sibling
+/// target's client would verify it against roots its operator never configured.
+/// Absence from this map is what makes the fallback the shared client, and it
+/// also means no second connection pool is built for a target that needs
+/// nothing beyond the platform roots.
 ///
 /// # Errors
 ///
 /// Returns [`ClientError`] when a client cannot be built.
-pub fn clients_for_upstreams(
+pub fn clients_for_targets(
     upstreams: &[crate::config::ValidatedUpstream],
     connect_timeout: Duration,
-) -> Result<std::collections::HashMap<String, Client>, ClientError> {
-    upstreams
-        .iter()
-        // One client per upstream, built from its first target's roots. While
-        // an upstream carries a single target this is exactly the old
-        // behaviour; keying clients per distinct trust configuration is a
-        // separate change, because `ca_file` is a per-target field and one
-        // client per upstream cannot honour two different sets of roots.
-        .filter_map(|upstream| {
-            let target = upstream.targets.first()?;
-            Some((upstream, target.ca.as_ref()?))
-        })
-        .map(|(upstream, roots)| {
-            Ok((
-                upstream.id.clone(),
+) -> Result<TargetClients, ClientError> {
+    let mut clients = TargetClients::new();
+
+    for upstream in upstreams {
+        for target in &upstream.targets {
+            let Some(roots) = target.ca.as_ref() else {
+                continue;
+            };
+
+            clients.entry(upstream.id.clone()).or_default().insert(
+                target.url.as_str().to_owned(),
                 build_client_with_roots(connect_timeout, Some(roots))?,
-            ))
-        })
-        .collect()
+            );
+        }
+    }
+
+    Ok(clients)
 }
 
 /// Combines a configured origin with a normalized request path and query.
@@ -467,9 +501,14 @@ fn forwarded() -> HeaderName {
 /// inbound `Host`; then sets the upstream `Host`, generates forwarding
 /// metadata, and appends `Via`.
 ///
-/// Inbound `Forwarded` and `X-Forwarded-*` values are overwritten unless the
-/// peer is a trusted proxy, because an untrusted client must not be able to
-/// claim an identity or a protocol it did not use.
+/// Inbound `Forwarded` and `X-Forwarded-*` values are overwritten or removed
+/// unless the peer is a trusted proxy, because an untrusted client must not be
+/// able to claim an identity or a protocol it did not use. The same applies to
+/// the conventional address headers in `CONVENTIONAL_ADDRESS_HEADERS`.
+///
+/// `Via` is appended to rather than replaced, whatever the peer: see
+/// `with_forwarded` for why, and note that an untrusted client's `Via` entries
+/// are unverified.
 #[must_use]
 pub fn filter_request_headers(headers: &HeaderMap, context: &ForwardContext<'_>) -> HeaderMap {
     let mut filtered = filter(headers, true);
@@ -491,8 +530,58 @@ pub fn filter_request_headers(headers: &HeaderMap, context: &ForwardContext<'_>)
     filtered
 }
 
+/// Client-address headers that are conventions rather than standards.
+///
+/// A backend may read any of these as the client address, so an untrusted
+/// client that sets one can claim an address it does not have. They are not a
+/// complete list of such conventions and cannot be: that is why
+/// `HTTP_CONTRACT.md` also states that a backend must not trust an address
+/// header the gateway does not set itself.
+const CONVENTIONAL_ADDRESS_HEADERS: [&str; 3] = ["x-real-ip", "true-client-ip", "x-client-ip"];
+
+/// True for a header name that carries forwarding metadata a client supplied.
+///
+/// Underscores are folded to hyphens before matching, because the two
+/// spellings are the same claim to some upstreams. CGI and FastCGI map a
+/// header name to an environment variable by upper-casing it and replacing
+/// `-` with `_`, so `X-Forwarded-For` and `X_Forwarded_For` both arrive as
+/// `HTTP_X_FORWARDED_FOR` -- a PHP or CGI backend cannot tell them apart.
+/// Matching only the hyphenated spelling would leave the underscore one to
+/// pass through and be read as the real thing.
+fn is_supplied_forwarding_metadata(name: &str) -> bool {
+    let normalised = name.replace('_', "-");
+
+    normalised.starts_with("x-forwarded-")
+        || normalised == "forwarded"
+        || CONVENTIONAL_ADDRESS_HEADERS
+            .iter()
+            .any(|known| *known == normalised)
+}
+
 /// Rewrites the forwarding metadata from what this hop actually observed.
 fn with_forwarded(filtered: &mut HeaderMap, incoming: &HeaderMap, context: &ForwardContext<'_>) {
+    // An untrusted client must not be able to supply forwarding metadata the
+    // gateway does not set itself (GHSA-rjmc-4vp8-37w5). The whole
+    // `x-forwarded-` prefix goes rather than a list of names, so
+    // `X-Forwarded-Port`, `X-Forwarded-Server` and any convention nobody
+    // enumerated are covered by the shape instead of by enumeration. The three
+    // the gateway does set are re-inserted below from what this hop observed.
+    //
+    // `Via` is deliberately not removed here: RFC 9110 defines it, an
+    // intermediary is expected to append its own entry, and a client that is
+    // itself a proxy may legitimately send one. An untrusted client's entries
+    // are therefore unverified, which `HTTP_CONTRACT.md` records.
+    if !context.trusted {
+        let supplied: Vec<_> = filtered
+            .keys()
+            .filter(|name| is_supplied_forwarding_metadata(name.as_str()))
+            .cloned()
+            .collect();
+        for name in supplied {
+            filtered.remove(&name);
+        }
+    }
+
     // A trusted proxy's existing list is extended; anything else starts fresh.
     let inherited = if context.trusted {
         incoming
