@@ -98,10 +98,27 @@ TLS failure means the TCP connection was established and the peer took part in
 the handshake, so it is not a target that was never reached; `FailureClass` in
 `src/forwarding.rs` already fixes TLS as answered `502` and never retried, and
 this decision does not change that. A certificate that does not verify is a
-configuration or trust problem that another target of the same upstream is
-likely to share, so trying elsewhere would spend an attempt to fail the same way
-— and under the rule that targets of one upstream must agree on `ca_file`
-(#395), the trust configuration genuinely is shared.
+configuration or trust problem, and spending the one attempt elsewhere to fail
+the same way buys nothing that is worth the latency.
+
+**Each attempt is dialled with its own target's trust, and this is load-bearing
+here rather than incidental.** Targets of one upstream are *not* required to
+agree on `ca_file`: a target's bundle applies when that target is dialled and
+to nothing else, and two targets of one upstream may name different bundles or
+one bundle and none (#395, #426). The validation rule that once required
+agreement is gone, so this decision cannot lean on it. What replaces it is
+#412: the upstream HTTP clients are keyed per target, and `AppState::upstream_for`
+takes the target as well as the upstream id. Because fail-over changes the
+target in the middle of one request, the executor is resolved *inside* the retry
+loop, for whichever target the current attempt dials — never once before it.
+`tls::client_config_with` **adds** a bundle's roots to the platform trust store
+rather than replacing it, so an executor resolved for target A and reused after
+a fail-over would verify target B against roots B's operator never configured.
+That is the trust-widening hole #395 closed, and a resolution hoisted out of the
+loop is how this decision would reopen it. `a_failover_dials_the_second_target_with_its_own_roots`
+in `tests/tls_upstream_tests.rs` pins it: two targets with mutually unverifiable
+bundles, the first refusing the connection, and the second answering `200` only
+because it was dialled with its own roots.
 
 ## Consequences
 
@@ -138,6 +155,15 @@ likely to share, so trying elsewhere would spend an attempt to fail the same way
   as well as a stale-connection retry, so neither any longer implies that an
   upstream is closing pooled connections. `docs/operations/RUNBOOK.md` says so
   where an operator reads the counter.
+- **The access event's `upstream_target` names one target: the one the reported
+  outcome belongs to** (#399, #411). The field is recorded before each attempt
+  and overwritten, so a request that failed over names the target that served
+  it and a request that exhausted its attempts names the target of the last
+  one — which is also the attempt whose failure class became the answer, per
+  the bullet above. It is not a list, and the target that was failed over
+  *from* is not reported; `retries_total` and `forwarded_after_retry` are what
+  say a second attempt happened. Recording it once before the first attempt
+  would make a successful fail-over name a target that never saw the request.
 - No divergence from the design is recorded, because there is none. This
   implements a subset of DESIGN:277-279, which groups retries around "target
   selection, connection" without distinguishing how a connection failed.

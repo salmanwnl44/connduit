@@ -555,6 +555,74 @@ async fn a_target_without_a_ca_file_does_not_inherit_a_siblings_roots() {
     assert_eq!(counted(&state, "upstream_tls"), 1);
 }
 
+/// A fail-over dials the second target with the **second** target's roots.
+///
+/// This is the trust claim the cross-target fail-over of ADR-0022 rests on.
+/// Fail-over switches the target in the middle of one request, so the executor
+/// has to be resolved again for the attempt that actually dials -- `#412` keyed
+/// the clients per target, and resolving once before the retry loop would undo
+/// that for exactly this path.
+///
+/// The two targets carry *different* trust: target 1 names its own bundle,
+/// target 2 names another, and neither bundle verifies the other's certificate.
+/// Target 1 refuses the connection, so nothing is sent there and the request
+/// moves to target 2. Dialled with target 1's client -- whose roots were added
+/// to the platform trust store rather than replacing it -- target 2's
+/// certificate is unknown and the answer is `502 upstream_tls`. The `200` here
+/// is therefore only reachable if the second attempt used the second target's
+/// own roots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failover_dials_the_second_target_with_its_own_roots() {
+    // Started only for its bundle: this backend is never dialled, because the
+    // first target's address is one nothing answers on. Its `ca_file` is a
+    // trust anchor unrelated to the second target's, which is the whole point.
+    let other_roots = TlsUpstream::start("failover-roots", "localhost", "never").await;
+    let second = TlsUpstream::start("failover-second", "localhost", "second").await;
+    let second_url = second.url();
+    // Port 1 is privileged: no test can bind it and none can be handed it, so
+    // the connection is refused rather than answered by something else. This is
+    // the convention `tests/failover_tests.rs` uses for the same purpose.
+    let refused = "https://localhost:1/".to_owned();
+
+    let (gateway, state) = start(config(
+        vec![upstream_with_targets(
+            "failover",
+            &[
+                (&refused, Some(&other_roots.ca_file)),
+                (&second_url, Some(&second.ca_file)),
+            ],
+        )],
+        vec![route("failover-api", "/api", "failover")],
+    ))
+    .await;
+
+    let response = get(gateway, "/api/users").await;
+
+    assert_eq!(
+        response.status(),
+        200,
+        "the fail-over must dial target 2 with target 2's roots, not target 1's"
+    );
+    assert_eq!(response.text().await.expect("the body arrives"), "second");
+    assert_eq!(second.served(), 1);
+    assert_eq!(
+        counted(&state, "upstream_tls"),
+        0,
+        "a handshake refused here means the second target was dialled with the \
+         first target's trust configuration"
+    );
+    assert_eq!(
+        state.upstream().retries(),
+        1,
+        "the fail-over spends exactly the one attempt ADR-0022 allows"
+    );
+    assert_eq!(
+        other_roots.served(),
+        0,
+        "the backend that lent its bundle must never be reached"
+    );
+}
+
 /// A target that names no `ca_file` gets no client, and so no pool, of its own.
 ///
 /// It needs nothing beyond the platform roots, so a second connection pool
