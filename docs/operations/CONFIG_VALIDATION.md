@@ -210,6 +210,16 @@ Setting it:
   resolution is one write buffer. Do not read `min_response_rate` as the only
   bound on a slow reader; `write_idle` remains the backstop, and a deployment
   that sets the floor should still set a `write_idle` it is willing to wait.
+- **A `write_idle` below twenty seconds takes the attribution, not the
+  protection.** The earliest the floor can cut is two windows, so with
+  `timeouts.write_idle` under `2 x 10 s` a client that stops dead is cut by
+  the deadline first and logged `client_abort`, never `client_too_slow`. The
+  floor still does its own job in that configuration — a client taking a few
+  bytes every few seconds resets the deadline for ever while the window
+  accrues, and that is the case the floor exists for — but `client_too_slow`
+  stops being the signal for a client that goes silent. The shipped default,
+  `write_idle = "30s"`, is above the threshold. If you tighten it below twenty
+  seconds, read `client_abort` as covering both.
 - The 10-second window is an engineering assumption: long enough to ride out a
   congestion-window dip or a retransmit. If healthy clients are being cut, it
   is the first thing to re-examine, and ADR-0023 says to supersede the decision

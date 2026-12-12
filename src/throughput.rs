@@ -574,6 +574,73 @@ mod tests {
         );
     }
 
+    /// The two bounds as `serve` installs them, and which one fires first.
+    ///
+    /// Production builds one stream carrying both: the socket counter the
+    /// write deadline reads (ADR-0024, #415) and this floor. The other tests
+    /// here set both idle bounds to [`LONG`] so that only the floor can cut,
+    /// which deliberately removes that race; this one runs it, with the
+    /// shipped `write_idle` default of 30 s and a socket counter that stops
+    /// advancing because the client has stopped reading.
+    ///
+    /// The floor must win. It cuts at `WINDOW * 2`, a third sooner, so the
+    /// request is logged `client_too_slow` and not `client_abort` -- which is
+    /// the whole operational point of the new outcome.
+    ///
+    /// Set `write_idle` below `WINDOW * 2` and the deadline wins this case
+    /// instead: measured here at 15 s, the cut arrives with `was_cut()` false
+    /// and the request is logged `client_abort`, so the floor is invisible on
+    /// a client that stops dead. It still catches the client it exists for --
+    /// one taking a few bytes every few seconds resets the deadline for ever
+    /// while the window accrues -- so this is an attribution limit, not an
+    /// inert feature, and `CONFIG_VALIDATION.md` says so.
+    #[tokio::test(start_paused = true)]
+    async fn the_floor_cuts_before_the_shipped_write_idle_does() {
+        const WRITE_IDLE: Duration = Duration::from_secs(30);
+
+        let reading = Arc::new(AtomicBool::new(true));
+        let floor = ResponseFloor::new();
+        // No byte is ever credited to the counter: a client that has stopped
+        // reading stops the socket accepting, which is what #415 measured.
+        let mut stream = IdleTimeoutStream::new(
+            BurstThenStall::new(&reading),
+            LONG,
+            WRITE_IDLE,
+            ReadIdleGate::new(),
+        )
+        .watching_socket(crate::idle::SocketProgress::new())
+        .with_rate_floor(RATE, floor.clone());
+        assert!(
+            stream.meters_throughput(),
+            "a configured rate must reach the stream even with the socket watch on it"
+        );
+        floor.response_started();
+
+        write_frame(&mut stream, &vec![b'x'; 64 * 1024])
+            .await
+            .expect("the burst is taken");
+
+        reading.store(false, Ordering::Release);
+        let started = Instant::now();
+        let error = write_until_cut(&mut stream).await;
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            floor.was_cut(),
+            "the floor must reach this client before write_idle does, or the \
+             cut is logged client_abort and the floor is invisible"
+        );
+        assert_eq!(
+            started.elapsed(),
+            WINDOW * 2,
+            "the grace window, then the first window the client fails"
+        );
+        assert!(
+            started.elapsed() < WRITE_IDLE,
+            "the floor is only the reported cause while it is the earlier one"
+        );
+    }
+
     /// The exit criterion's second clause: a client idle while the gateway owes
     /// it nothing is not cut.
     ///

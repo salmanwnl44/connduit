@@ -182,6 +182,12 @@ setting means the floor is now catching real clients: compare it with
 `client_abort` before and after, and lower the rate rather than widening the
 window, which is not configurable.
 
+A `write_idle` under twenty seconds -- two windows, the earliest the floor can
+cut -- means a client that stops dead is cut by the deadline and logged
+`client_abort`, so `client_too_slow` stays at zero while the floor is on and
+working on slower-than-floor clients. The shipped default is `30s`, above the
+threshold. If yours is tighter, read `client_abort` as covering both.
+
 ### TLS
 
 A listener with a `[listeners.tls]` table terminates TLS; see
