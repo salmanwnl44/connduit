@@ -199,7 +199,7 @@ Every alert must be actionable, owned, and linked to a runbook section.
 | Retry spike | Retries > 1% of requests for 10 min | Ticket | Check stale connection churn |
 | Config reload failure | Any failure | Ticket | Validate config; previous snapshot remains active |
 | Certificate expiry | < 14 days | Ticket | Rotate certificate |
-| Slow-client cuts | `client_too_slow` > 0.1% of requests for 10 min | Ticket | The response throughput floor is cutting real clients: compare with `client_abort`, then lower `limits.min_response_rate`. The 10 s window is fixed (ADR-0023) |
+| Slow-client cuts | `client_too_slow` > 0.1% of requests for 10 min | Ticket | The response throughput floor is cutting real clients: compare with `client_abort`, then lower `limits.min_response_rate`. The 10 s window is fixed (ADR-0023), and what it counts is bytes the socket accepted, below TLS (ADR-0025) |
 | Cost anomaly (AI tooling) | > 150% of daily budget | Ticket | See `docs/llmops/OBSERVABILITY_AND_COST.md` |
 
 Alerts must include a link to the runbook, the affected SLO, and the dashboard panel.

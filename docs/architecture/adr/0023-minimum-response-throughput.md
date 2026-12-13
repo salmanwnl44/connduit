@@ -1,6 +1,7 @@
 # ADR-0023: Slow-client protection measures response throughput over a tumbling window
 
 **Status:** accepted
+**Superseded in part by:** [ADR-0025](0025-the-throughput-floor-credits-socket-bytes.md) — decision clause 2 and its Validation item only, from #416. Everything else below stands.
 **Date:** 2026-12-10
 **Issue:** #407 (M04-03), D12 in `docs/implementation/v0.3.0/WORK_BREAKDOWN.md`
 **Relates to:** #333 (the write deadline clears on a flush), #322 (`client_timeout`), ADR-0021 (milestone structure)
@@ -85,6 +86,13 @@ Specifically:
    allowance carries forward.
 2. **Bytes are counted where they are flushed to the socket,** not where
    plaintext is accepted by the TLS layer.
+   **Superseded by [ADR-0025](0025-the-throughput-floor-credits-socket-bytes.md),
+   from #415's measurement: over TLS no flush completes while a response is
+   streaming, so this clause would have credited zero bytes for every window of
+   a transfer that delivered 15 MB to a healthy client.** The floor is credited
+   by the socket byte counter of ADR-0024 instead. The second half of the
+   sentence — not where plaintext is accepted — is unchanged, and is the half
+   #333 established.
 3. **The requirement applies only while the gateway owes the client bytes.** Not
    on an idle keep-alive connection, and not while waiting for the upstream.
 4. **One knob.** `W` is documented, not configured.
@@ -179,7 +187,9 @@ Specifically:
   this ADR is unverified.
 - A client idle while the gateway owes it nothing is not cut.
 - A test over TLS proves bytes are counted after the socket takes them, not when
-  the TLS layer accepts plaintext.
+  the TLS layer accepts plaintext. (Superseded in its measurement point by
+  ADR-0025: the test stands, and what it pins is the socket counter rather than
+  a completed flush.)
 - `min_response_rate = 0` adds no per-write bookkeeping, shown by inspection or
   benchmark.
 - The 10-second window is an assumption. If a real deployment reports healthy

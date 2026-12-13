@@ -173,6 +173,7 @@ the other bound. ADR-0023 records the decision and the prior art behind it.
 | Default | `0`, meaning off. No deployment changes behaviour on upgrade |
 | Window | fixed at **10 seconds**, documented and not configurable |
 | First window | **exempt**: a response whose first bytes are few or slow is never cut for it |
+| Measured on | bytes the socket accepted, counted below the TLS layer (ADR-0024, ADR-0025) |
 | Scope | global; there is no per-route override |
 | On failure | the connection is cut and the request is logged `client_too_slow`. No status is sent: the response head has gone already |
 
@@ -187,27 +188,42 @@ How it is measured:
   gateway is holding bytes this client will not take. It does not run between
   requests on a keep-alive connection, and time the gateway spends waiting for
   the upstream is not charged to the client.
-- **Bytes count where the socket takes them,** not where the TLS layer accepts
-  plaintext. Above TLS a write that reports success means the plaintext was
-  buffered; `tokio-rustls` documents exactly that. Only a flush that completes
-  proves the socket took the bytes, so that is where they are counted (#333).
+- **Bytes count where the socket accepted them,** not where the TLS layer
+  accepts plaintext and not where a flush completes. Above TLS a write that
+  reports success means the plaintext was buffered; `tokio-rustls` documents
+  exactly that (#333). A completed flush does prove the socket took what was
+  written -- but over TLS **no flush completes at all while a response is
+  streaming**, so crediting one would have counted zero bytes for every window
+  of every TLS response (#415). The floor is credited from the socket byte
+  counter kept below the TLS layer, which is the counter the write deadline
+  reads (ADR-0024, ADR-0025).
+- **The count is bytes on the wire, not body bytes.** TLS record headers and
+  MACs are counted with the payload, measured at about 0.1% above the body, so
+  a floor measured here is marginally generous. That is far inside any rate an
+  operator would set.
+- **Socket acceptance is not delivery.** The counter says the operating system
+  took the bytes, not that the client read them, so a client that stops reading
+  still has one kernel send buffer plus one 64 KiB TLS buffer accepted on its
+  behalf -- 256,397 bytes on Windows loopback -- before the counter stops
+  advancing. That one-off start-up overrun lands in the response's exempt first
+  window, and nothing carries forward out of a window, so it cannot buy a later
+  one.
 
 Setting it:
 
 - The floor is only as good as the estimate of your slowest legitimate client.
   Start at an order of magnitude below it; `0` is what makes the feature safe
   to ship, not a value picked from a table.
-- Bytes are credited when a flush completes, so at a window boundary up to one
-  write buffer (`limits.max_header_bytes`, 16 KiB by default) can be in flight
-  and uncounted. A client within that margin of the floor may be cut at a
-  window edge, which is another reason to set the floor well below the slowest
-  client you intend to keep.
+- Nothing lags at a window boundary: what the socket took is credited on the
+  poll that took it. The generosity is at the other end -- the start-up
+  overrun above, one socket buffer's worth of bytes a client is credited with
+  before it has read any of them -- which is another reason to set the floor
+  well below the slowest client you intend to keep rather than just under it.
 - The floor governs the response **body** while the gateway is streaming it.
-  It stops judging when that body ends, so the last buffer's worth of a
-  response -- again up to `limits.max_header_bytes` -- can still be at the
-  socket, unmetered. `write_idle` covers that tail, as it covers any write
-  that makes no progress. Both of these are the same consequence: the floor's
-  resolution is one write buffer. Do not read `min_response_rate` as the only
+  It stops judging when that body ends, and because a byte counts when the
+  socket accepts it, the tail of a response can be sitting in a socket buffer,
+  counted and not yet read. `write_idle` covers that tail, as it covers any
+  write that makes no progress. Do not read `min_response_rate` as the only
   bound on a slow reader; `write_idle` remains the backstop, and a deployment
   that sets the floor should still set a `write_idle` it is willing to wait.
 - **A `write_idle` below twenty seconds takes the attribution, not the
@@ -219,7 +235,9 @@ Setting it:
   accrues, and that is the case the floor exists for — but `client_too_slow`
   stops being the signal for a client that goes silent. The shipped default,
   `write_idle = "30s"`, is above the threshold. If you tighten it below twenty
-  seconds, read `client_abort` as covering both.
+  seconds, read `client_abort` as covering both. The threshold is two windows
+  of wall clock and nothing else: the socket's start-up overrun is absorbed by
+  the exempt first window, so it does not move it.
 - The 10-second window is an engineering assumption: long enough to ride out a
   congestion-window dip or a retransmit. If healthy clients are being cut, it
   is the first thing to re-examine, and ADR-0023 says to supersede the decision

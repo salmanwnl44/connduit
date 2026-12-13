@@ -363,7 +363,11 @@ impl SocketProgress {
     }
 
     /// The running total, which wraps rather than overflowing.
-    fn count(&self) -> u64 {
+    ///
+    /// Read by the write deadline ([`IdleTimeoutStream::write_is_idle`]) and by
+    /// the response throughput floor ([`RateMeter`], ADR-0025), which take a
+    /// delta against their own last observation rather than an absolute value.
+    pub(crate) fn count(&self) -> u64 {
         self.0.load(Ordering::Relaxed)
     }
 }
@@ -471,8 +475,9 @@ enum Closing {
 /// Shutting the stream down also lingers for up to [`LINGER`]; see there.
 ///
 /// It is also where the minimum response throughput is measured, when one is
-/// configured: this is the only layer that sees bytes reach the socket. See
-/// [`crate::throughput`].
+/// configured: it is the only layer that sees every write-path poll, and it
+/// measures them against the same [`SocketProgress`] counter the write
+/// deadline reads. See [`crate::throughput`] and ADR-0025.
 #[derive(Debug)]
 pub struct IdleTimeoutStream<S> {
     inner: S,
@@ -559,9 +564,21 @@ impl<S> IdleTimeoutStream<S> {
 
     /// Requires `rate` bytes per second of this client while a response is
     /// being written. A rate of `0` is off and installs nothing.
+    ///
+    /// `socket` is the same counter [`Self::watching_socket`] takes, and is
+    /// the floor's byte source: a window is credited with what the socket
+    /// accepted during it (ADR-0025). It is a parameter rather than something
+    /// read back out of `self` so that a floor cannot be installed on a stream
+    /// that has no counter, where every client would be credited zero bytes
+    /// and cut.
     #[must_use]
-    pub fn with_rate_floor(mut self, rate: u64, floor: ResponseFloor) -> Self {
-        self.floor = (rate > 0).then(|| Box::new(RateMeter::new(rate, floor)));
+    pub fn with_rate_floor(
+        mut self,
+        rate: u64,
+        floor: ResponseFloor,
+        socket: SocketProgress,
+    ) -> Self {
+        self.floor = (rate > 0).then(|| Box::new(RateMeter::new(rate, floor, socket)));
         self
     }
 
@@ -632,6 +649,13 @@ fn timed_out(operation: &'static str) -> io::Error {
 
 /// The throughput floor's verdict on a write-path poll.
 ///
+/// Called from both write-path arms, for the reason the write deadline reads
+/// the counter in both: over TLS the flush arm is the one that never reports
+/// anything mid-response, and #415 measured 58 flush polls against 702 write
+/// polls in 30 seconds. The meter reads the socket counter itself, so what
+/// this poll returned matters only for whether the gateway was left holding
+/// bytes.
+///
 /// Returns the error to fail with when this client has missed the floor. The
 /// connection is cut, as it is for a client that leaves: the response head has
 /// long since been sent, so there is no status to answer with.
@@ -691,9 +715,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
             this.read.touch();
         }
 
-        if let (Some(meter), Poll::Ready(Ok(written))) = (this.floor.as_mut(), &result) {
-            meter.wrote(*written);
-        }
+        // Nothing here credits the floor: what this poll returned says only
+        // that the TLS layer buffered the plaintext (#333). The floor reads
+        // the socket counter, which `too_slow` does for both arms (ADR-0025).
         if let Some(cut) = too_slow(this.floor.as_mut(), cx, &result) {
             return cut;
         }
@@ -705,11 +729,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
         let this = self.get_mut();
         let result = Pin::new(&mut this.inner).poll_flush(cx);
 
-        // A flush that completes is the one poll that proves the socket took
-        // what was written, so it is where those bytes count (#333).
-        if let (Some(meter), Poll::Ready(Ok(()))) = (this.floor.as_mut(), &result) {
-            meter.flushed();
-        }
+        // A flush that completes proves the socket took what was written, and
+        // over TLS it never completes while a response streams (#415), so it
+        // is not the floor's byte source either: see `too_slow` and ADR-0025.
         if let Some(cut) = too_slow(this.floor.as_mut(), cx, &result) {
             return cut;
         }

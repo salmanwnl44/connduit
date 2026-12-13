@@ -155,7 +155,7 @@ bytes (`src/idle.rs`):
 | Situation | Bound | Log outcome |
 |---|---|---|
 | A write to the client makes no progress | `write_idle`, then the connection is aborted | `client_abort` |
-| The client takes bytes, but below the configured floor | `limits.min_response_rate` over a fixed 10 s window, the first window of each response exempt; then the connection is cut | `client_too_slow` |
+| The client takes bytes, but below the configured floor | `limits.min_response_rate` over a fixed 10 s window, measured on the same socket byte count as the row above, the first window of each response exempt; then the connection is cut | `client_too_slow` |
 | The client stalls while sending a request body the gateway is reading | `read_idle` | `client_timeout`, answered `400` |
 | A request with a body waits for a capacity slot or an upstream connection | `queue_wait`, `upstream_connect`; `read_idle` does not run until the body is read | `capacity_exceeded`, `upstream_connect`, `upstream_connect_timeout` |
 | The upstream stops sending a response body | `read_idle` between chunks, then the client connection is aborted | `upstream_abort` |
@@ -174,7 +174,10 @@ not for the fastest detection of a stalled one.
 
 The throughput floor in the second row is the one bound here that is not an
 inactivity timer: `write_idle` cannot catch a client that takes a byte every
-few seconds, because every byte resets it. The floor is off unless
+few seconds, because every byte resets it. It counts the same bytes the row
+above does -- what the socket accepted, below the TLS layer (ADR-0025) -- so
+the two bounds cannot disagree about whether anything moved, and both read
+"bytes on the wire" rather than body bytes. The floor is off unless
 `limits.min_response_rate` is set; see
 `docs/operations/CONFIG_VALIDATION.md` for how to set it and what the fixed
 window means. A rise in `client_too_slow` on `/stats` after a change to that
@@ -186,7 +189,9 @@ A `write_idle` under twenty seconds -- two windows, the earliest the floor can
 cut -- means a client that stops dead is cut by the deadline and logged
 `client_abort`, so `client_too_slow` stays at zero while the floor is on and
 working on slower-than-floor clients. The shipped default is `30s`, above the
-threshold. If yours is tighter, read `client_abort` as covering both.
+threshold. If yours is tighter, read `client_abort` as covering both. The
+socket's start-up overrun lands in the exempt first window, so it does not
+move that twenty seconds either way.
 
 ### TLS
 
