@@ -2,9 +2,10 @@
 
 **Status:** Evidence
 **Issue:** [#402](https://github.com/salmanwnl44/connduit/issues/402) (M06-03),
-[#425](https://github.com/salmanwnl44/connduit/issues/425) (rotation, re-measured)
+[#425](https://github.com/salmanwnl44/connduit/issues/425) (rotation, re-measured),
+[#403](https://github.com/salmanwnl44/connduit/issues/403) (re-run on the release revision)
 **Harness:** [`scripts/perf`](../../scripts/perf) — `node scripts/perf/baseline.mjs`
-**Date:** 2026-12-11
+**Date:** 2026-12-11, **re-run 2026-12-16** against `22ee156` — see section 9
 
 This document records one measurement and the method behind it. It is not a
 performance claim about connduit, and nothing in `README.md` or `CHANGELOG.md`
@@ -14,6 +15,15 @@ claim, and this benchmark does not support one.
 Section 6's last subsection records a second measurement, taken later the same
 day against `a57bb446` with the target count as the paired axis, which answers
 the one question the first measurement left open.
+
+**Sections 1 to 8 are the 2026-12-11 measurement and are left as written.** They
+measured `4e4ee44`, which predates the response throughput floor (#407, #414)
+and the socket byte counter that credits it (#415, #416). Those landed after,
+and they add per-request and per-write work to exactly the path this document
+prices, so the 2026-12-11 figures could not satisfy v0.3.0's release gate on
+their own. **Section 9 is the re-run on the released revision.** Its verdict
+agrees with this one; if it had not, the gate would have caught a regression
+that the earlier run was structurally unable to see.
 
 ---
 
@@ -452,3 +462,84 @@ advisory.
 Run it by hand before a release, or after a change to the request path, and
 record what it said. If it is run on a machine that can be made quiet, the
 numbers will be better than these; the method will not need to change.
+
+---
+
+## 9. The release re-run, 2026-12-16
+
+Sections 1 to 8 measured `4e4ee44`. The response throughput floor (#407, #414)
+and the socket byte counter that credits it (#415, #416) landed afterwards, and
+both add work to the measured path: a per-window rate check on every response
+the floor is armed for, and a counter increment on every socket write. v0.3.0's
+release gate asks for throughput and memory "against the 0.2.1 baseline,
+recorded", and `QUALITY_GATES.md` does not accept "it passed earlier", so the
+comparison was run again.
+
+**Revision measured:** `44389c30fe6c`, the merge of #439. The released revision
+is `22ee156`; `git diff --name-only 44389c3 22ee156` returns
+`examples/delivery-platform/lab.mjs` and nothing else, so the two build the same
+binary. **Baseline:** `v0.2.1`, `cc4970517b4c`, as before.
+
+**Machine:** win32 10.0.26300, 20 cores, i7-13650HX, `rustc 1.100.0`,
+`oha 1.17.0`. Background CPU at sampling: 27.6% of all cores, and 23% to 32%
+median per scenario during the run. That is a noisier machine than the
+2026-12-11 run had, and the verdicts below are stated against it, not around it.
+
+### Verdict
+
+| Question | Answer |
+|---|---|
+| Did the floor and the socket counter cost throughput? | **No measurable difference** at one route. Eight repetitions, median 1.6% lower, range -9.1% to +30.9%, **and they disagree on the direction** |
+| Did they cost latency? | **No measurable difference.** p50 median 2.2% higher, p99 median 3.8% lower; the repetitions disagree on direction for both |
+| Did they cost memory? | **No — 8.3% less** resident memory at one route, 3 of 3 repetitions agreeing, -12.1% to -4.1% |
+| Is M01's per-request route-table copy still gone? | **Yes, and the margin grew.** At 201 routes: **30.8% more throughput** (8 of 8 agreeing, +20.2% to +61.1%), **24.3% lower p50**, **12.6% lower p99**, **39.3% less resident memory** (3 of 3 agreeing) |
+| Any regression? | **None found** |
+
+### The figures
+
+`single` — one upstream, one target, one route. Control straight to the backend:
+58544 req/s, p50 0.79 ms.
+
+| Revision | req/s | p50 ms | p99 ms | RSS median MiB | non-200 |
+|---|---|---|---|---|---|
+| `v0.2.1` | 39116 (spread 7%) | 1.16 | 3.13 | 34.8 | 0 |
+| `44389c3` | 38873 (spread 36%) | 1.18 | 3.07 | 31.9 | 0 |
+
+`routes200` — 201 routes, traffic on one. Control: 55965 req/s, p50 0.82 ms.
+
+| Revision | req/s | p50 ms | p99 ms | RSS median MiB | non-200 |
+|---|---|---|---|---|---|
+| `v0.2.1` | 29523 (spread 16%) | 1.55 | 3.38 | 54.1 | 0 |
+| `44389c3` | 38234 (spread 28%) | 1.20 | 3.03 | 33.3 | 0 |
+
+The memory figure is the one to read: 54.1 MiB against 33.3 MiB at 201 routes,
+and 34.8 against 31.9 at one. The route table is copied per request in `v0.2.1`
+and shared in v0.3.0, so the gap should widen with the table, and it does.
+
+### What this run also settles
+
+Two of v0.3.0's other release gates are answered by the same run, which is why
+it is recorded here rather than only in the issue.
+
+- **Rotation reaches both targets.** Six sequential requests on `targets2`
+  (two targets, two backend processes) were served
+  `a-50149, b-50150, a-50149, b-50150, a-50149, b-50150`. On `targets2same`
+  (two targets, one backend process behind both) they alternated between the two
+  ports the same way. The harness also reports
+  `v0.2.1 rejects the targets2 configuration`, which is the capability's own
+  before-and-after: the baseline cannot express the scenario at all.
+- **The two-target path costs nothing surprising.** `targets2` reaches 89% of
+  control against `single`'s 66% on the same revision, but these are different
+  scenarios with different backends and the comparison between them is not
+  paired, so no difference is claimed from it. #425 settled rotation's own cost
+  by pairing on the target count, and nothing here disturbs that.
+
+### What is still not covered
+
+Section 7 applies unchanged. One addition specific to this run: **the floor was
+not armed during it.** `min_response_rate` defaults to 0 and the harness does
+not set it, so these figures price the floor's wiring — the extra extension
+lookup, the counter increment per socket write — and not the per-window rate
+check, which only runs for a response the floor is armed for. A deployment that
+turns the floor on is not measured here.
+

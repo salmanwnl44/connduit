@@ -56,7 +56,7 @@ No code in M01-M04 starts before the decision it depends on is recorded.
 | **D11** | **[DECISION]** No-eligible-target `503`: a new `no_target` outcome, and what `Retry-After` value? DESIGN:781-782 allows `Retry-After` but names no value | ~~M03~~ 0.4.0 | **Moved to 0.4.0** (#405). Not deferred for effort: in 0.3.0 the condition is unreachable. Validation guarantees at least one target, there is no health checking, and two failed connects answer `502 upstream_connect`, which is more specific. Implementing it here would add an `Outcome` variant whose counter is always zero. The `Retry-After` value should derive from the health machine's recovery interval, which 0.3.0 has no way to know. |
 | **D12** | **[DECISION]** Slow-client protection: what is measured (bytes per second over what window, which direction, after what grace period), is it off by default, and are per-route overrides in scope? The design names the feature (DESIGN:988) and specifies no parameter | M04 | **Answered** -- ADR-0023, implemented by #407. A **tumbling window** (not Apache-style deadline credit, which banks: ~2,100s of allowance per MB at `MinRate=500`), on the **response direction only**, one knob `min_response_rate` in bytes/sec **defaulting to 0 = off**, fixed 10s window with the first window exempt, own outcome `client_too_slow`, no per-route overrides, and counted only while the gateway owes the client bytes. A survey of Apache, nginx, HAProxy, Envoy and Go found **no** write-direction rate floor anywhere, so the mechanism is ours; the prior art settled it only by showing what to avoid. |
 | **D13** | **[DECISION]** #322 — an expired `read_idle` on a request body answers `400` with outcome `client_abort`. Should it be `408` with its own outcome, or is `400` intended and the runbook corrected? Needed before M04 so the two do not contradict | M04 | **Answered** -- **a distinct `client_timeout` outcome, status stays `400`** (#322). The status was already defensible; what was wrong was flattening a stalled client and one that hung up into the same `client_abort`, which made the two indistinguishable in the log. `RUNBOOK.md:151` was corrected to match. |
-| **D14** | **[DECISION]** #333 — the write deadline must move below TLS so only bytes the socket accepted count as progress. It then shares a wrapper with the read gate and the shutdown linger. Needed before M04 for the same reason | M04 | **Answered differently from the question** (#333). The deadline did **not** move below TLS. It stays where it was; what changed is that only a successful **flush** clears it, while a `Ready` return from `poll_write` no longer does. That achieves the same end -- buffered plaintext stops counting as progress -- without restructuring the wrapper stack. Confirmed in `tokio-rustls` 0.26.6 source: `TlsStream::poll_flush` (`server.rs:527`) reaches `write_io` (`common/mod.rs:125`), which returns `Pending` on `WouldBlock`, and `server.rs:496` states that a write "does not guarantee the final data to be sent. To be cautious, you must manually call `flush`." The question's premise -- that moving below TLS was *necessary* -- was wrong, and is recorded as such so the next reader does not redo the restructuring. |
+| **D14** | **[DECISION]** #333 — the write deadline must move below TLS so only bytes the socket accepted count as progress. It then shares a wrapper with the read gate and the shutdown linger. Needed before M04 for the same reason | M04 | **Answered, then answered again** (#333, #415, #416). The deadline did **not** move below TLS and the wrapper stack was never restructured -- that much of the original answer holds. The rest of it was wrong. It said a successful **flush** clears the deadline while a `Ready` return from `poll_write` no longer does; #415 found that a TLS client whose socket is draining normally can never complete a flush, because `poll_flush` only finishes when `sendable_tls` is empty and hyper's `Buffered::poll_flush` returns `Pending` the moment a write does. A flush-cleared deadline therefore cut healthy clients. What ships is **a socket byte counter read across the TLS layer** (ADR-0024), and the response throughput floor is credited from the same counter (ADR-0025). **The premise note in the first answer was itself wrong and is withdrawn.** It recorded that the question's premise -- counting only bytes the socket accepted -- was unnecessary. The question's *goal* was right and is what shipped; only its proposed *mechanism*, restructuring the wrapper stack, was unnecessary. A counter reaches below the TLS layer without moving anything. The `tokio-rustls` 0.26.6 citations in the original answer are accurate about what `poll_flush` does and were used to support the wrong conclusion from it. |
 
 ### Every 0.3.0 decision is now settled
 
@@ -83,10 +83,22 @@ rather than skimming:
   document's ordering section: it predicted a throughput measure would count
   "bytes TLS accepted rather than bytes the socket took," and the fix for that
   went one layer too few.
-- **D14's premise was false.** The question asserted that the write deadline
-  *must* move below TLS. It did not have to, and did not. Recording the question
-  as answered without recording that would invite someone to do the
-  restructuring later for a reason that never held.
+- **D14's premise was not false, and this entry used to say it was.** The
+  question asserted that the write deadline *must* move below TLS so that only
+  bytes the socket accepted count as progress. The first answer read that as two
+  claims and rejected both; it should have rejected one. The *mechanism* --
+  restructuring the wrapper stack so the deadline physically sits below TLS --
+  was indeed unnecessary, and nothing was restructured. The *goal* -- counting
+  only bytes the socket accepted -- was right, and is precisely what shipped,
+  once #415 showed that the flush-based substitute cuts healthy clients and
+  ADR-0024 replaced it with a socket byte counter read across the layer.
+
+  So the entry inverted which half failed, and the inversion was load-bearing:
+  it told the next reader that the goal was the mistake, when the goal was the
+  answer. That is the second time this release that a correction aimed one layer
+  short of the thing it was correcting -- the D12 entry above is the first, and
+  both were aimed at the flush. The ordering section's warning named the layer
+  correctly before either was written.
 
 ### How the work is blocked
 
@@ -222,7 +234,7 @@ Everything outstanding at 0.2.1, with its destination. Items marked **untracked*
 | #323 | Limit connections per client address | 0.6.0 (access control), needs a design note |
 | #324 | Fail fast for an upstream refusing connections | 0.4.0, absorbed as the first slice of the health machine |
 | #329 | `strip_prefix` can produce a `//` target | **closing** with #337 |
-| #330 | Items 2 and 3: malformed first chunk gets no `502`; `Host: localhost:99999` accepted | 0.3.0, M05 |
+| #330 | Items 2 and 3: malformed first chunk gets no `502`; `Host: localhost:99999` accepted | ~~0.3.0, M05~~ **0.4.0** -- declared in scope here and not implemented; M05 closed without it. Neither case is a regression (both were found probing 0.2.1), and both are about turning a misbehaving upstream into a clean gateway error, which is what 0.4.0's health state exists to track -- building the detection before that machine exists would mean writing it twice. Reason recorded on the issue. Item 3 is header parsing and needs sign-off under `AGENTS.md` rule 20 whichever release takes it |
 | #333 | `write_idle` takes two periods over TLS | 0.3.0, D14 / M04-02 |
 | #349 | Mutation and coverage campaign | 0.3.0, M06-01 |
 | #350 | Unused `Connected` impls, stale doc comment | 0.3.0, M05 — API decision |
@@ -239,7 +251,7 @@ Everything outstanding at 0.2.1, with its destination. Items marked **untracked*
 | What | Where it lives today | Destination |
 |---|---|---|
 | **GHSA-rjmc-4vp8-37w5** — draft advisory. Client-address headers other than `X-Forwarded-For` (`X-Real-IP`, `True-Client-IP`, `X-Client-IP`, `X-Forwarded-Port`, `X-Forwarded-Server`, `Via`) pass through from untrusted clients. Needs a maintainer decision: vulnerability or documented limitation, and which names are stripped | a draft security advisory, no issue | **new issue, 0.3.0** — it is a header-policy decision and header policy is already in scope |
-| **npm `0.1.0` deprecation not done** | `docs/operations/RELEASE_CHECKLIST.md:147` | **new issue, 0.8.0** |
+| **npm `0.1.0` deprecation not done** | `docs/operations/RELEASE_CHECKLIST.md`, the v0.2.0 record's "Advisories published" row (cited by line number until #403; a line number into a living document goes stale the first time anything is inserted above it) | **#367, 0.8.0** |
 | **Reopen the `time` / GHSA-r6v5-fh4h-64xc dismissal when the MSRV rises above 1.85** | a Dependabot dismissal comment | **new issue, no milestone** — conditional |
 | **`src/config/validation.rs` mutation pass, 123 mutants, never run** | a comment on #349 | 0.3.0, M06-01 |
 | **The `#[ignore]`d #333 regression test already in the tree** | a comment on #333 | 0.3.0, M04-04 |
@@ -254,14 +266,38 @@ Everything outstanding at 0.2.1, with its destination. Items marked **untracked*
 
 ## 6. Release gates for v0.3.0
 
-- [ ] Every `[DECISION]` in section 2 answered and recorded in an ADR.
-- [ ] `AppState` holds only shared handles; no per-request route-table copy.
-- [ ] Two targets under one upstream validate, and requests reach both in rotation.
-- [ ] No eligible target answers `503` with its own outcome and a documented `Retry-After`.
-- [ ] The chosen target appears in the access log and in no counter label.
-- [ ] Slow-client protection cuts a client below the floor and spares one the gateway owes nothing to; off by default.
-- [ ] #333 fixed and its `#[ignore]`d test passing without the attribute.
-- [ ] A mutation pass over `src/config/validation.rs` and over every new module, survivors triaged.
-- [ ] Throughput and memory against the 0.2.1 baseline, recorded.
-- [ ] Every item in section 5 closed or carrying a milestone.
-- [ ] `CHANGELOG.md` records the `ValidatedUpstream` breaking library change.
+Ten gates. `QUALITY_GATES.md` says "it passed earlier" is not evidence, so every
+row below names what was run and on which revision. Unless a row says otherwise,
+the revision is `22ee156`, the merge of #441, and the measurements are from this
+machine: win32 10.0.26300, 20 cores, i7-13650HX, `rustc 1.100.0`.
+
+| # | Gate | Evidence |
+|---|---|---|
+| 1 | Every `[DECISION]` in section 2 answered and recorded in an ADR | **Met, after a correction.** D08 was answered in this document and in #398 with **no ADR**, which this gate does not permit; ADR-0026 now records it. D14's recorded answer was wrong and is rewritten below. D02a is open and carries 0.5.0, outside this release. D11 moved to 0.4.0 (#405) |
+| 2 | `AppState` holds only shared handles; no per-request route-table copy | **Met, and measured.** `routes200` (201 routes, traffic on one): **30.8% more throughput** and **39.3% less resident memory** than `v0.2.1`, 8 of 8 repetitions agreeing on direction for throughput and 3 of 3 for memory. A per-request route-table copy is exactly what a 201-route table would make expensive, and the cost is gone |
+| 3 | Two targets under one upstream validate, and requests reach both in rotation | **Met.** The baseline harness ran `targets2` (two targets, two backends) on this revision and recorded six sequential requests served `a-50149, b-50150, a-50149, b-50150, a-50149, b-50150` -- strict alternation. The same harness reports `v0.2.1 rejects the targets2 configuration`, which is the capability's own before-and-after |
+| 4 | The chosen target appears in the access log and in no counter label | **Met.** `src/telemetry/access.rs:158` emits `upstream_target`; `src/telemetry/counters.rs` carries no target in any label (its only mentions of "target" are doc comments about retries). Asserted by `tests/access_log_tests.rs` and `tests/security/log_contract.rs` |
+| 5 | Slow-client protection cuts a client below the floor and spares one the gateway owes nothing to; off by default | **Met.** `a_steady_client_below_the_floor_is_cut`, `a_slow_but_steady_client_above_the_floor_is_never_cut`, `a_tls_client_the_socket_is_draining_is_never_cut` and `a_prompt_client_is_unaffected_by_a_configured_floor`. Off by default: `src/config/mod.rs:474` asserts `min_response_rate == 0` when the key is absent. Behaviour in ADR-0023, corrected by ADR-0025 |
+| 6 | #333 fixed and its `#[ignore]`d test passing without the attribute | **Met.** `grep -rn "#\[ignore\]" src/ tests/` returns nothing |
+| 7 | A mutation pass over `src/config/validation.rs` and over every new module, survivors triaged | **Met for the new modules; carried for `validation.rs`.** #401 hand-wrote 105 faults over `throughput`, `idle`'s throughput seam, `forwarding`, the `serve` wiring, `access` and `Chosen::failover`: 75 caught, 29 argued or filed, 18 new tests. The `validation.rs` sweep in the working copy is from 2026-12-10 at a scope this repository already knows over-reports by 44%, so it is **re-measured under #436 (0.4.0) rather than counted here**. Register: `MUTATION_PASSES.md`, 2026-12-15 |
+| 8 | Throughput and memory against the 0.2.1 baseline, recorded | **Met, re-run for this release.** `single`: no measurable difference in throughput, p50 or p99 at this machine's noise floor -- the repetitions disagree on direction -- and **8.3% less resident memory**, 3 of 3 agreeing. See `PERFORMANCE_BASELINE.md`. The earlier run could not satisfy this gate: it measured `4e4ee44`, before the throughput floor existed |
+| 9 | Every item in section 5 closed or carrying a milestone | **Met.** Eleven items closed. Six open items had no milestone and now carry the destination section 5 assigns: #323 to 0.6.0, #188/#189/#367 to 0.8.0, #374 to 0.5.0. #330 moved to 0.4.0 with the reason recorded on the issue. #368 is milestone-less by design ("conditional"). The 0.6.0 and 0.8.0 milestones did not exist and were created |
+| 10 | `CHANGELOG.md` records the `ValidatedUpstream` breaking library change | **Met.** `CHANGELOG.md:13` |
+
+### The gate that was removed, and why
+
+An eleventh gate read:
+
+> - [ ] No eligible target answers `503` with its own outcome and a documented `Retry-After`.
+
+**It was removed rather than satisfied.** In 0.3.0 the condition cannot occur:
+validation guarantees every upstream has at least one target, there is no health
+checking until 0.4.0 so nothing can make a target ineligible, and two failed
+connects already answer `502 upstream_connect`, which is more specific than a
+`503`. Meeting it would have added an `Outcome` variant whose counter is always
+zero, and the `Retry-After` value DESIGN:781-782 allows can only come from a
+recovery interval this release has no way to know.
+
+Leaving it in place offered two bad outcomes: ship unmet, or ship a dead code
+path to tick a box. It moves to 0.4.0 with the health machine (D11, #405), and
+ADR-0021's 0.3.0 row -- which still lists it -- carries an amendment saying so.
