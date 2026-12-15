@@ -682,7 +682,7 @@ async function abuse(edge, internal) {
   check("an upload that stalls is cut at read_idle (3 s)", stalled.error !== "still open" && stalled.ms > 2500 && stalled.ms < 5500, `closed after ${ms(stalled.ms)}, status ${stalled.status}`);
   note("stalled upload: what the client got", stalled.status ? `status ${stalled.status}` : "connection closed without a response");
   if (stalled.status === 400) {
-    finding("low", "An upload that is too slow is answered like a malformed request", "The client got 400 \"the request could not be understood\" and the log says status 400, outcome client_abort. Nothing tells the client or the operator that read_idle expired; 408 with its own outcome would. The runbook says the request fails before a response.");
+    finding("low", "An upload that is too slow is answered like a malformed request", "The client got 400 \"the request could not be understood\" and the log says status 400, outcome client_timeout. Nothing tells the client or the operator that read_idle expired; 408 with its own outcome would. The runbook says the request fails before a response.");
   }
 
   // 5e. A client that asks for 48 MiB and never reads it. A socket that is
@@ -690,6 +690,12 @@ async function abuse(edge, internal) {
   // the gateway's own log line, and what is left to read afterwards.
   const memoryBefore = memory(edge.child.pid);
   const unreadFrom = edge.events.length;
+  // 5d's stalled upload shares this route -- `methods` covers GET and POST
+  // alike -- and the gateway writes its access-log line when the request
+  // finishes, which can be after `unreadFrom` is sampled. Matching the route
+  // alone would then pick up that POST instead of this GET. Used by 5e and 5h,
+  // both of which are GETs for /media/video. See #440.
+  const isMediaGet = (event) => event.route_id === "media" && event.method === "GET";
   const unread = await new Promise((resolve) => {
     let received = 0;
     let peakMemory = memoryBefore;
@@ -710,7 +716,7 @@ async function abuse(edge, internal) {
     // connection whose socket is full can itself wait for write_idle, so the
     // log line may come one deadline after the response stopped.
     const waitForCut = setInterval(() => {
-      if (edge.events.slice(unreadFrom).some((event) => event.route_id === "media")) {
+      if (edge.events.slice(unreadFrom).some(isMediaGet)) {
         clearInterval(waitForCut);
         socket.resume();
       }
@@ -721,7 +727,7 @@ async function abuse(edge, internal) {
     }, 9000);
     setTimeout(finish, 13000);
   });
-  const cut = edge.events.slice(unreadFrom).find((event) => event.route_id === "media");
+  const cut = edge.events.slice(unreadFrom).find(isMediaGet);
   check("a client that never reads its download is cut by write_idle (3 s), within two deadlines", cut?.outcome === "client_abort" && cut.duration_ms > 2500 && cut.duration_ms < 7500, JSON.stringify(cut));
   if (cut && cut.duration_ms > 4500) {
     finding("low", "Closing a connection after write_idle can take a second write_idle", `The response stopped after 3 s but the request was not finished until ${cut.duration_ms} ms: the close has to write too, and waits on the same full socket.`);
@@ -776,7 +782,7 @@ async function abuse(edge, internal) {
     request.on("error", resolve);
   });
   await sleep(600);
-  const abandoned = edge.events.slice(eventsBefore).find((event) => event.route_id === "media");
+  const abandoned = edge.events.slice(eventsBefore).find(isMediaGet);
   check("a download the client abandons is logged as client_abort", abandoned?.outcome === "client_abort", JSON.stringify(abandoned));
 }
 
