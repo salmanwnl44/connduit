@@ -137,7 +137,7 @@ fn config_with(targets: &[String]) -> ValidatedConfig {
             path: "/api".to_owned(),
             path_type: PathType::Prefix,
             strip_prefix: false,
-            methods: vec![Method::GET],
+            methods: vec![Method::GET, Method::HEAD],
             upstream: "users".to_owned(),
         }],
     }
@@ -443,5 +443,54 @@ async fn the_access_event_reports_how_long_the_request_and_the_upstream_took() {
         duration_ms >= upstream_ttfb_ms,
         "the request cannot be shorter than its wait on the upstream, got \
          duration_ms={duration_ms} upstream_ttfb_ms={upstream_ttfb_ms} in: {line}"
+    );
+}
+
+/// A `HEAD` response carries no body, so the exchange is complete without one:
+/// the event must say `forwarded`, not `client_abort`.
+///
+/// `body_expected` is `false` for `HEAD` because the HTTP layer drops such a
+/// body without reading it, and `RecordedStream`'s `complete` is what reads
+/// that flag. Dropping the `HEAD` term from it passed all 550 tests: a request
+/// answered exactly as RFC 9110 requires would be reported as a client that
+/// left. `src/telemetry/access.rs` holds the rule itself, in
+/// `a_body_that_is_never_read_for_head_is_complete`; nothing held the value
+/// reaching the exchange from `forward`, because until this test the suite had
+/// no end-to-end `HEAD` at all.
+///
+/// The upstream declares a length and sends a body. That is deliberate: a
+/// `HEAD` whose upstream declared `content-length: 0` would be complete by
+/// byte count as well, and would not distinguish the two.
+#[tokio::test]
+async fn a_head_request_is_logged_as_forwarded() {
+    let capture = capture();
+    let upstream = MockUpstream::builder()
+        .body("a body no HEAD response may carry")
+        .start();
+    let address = start(config(&upstream.url())).await;
+
+    let response = client()
+        .head(format!("http://{address}/api/users"))
+        .send()
+        .await
+        .expect("the gateway answers");
+
+    assert_eq!(response.status(), 200);
+    let id = request_id_of(&response);
+    assert!(
+        response
+            .bytes()
+            .await
+            .expect("a HEAD response body resolves")
+            .is_empty(),
+        "a HEAD response carries no body"
+    );
+
+    let line = event_for_id(&capture, &id).await;
+
+    assert_eq!(
+        text_field(&line, "outcome"),
+        "forwarded",
+        "a HEAD answered in full is not a client that left"
     );
 }

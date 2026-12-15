@@ -672,3 +672,49 @@ async fn a_target_without_a_ca_file_builds_no_client_of_its_own() {
         "a target with no ca_file must not build a redundant pool"
     );
 }
+
+/// The configured response-header deadline reaches the executor a target's own
+/// client is built into.
+///
+/// `Upstream::with_client` is what makes a per-target executor, and it carries
+/// `header_timeout` across. Replacing that with the built-in default passed all
+/// 550 tests, because every other test in this file takes `Timeouts::default()`
+/// and so cannot tell the configured value from the default one. What it costs
+/// is quiet: an operator who tightens `upstream_ttfb` gets it everywhere except
+/// on the targets that carry their own `ca_file`, which are the ones reached
+/// over a network they do not control.
+///
+/// The deadline is `Duration::ZERO` rather than a small value, so nothing here
+/// depends on how fast the machine is: a deadline of zero has already expired
+/// when the first poll returns `Pending`, and a real round trip always does.
+/// With the fault in place the deadline is `UPSTREAM_HEADER_TIMEOUT` instead,
+/// which is ten seconds, and the target answers inside it: the assertion reads
+/// `200` where it wanted `504`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_targets_own_client_keeps_the_configured_header_deadline() {
+    // The label names a temporary directory holding this fixture's CA file,
+    // which its Drop removes: two fixtures sharing a label share a directory,
+    // and the first to finish deletes the other's roots. Every label in this
+    // file is therefore distinct.
+    let secure = TlsUpstream::start("header-deadline", "localhost", "over tls").await;
+    let mut settings = config(
+        vec![upstream("secure", &secure.url(), Some(&secure.ca_file))],
+        vec![route("secure-api", "/api", "secure")],
+    );
+    settings.timeouts.upstream_ttfb = Duration::ZERO;
+
+    let (gateway, state) = start(settings).await;
+
+    let response = get(gateway, "/api/users").await;
+
+    assert_eq!(
+        response.status(),
+        504,
+        "the configured deadline is zero, so this target cannot answer in time"
+    );
+    assert_eq!(
+        counted(&state, "upstream_timeout"),
+        1,
+        "the outcome names the response-header deadline"
+    );
+}

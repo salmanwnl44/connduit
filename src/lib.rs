@@ -1692,8 +1692,11 @@ mod tests {
 
     use http::Method;
 
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
     use super::{
-        AppState, StartupError, generate_request_id, is_host_and_port, is_identifier, run,
+        AppState, DRAIN_TIMEOUT, StartupError, generate_request_id, is_host_and_port,
+        is_identifier, run, serve_connections, throughput,
     };
     use crate::config::{
         Limits, PathType, Timeouts, ValidatedConfig, ValidatedRoute, ValidatedTarget,
@@ -2062,5 +2065,352 @@ path = "/api/users"
         ] {
             assert!(!is_host_and_port(invalid), "{invalid:?} must be refused");
         }
+    }
+    /// Idle bounds far enough out that only the thing under test can cut a
+    /// connection, as `src/throughput.rs`'s own tests use `LONG` for.
+    const LONG: std::time::Duration = std::time::Duration::from_secs(3600);
+
+    /// One connection, then nothing: an in-memory stand-in for the listener.
+    ///
+    /// `serve_connections` is generic over [`axum::serve::Listener`], so the
+    /// whole stack it assembles -- the socket byte counter below the TLS
+    /// position, the read gate, the two idle deadlines and the response
+    /// throughput floor -- can be driven over a `DuplexStream` under a paused
+    /// clock. A real client socket cannot be: `throughput::WINDOW` is a fixed
+    /// ten seconds, so an end-to-end cut by the floor costs twenty seconds of
+    /// wall clock, and `AGENTS.md` section 8 forbids sleeping for it.
+    struct OneConnection(Option<tokio::io::DuplexStream>);
+
+    impl axum::serve::Listener for OneConnection {
+        type Io = tokio::io::DuplexStream;
+        type Addr = std::net::SocketAddr;
+
+        async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+            match self.0.take() {
+                Some(io) => (
+                    io,
+                    "127.0.0.1:50000".parse().expect("the peer address parses"),
+                ),
+                // One connection only: park rather than hand out a second.
+                None => std::future::pending().await,
+            }
+        }
+
+        fn local_addr(&self) -> std::io::Result<Self::Addr> {
+            Ok("127.0.0.1:8080".parse().expect("the local address parses"))
+        }
+    }
+
+    /// [`validated`] with the floor at `rate` bytes a second and idle bounds
+    /// that cannot fire first.
+    fn floored(rate: u64) -> ValidatedConfig {
+        let mut config = validated();
+        config.limits.min_response_rate = rate;
+        config.timeouts.client_header = LONG;
+        config.timeouts.read_idle = LONG;
+        config.timeouts.write_idle = LONG;
+        config
+    }
+
+    /// Serves one connection, asks for something no route matches, and reads
+    /// the gateway's own answer one byte every `step` of paused time. Returns
+    /// `true` if the gateway closed the connection.
+    ///
+    /// The answer is generated locally, so no upstream is involved and every
+    /// byte of I/O is in memory: the `serve_connections` wiring is the only
+    /// thing under test. It is also small enough for hyper to take the whole
+    /// body in one go, which is why the floor is not what these two tests are
+    /// about -- see `the_serve_wiring_cuts_a_client_that_trickles`.
+    async fn trickled_locally(config: ValidatedConfig, step: std::time::Duration) -> bool {
+        // Smaller than any response head, so the gateway's write blocks with
+        // bytes still owed.
+        let (server, mut peer) = tokio::io::duplex(8);
+        let serving = tokio::spawn(serve_connections(
+            OneConnection(Some(server)),
+            AppState::new(config, client()),
+            std::future::pending(),
+            DRAIN_TIMEOUT,
+        ));
+
+        peer.write_all(b"GET /nothing-routed HTTP/1.1\r\nHost: gateway\r\n\r\n")
+            .await
+            .expect("the request head is written");
+
+        let closed = tokio::time::timeout(throughput::WINDOW * 6, async {
+            let mut byte = [0u8; 1];
+            loop {
+                match peer.read(&mut byte).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        tokio::time::advance(step).await;
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }
+        })
+        .await;
+
+        serving.abort();
+        closed.is_ok()
+    }
+
+    /// The read deadline resumes once a response is done: between requests the
+    /// pending read is the keep-alive wait, and it is bounded.
+    ///
+    /// Dropping the `GatedResponse` wrapper from `serve_connections` passed all
+    /// 550 tests. With it gone, `request_started` suspends the gate and nothing
+    /// ever un-suspends it, so `poll_read` takes the suspended arm for the rest
+    /// of the connection's life and an idle client is never cut: one
+    /// connection held open for ever, which is what `read_idle` exists to
+    /// prevent. The suite's only test in which `read_idle` cuts anything stalls
+    /// inside a *request body*, where the gate has been un-suspended by the
+    /// body wrapper; nothing covered the wait between two requests. The first
+    /// pass's I30 breaks the same claim one layer down and is caught only by a
+    /// test that never finishes (#428); this one fails an assertion.
+    #[tokio::test(start_paused = true)]
+    async fn the_serve_wiring_bounds_the_keep_alive_wait() {
+        const READ_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+        let mut config = floored(0);
+        config.timeouts.read_idle = READ_IDLE;
+
+        // Room for the whole answer, so the exchange finishes and the
+        // connection goes back to waiting for a request head.
+        let (server, mut peer) = tokio::io::duplex(8192);
+        let serving = tokio::spawn(serve_connections(
+            OneConnection(Some(server)),
+            AppState::new(config, client()),
+            std::future::pending(),
+            DRAIN_TIMEOUT,
+        ));
+
+        peer.write_all(b"GET /nothing-routed HTTP/1.1\r\nHost: gateway\r\n\r\n")
+            .await
+            .expect("the request head is written");
+
+        let mut answer = [0u8; 8192];
+        let taken = peer.read(&mut answer).await.expect("the answer arrives");
+        assert!(taken > 0, "the gateway answers before anything is bounded");
+
+        // Then silence from the client. `client_header` is an hour here, so
+        // the keep-alive wait can only be bounded by `read_idle`.
+        let closed = tokio::time::timeout(READ_IDLE * 6, async {
+            let mut byte = [0u8; 1];
+            while let Ok(taken) = peer.read(&mut byte).await {
+                if taken == 0 {
+                    break;
+                }
+            }
+        })
+        .await;
+        serving.abort();
+
+        assert!(
+            closed.is_ok(),
+            "an idle keep-alive connection must be cut at read_idle"
+        );
+    }
+
+    /// `watching_socket`, as `serve_connections` wires it: #387's defect, end
+    /// to end.
+    ///
+    /// A client taking a byte at a time is draining the socket, so `write_idle`
+    /// must not cut it -- and over this stack nothing *but* the socket byte
+    /// counter says so, because `after_buffered_write` deliberately does not
+    /// clear the deadline on a successful write (#333) and hyper never reaches
+    /// an inner flush while its write buffer is full. Dropping
+    /// `.watching_socket(..)` from the stream passed all 550 tests: the
+    /// mechanism has two unit tests in `src/idle.rs`, which the first pass's
+    /// I10 confirmed, and the line that installs it had none.
+    #[tokio::test(start_paused = true)]
+    async fn the_serve_wiring_credits_the_socket_against_the_write_deadline() {
+        const WRITE_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+        const STEP: std::time::Duration = std::time::Duration::from_secs(2);
+
+        let mut config = floored(0);
+        // Tight enough that this client is cut inside three steps unless the
+        // bytes the socket took reach the deadline.
+        config.timeouts.write_idle = WRITE_IDLE;
+
+        assert!(
+            !trickled_locally(config, STEP).await,
+            "a client the socket is draining must not be cut by write_idle"
+        );
+    }
+    /// A backend that answers every request with `size` bytes of declared body.
+    ///
+    /// Real TCP, because `reqwest` has no in-memory transport, and that is why
+    /// the two tests below do not start paused. A paused clock knows nothing
+    /// about I/O: with no runnable task the runtime polls the I/O driver once
+    /// with a zero timeout and then advances the clock to the next timer, so a
+    /// real round trip in flight under a paused clock races the upstream
+    /// deadlines and loses -- however far out those deadlines are set, because
+    /// auto-advance jumps *to* the timer. The tests therefore do the round trip
+    /// in real time and pause once the response head has arrived, after which
+    /// the only deadlines left belong to the client socket, which is in memory.
+    async fn backend(size: usize) -> std::net::SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind a backend port");
+        let address = listener.local_addr().expect("read the backend address");
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _peer)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut head = [0u8; 2048];
+                    let _ = socket.read(&mut head).await;
+                    // Head and body in one write, so the whole response is on
+                    // its way before anything is paused.
+                    let mut answer =
+                        format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n").into_bytes();
+                    answer.resize(answer.len() + size, b'y');
+                    let _ = socket.write_all(&answer).await;
+                });
+            }
+        });
+
+        address
+    }
+
+    /// One outcome's counter, as `tests/response_rate_tests.rs` reads them.
+    fn counted(state: &AppState, outcome: crate::telemetry::counters::Outcome) -> u64 {
+        state
+            .counters()
+            .snapshot()
+            .outcomes
+            .iter()
+            .find(|entry| entry.outcome == outcome.code())
+            .map_or(0, |entry| entry.count)
+    }
+
+    /// Forwards one request to a backend whose body is far larger than hyper's
+    /// write buffer, then reads the answer one byte at a time under a paused
+    /// clock. Returns whether the gateway closed the connection, and the state
+    /// whose counters say how it ended.
+    ///
+    /// The body has to be large. A response hyper can buffer whole is handed
+    /// over and dropped before the socket has taken any of it, which disarms
+    /// the floor by design -- the gateway stops owing bytes the moment the body
+    /// is gone, and a small answer to a slow client is `write_idle`'s business,
+    /// not the floor's. 256 KiB keeps the body in flight for the whole test,
+    /// which is the state ADR-0023 is about.
+    async fn trickled_from_upstream(rate: u64) -> (bool, AppState) {
+        const BODY: usize = 256 * 1024;
+
+        let upstream = backend(BODY).await;
+        let mut config = floored(rate);
+        config.upstreams[0].targets[0].url =
+            url::Url::parse(&format!("http://{upstream}")).expect("the backend URL parses");
+
+        let state = AppState::new(config, client());
+        // Smaller than the response head, so the gateway's write blocks with
+        // the response still owed and a window runs while it is blocked.
+        let (server, mut peer) = tokio::io::duplex(8);
+        let serving = tokio::spawn(serve_connections(
+            OneConnection(Some(server)),
+            state.clone(),
+            std::future::pending(),
+            DRAIN_TIMEOUT,
+        ));
+
+        peer.write_all(b"GET /api/users HTTP/1.1\r\nHost: gateway\r\n\r\n")
+            .await
+            .expect("the request head is written");
+
+        // The upstream round trip, in real time. Its first byte reaching the
+        // client proves the response has started and that no upstream deadline
+        // is still pending.
+        // A real-time bound, because the clock is not paused yet and a
+        // gateway that never answers would otherwise hang the test rather
+        // than fail it (#428).
+        let mut byte = [0u8; 1];
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            peer.read_exact(&mut byte),
+        )
+        .await
+        .expect("the gateway answers within ten seconds")
+        .expect("the response head begins");
+
+        tokio::time::pause();
+
+        let closed = tokio::time::timeout(throughput::WINDOW * 6, async {
+            loop {
+                match peer.read(&mut byte).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        tokio::time::advance(throughput::WINDOW / 4).await;
+                        tokio::task::yield_now().await;
+                    }
+                }
+            }
+        })
+        .await;
+
+        // The record is finished when the response body is dropped, which is
+        // part of the same task teardown that closes the socket; the client's
+        // EOF does not order the two. Yield until the count settles rather
+        // than racing it.
+        for _ in 0..64 {
+            if counted(&state, crate::telemetry::counters::Outcome::ClientTooSlow) > 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        serving.abort();
+        (closed.is_ok(), state)
+    }
+
+    /// The floor's whole chain, end to end: it is installed on the stream, the
+    /// response body arms it, it reaches the request as an extension, `forward`
+    /// reads it back, and `RecordedStream` reports the cut as
+    /// `client_too_slow` rather than as the `client_abort` every other
+    /// mid-response ending produces.
+    ///
+    /// Five separate faults -- dropping `with_rate_floor`, dropping the
+    /// `MeteredResponse`, not inserting the extension, not reading it in
+    /// `forward`, and passing `floor: None` to the exchange -- each passed all
+    /// 550 tests on their own. #401's brief records the first of them as
+    /// having been found by hand. The reason none of them failed anything is
+    /// `tests/response_rate_tests.rs`: all three of its tests use a prompt
+    /// client, and the only thing any of them asserts about the floor is that
+    /// `ClientTooSlow` is **zero**. A feature whose end-to-end tests only ever
+    /// assert that it did not fire cannot tell a working one from an absent
+    /// one.
+    #[tokio::test]
+    async fn the_serve_wiring_cuts_a_client_that_trickles() {
+        use crate::telemetry::counters::Outcome;
+
+        let (closed, state) = trickled_from_upstream(1024).await;
+
+        assert!(closed, "a configured floor must cut a client that trickles");
+        assert_eq!(
+            counted(&state, Outcome::ClientTooSlow),
+            1,
+            "the gateway cut this connection, so the event must say so"
+        );
+        assert_eq!(
+            counted(&state, Outcome::ClientAbort),
+            0,
+            "a floor cut must not be reported as a client that left"
+        );
+    }
+
+    /// The pair, and the reason the floor can ship off by default: with
+    /// `min_response_rate` unset the same client is served. It is also the
+    /// control for the test above -- it shows the cut there comes from the
+    /// floor and not from anything else in the stack.
+    #[tokio::test]
+    async fn the_serve_wiring_leaves_a_trickling_client_alone_with_no_floor() {
+        use crate::telemetry::counters::Outcome;
+
+        let (closed, state) = trickled_from_upstream(0).await;
+
+        assert!(
+            !closed,
+            "off means off: no floor is created, so nothing is counted or cut"
+        );
+        assert_eq!(counted(&state, Outcome::ClientTooSlow), 0);
     }
 }

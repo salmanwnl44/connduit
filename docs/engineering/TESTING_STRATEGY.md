@@ -349,6 +349,20 @@ exit code 1104` while **two** mutation runs share one `target/` directory, each
 relinking the same test binaries. Check for a second run before blaming the
 drive.
 
+A fifth face is not a build failure at all, and it is the only one that can
+report a *wrong* result rather than no result: `cargo mutants` **copies the
+source tree when it starts**, so a run begun while anything else is editing
+that tree measures the edit. Started alongside a hand-written pass whose driver
+had a fault applied, it reported `ERROR cargo test failed in an unmutated tree,
+so no mutants were tested` with four unrelated tests red — which is the
+harmless version. The harmful version is the same race with a fault the
+baseline happens to tolerate: the run finishes, and every outcome in it was
+measured against a tree nobody meant to test. A sweep and a hand pass cannot
+overlap, and not only because of the drive: `-j 6` on this crate took D: from
+44 GB free to 7.1 GB in under an hour — six trees at about 6 GB of `target/`
+each — and the symptom was per-mutant build times rising from 60 s to 497 s
+rather than any message about disk. `-j 2` peaks near 12 GB.
+
 Each pass and its survivor triage is recorded in
 `docs/engineering/MUTATION_PASSES.md`, so the next pass over a module starts
 from the last one's reasoning rather than repeating it.
