@@ -212,3 +212,58 @@ async fn a_zero_queue_wait_fails_fast() {
 
     let _ = first.await;
 }
+
+/// The permits live until the response *body* finishes, not until its head
+/// arrives.
+///
+/// `max_in_flight` is a bound on concurrent work, and for a streaming response
+/// almost all of the work follows the head. Replacing `GuardedStream` with a
+/// `drop(guard)` at the head passed all 550 tests, because every other test in
+/// this file stalls its upstream and so holds its permit *before* a head
+/// arrives: none of them has a permit that has to survive into a body. With
+/// the permit released early a gateway serving slow streaming responses
+/// accounts for none of them, and the budget stops bounding the thing it
+/// exists to bound.
+///
+/// The second request is issued while the first response's upstream is still
+/// sending chunks, which is what keeps the first permit alive: the gateway's
+/// own write to this client completes immediately into the socket buffer, so
+/// the upstream's pace is the only thing holding the body open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streaming_response_holds_its_permit_until_the_body_ends() {
+    let upstream = MockUpstream::builder()
+        .chunked(&["one", "two", "three", "four"])
+        // Three gaps, so the body is open for most of a second: long enough
+        // for the second request's whole round trip, short enough to keep the
+        // suite quick. The mock sleeps on its own thread, which is its
+        // documented fault mode rather than a sleep in the test.
+        .delay_between_chunks(Duration::from_millis(300))
+        .connections(2)
+        .start();
+    let address = start(config(&upstream.url(), 1, None, Duration::ZERO)).await;
+
+    // The head has arrived; the body has not been read, and cannot have ended
+    // because the upstream has sent one chunk of four.
+    let streaming = get(address)
+        .send()
+        .await
+        .expect("the first response head arrives");
+    assert_eq!(streaming.status(), 200);
+
+    let refused = get(address)
+        .send()
+        .await
+        .expect("the gateway answers the second request");
+
+    assert_eq!(
+        refused.status(),
+        503,
+        "the only slot is still held by a body that has not finished"
+    );
+
+    assert_eq!(
+        streaming.text().await.expect("the body completes"),
+        "onetwothreefour",
+        "the first response is unaffected by the refusal"
+    );
+}

@@ -362,6 +362,14 @@ impl SocketProgress {
             .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
+    /// Sets the running total, for a test that needs the counter beside its
+    /// wrap. Nothing else ever writes the counter other than
+    /// [`Self::accepted`], and no test can drive one 2^64 bytes.
+    #[cfg(test)]
+    pub(crate) fn seed(&self, total: u64) {
+        self.0.store(total, Ordering::Relaxed);
+    }
+
     /// The running total, which wraps rather than overflowing.
     ///
     /// Read by the write deadline ([`IdleTimeoutStream::write_is_idle`]) and by
