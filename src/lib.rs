@@ -660,12 +660,13 @@ where
                         .max_headers(max_header_count);
 
                     let io = idle::IdleTimeoutStream::new(io, read_idle, write_idle, stream_gate)
-                        .watching_socket(socket);
-                    // The stream is the only layer that sees bytes reach the
-                    // socket, so it is where the floor is measured (#333).
+                        .watching_socket(socket.clone());
+                    // The floor is measured at the stream, on the same socket
+                    // counter the write deadline reads: it is the only signal
+                    // that arrives mid-response over TLS (ADR-0024, ADR-0025).
                     let io = match stream_floor {
                         None => io,
-                        Some(floor) => io.with_rate_floor(min_response_rate, floor),
+                        Some(floor) => io.with_rate_floor(min_response_rate, floor, socket),
                     };
                     let connection = builder.serve_connection(
                         hyper_util::rt::TokioIo::new(io),

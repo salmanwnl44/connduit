@@ -14,15 +14,30 @@
 //!   a response is exactly the attacker's move. Apache's `MinRate` grants
 //!   credit per byte with no window and no decay, and its uncapped body stage
 //!   therefore banks on the order of 2,100 seconds of silence per megabyte.
-//! - **Bytes count where the socket takes them.** Above TLS an accepted write
-//!   means the plaintext was buffered, not sent (#333), so [`RateMeter::wrote`]
-//!   only parks bytes and [`RateMeter::flushed`] is what credits them.
+//! - **Bytes count where the socket accepted them.** Above TLS an accepted
+//!   write means the plaintext was buffered, not sent (#333). ADR-0023 took
+//!   the next step and credited a *completed flush*; #415 then measured that
+//!   over TLS no flush completes at all while a response is streaming, so
+//!   that source would have credited zero bytes for every window of a
+//!   transfer that delivered 15 MB to a healthy client. The floor therefore
+//!   reads the socket byte counter the write deadline reads
+//!   ([`crate::idle::SocketProgress`], counted below the TLS layer): see
+//!   ADR-0025, which supersedes ADR-0023 on this point, and ADR-0024.
 //! - **The floor runs only while the gateway owes the client bytes.** Not
 //!   between requests, and not while the gateway is itself waiting for the
 //!   upstream: see [`RateMeter::observe`].
 //!
 //! The first window of each response is exempt. That is the grace period, so a
-//! response whose first bytes are small or slow is not cut for it.
+//! response whose first bytes are small or slow is not cut for it. It also
+//! absorbs the counter's one bounded inaccuracy: a client that stops reading
+//! still has one kernel send buffer plus one 64 KiB rustls buffer accepted on
+//! its behalf -- 256,397 bytes, measured on Windows loopback -- before the
+//! counter stops advancing.
+//!
+//! The count is **wire bytes, not body bytes**: TLS record headers and MACs
+//! are counted with the payload, measured at about 0.1% above it, so a floor
+//! measured here is marginally generous. That is far inside any rate an
+//! operator would set, and it is chosen rather than discovered.
 
 use std::pin::Pin;
 use std::sync::Arc;
@@ -33,7 +48,7 @@ use std::time::Duration;
 use hyper::body::{Body, Frame, SizeHint};
 use tokio::time::{Instant, Sleep};
 
-use crate::idle::due;
+use crate::idle::{SocketProgress, due};
 
 /// The tumbling window the floor is measured over.
 ///
@@ -159,9 +174,10 @@ where
 
 /// One connection's tumbling window.
 ///
-/// The meter lives in the stream, which is the only place that sees bytes
-/// reach the socket, and is polled from the connection's own task: all of its
-/// state is plain, not atomic.
+/// The meter lives in the stream, which sees every write-path poll, and is
+/// polled from the connection's own task: all of its own state is plain, not
+/// atomic. Only the socket counter it reads is shared, with the
+/// [`crate::idle::CountingStream`] below the TLS layer that feeds it.
 #[derive(Debug)]
 pub struct RateMeter {
     /// Bytes that must reach the socket in each window.
@@ -170,10 +186,12 @@ pub struct RateMeter {
     /// Fires at the end of the current window, so a client that stops reading
     /// is noticed while the connection is parked on its pending write.
     sleep: Pin<Box<Sleep>>,
-    /// Bytes the socket has taken in the current window.
-    flushed: u64,
-    /// Bytes the layer below accepted but has not proved it flushed.
-    buffered: u64,
+    /// Bytes the socket under this connection has accepted (ADR-0024).
+    socket: SocketProgress,
+    /// The counter total this meter has already credited.
+    observed: u64,
+    /// Bytes the socket has accepted in the current window.
+    credited: u64,
     /// Time already charged to the current window.
     elapsed: Duration,
     /// When the span that is now ending began.
@@ -188,18 +206,23 @@ pub struct RateMeter {
 }
 
 impl RateMeter {
-    /// Creates a meter requiring `rate` bytes per second.
+    /// Creates a meter requiring `rate` bytes per second of `socket`.
     ///
     /// `rate` is validated at startup, so the multiplication cannot overflow;
     /// it saturates rather than panicking for a configuration built in code.
+    ///
+    /// Whatever the counter already holds is not credit for a response: the
+    /// handshake's bytes are taken as the opening baseline, as
+    /// [`crate::idle::IdleTimeoutStream::watching_socket`] takes them.
     #[must_use]
-    pub fn new(rate: u64, floor: ResponseFloor) -> Self {
+    pub fn new(rate: u64, floor: ResponseFloor, socket: SocketProgress) -> Self {
         Self {
             required: rate.saturating_mul(WINDOW.as_secs()),
             floor,
             sleep: Box::pin(tokio::time::sleep(WINDOW)),
-            flushed: 0,
-            buffered: 0,
+            observed: socket.count(),
+            socket,
+            credited: 0,
             elapsed: Duration::ZERO,
             since: None,
             blocked: false,
@@ -208,26 +231,19 @@ impl RateMeter {
         }
     }
 
-    /// Records bytes the layer below accepted, which do not count yet.
+    /// Credits this window with bytes the socket has accepted since the last
+    /// look, and takes the new total as the next baseline.
     ///
-    /// Above TLS this means the plaintext was copied into the TLS layer's own
-    /// buffer. `tokio-rustls` says so itself: a write "does not guarantee the
-    /// final data to be sent. To be cautious, you must manually call `flush`."
-    /// Counting here would report a client that takes nothing as fast (#333).
-    pub fn wrote(&mut self, bytes: usize) {
-        self.buffered = self
-            .buffered
-            .saturating_add(u64::try_from(bytes).unwrap_or(u64::MAX));
-    }
-
-    /// Records a completed flush: everything buffered reached the socket.
-    ///
-    /// A flush drives the socket write and reports `Pending` when it would
-    /// block, so a flush that completes is the progress signal.
-    pub fn flushed(&mut self) {
-        self.flushed = self
-            .flushed
-            .saturating_add(std::mem::take(&mut self.buffered));
+    /// One load and one subtraction, run from the task that writes the
+    /// counter. The counter wraps rather than overflowing, so the delta is
+    /// taken wrapping too: at one byte per nanosecond it would take 585 years
+    /// to reach that, and a wrapped total must not read as a negative delta.
+    fn credit(&mut self) {
+        let accepted = self.socket.count();
+        self.credited = self
+            .credited
+            .saturating_add(accepted.wrapping_sub(self.observed));
+        self.observed = accepted;
     }
 
     /// Call after every write-path poll. `true` means cut the connection.
@@ -241,6 +257,10 @@ impl RateMeter {
     /// microseconds, so the window still closes on time.
     pub fn observe(&mut self, cx: &mut Context<'_>, blocked: bool) -> bool {
         let now = Instant::now();
+        // Before anything else, so that bytes the socket accepted while
+        // nothing was owed move the baseline and are then thrown away by the
+        // restarts below, instead of turning up in a later window.
+        self.credit();
         let mut since = self.since.take();
         let was_blocked = self.blocked;
         self.blocked = blocked;
@@ -270,7 +290,7 @@ impl RateMeter {
         }
 
         if self.elapsed >= WINDOW {
-            let met = self.grace || self.flushed >= self.required;
+            let met = self.grace || self.credited >= self.required;
             self.grace = false;
             self.restart();
 
@@ -293,11 +313,12 @@ impl RateMeter {
         false
     }
 
-    /// Starts the window over. Buffered bytes stay: the client has not taken
-    /// them yet, so they count in whichever window it does.
+    /// Starts the window over, crediting nothing forward -- including the
+    /// socket's start-up overrun, which the first window therefore absorbs
+    /// instead of selling to the next one.
     fn restart(&mut self) {
         self.elapsed = Duration::ZERO;
-        self.flushed = 0;
+        self.credited = 0;
         self.since = None;
     }
 }
@@ -315,7 +336,7 @@ mod tests {
     use tokio::time::{Instant, Sleep};
 
     use super::{ResponseFloor, WINDOW};
-    use crate::idle::{IdleTimeoutStream, ReadIdleGate};
+    use crate::idle::{CountingStream, IdleTimeoutStream, ReadIdleGate, SocketProgress};
 
     /// Idle bounds long enough that nothing here reaches them: the floor must
     /// be what cuts a client, never `read_idle` or `write_idle`.
@@ -421,8 +442,9 @@ mod tests {
     /// A socket that takes a burst and then nothing: the slow-read attacker.
     ///
     /// While `reading` it takes everything offered and every flush completes.
-    /// Once it stops, writes are still accepted into the buffer below -- which
-    /// is why a write is not progress (#333) -- and no flush completes again.
+    /// Once it stops, `room` more bytes go into its send buffer -- the bounded
+    /// start-up overrun a counted socket gives a client that stops reading
+    /// (ADR-0024) -- and then it accepts nothing and no flush completes again.
     struct BurstThenStall {
         room: usize,
         reading: Arc<AtomicBool>,
@@ -500,9 +522,34 @@ mod tests {
         }
     }
 
-    fn floored<S>(sink: S, rate: u64, floor: &ResponseFloor) -> IdleTimeoutStream<S> {
-        IdleTimeoutStream::new(sink, LONG, LONG, ReadIdleGate::new())
-            .with_rate_floor(rate, floor.clone())
+    /// A floored stream over `sink` as the socket, counted the way production
+    /// counts it: a [`CountingStream`] around the socket, and the floor above
+    /// reading the counter it feeds.
+    fn floored<S>(
+        sink: S,
+        rate: u64,
+        floor: &ResponseFloor,
+    ) -> IdleTimeoutStream<CountingStream<S>> {
+        let socket = SocketProgress::new();
+        floored_above(
+            CountingStream::new(sink, socket.clone()),
+            &socket,
+            rate,
+            floor,
+        )
+    }
+
+    /// As [`floored`], for a stack whose counter is already wrapped further
+    /// down -- under a TLS layer, which is where production puts it.
+    fn floored_above<S>(
+        io: S,
+        socket: &SocketProgress,
+        rate: u64,
+        floor: &ResponseFloor,
+    ) -> IdleTimeoutStream<S> {
+        IdleTimeoutStream::new(io, LONG, LONG, ReadIdleGate::new())
+            .watching_socket(socket.clone())
+            .with_rate_floor(rate, floor.clone(), socket.clone())
     }
 
     /// The test that matters most: a floor that cuts healthy slow clients is
@@ -602,14 +649,15 @@ mod tests {
         let floor = ResponseFloor::new();
         // No byte is ever credited to the counter: a client that has stopped
         // reading stops the socket accepting, which is what #415 measured.
+        let socket = SocketProgress::new();
         let mut stream = IdleTimeoutStream::new(
             BurstThenStall::new(&reading),
             LONG,
             WRITE_IDLE,
             ReadIdleGate::new(),
         )
-        .watching_socket(crate::idle::SocketProgress::new())
-        .with_rate_floor(RATE, floor.clone());
+        .watching_socket(socket.clone())
+        .with_rate_floor(RATE, floor.clone(), socket);
         assert!(
             stream.meters_throughput(),
             "a configured rate must reach the stream even with the socket watch on it"
@@ -706,8 +754,13 @@ mod tests {
     /// keeps accepting plaintext into its own buffer and reporting it written
     /// -- here it accepts more than a window requires -- while almost nothing
     /// reaches the transport. A floor measured where plaintext is accepted
-    /// would call this client fast and never cut it; measured at the flush, it
-    /// cuts it one window after the grace window.
+    /// would call this client fast and never cut it; measured on the socket
+    /// counter below the handshake (ADR-0025), it cuts it one window after the
+    /// grace window.
+    ///
+    /// The counter goes around the transport **before** `accept`, as `serve`
+    /// wraps it, so the handshake's own bytes are the opening baseline and not
+    /// credit for the response.
     #[tokio::test(start_paused = true)]
     async fn over_tls_only_the_bytes_the_socket_took_count() {
         use std::sync::Arc;
@@ -762,15 +815,17 @@ mod tests {
             std::future::pending::<()>().await;
         });
 
+        let socket = SocketProgress::new();
         let tls = tokio_rustls::TlsAcceptor::from(Arc::new(server))
-            .accept(server_io)
+            .accept(CountingStream::new(server_io, socket.clone()))
             .await
             .expect("the handshake completes");
 
         let floor = ResponseFloor::new();
-        let mut stream = floored(tls, RATE, &floor);
+        let mut stream = floored_above(tls, &socket, RATE, &floor);
         floor.response_started();
         let started = Instant::now();
+        let handshake = socket.count();
         let required = RATE * WINDOW.as_secs();
         // More than a window requires, and well inside what `tokio-rustls`
         // will take into its own buffer.
@@ -801,6 +856,13 @@ mod tests {
             accepted >= required,
             "the TLS layer must accept a window's worth of plaintext after the \
              grace window for this to prove anything, accepted {accepted}"
+        );
+        assert!(
+            socket.count() - handshake < required * 2,
+            "the transport holds far less than the two windows of plaintext \
+             the TLS layer took, or this proves nothing about where bytes are \
+             counted: the socket took {}",
+            socket.count() - handshake
         );
         assert_eq!(
             started.elapsed(),
@@ -840,6 +902,224 @@ mod tests {
             }
         })
         .await
+    }
+
+    /// A socket that accepts `room` bytes and then takes nothing, as a real
+    /// one does once the client stops reading and its send buffer fills.
+    /// `u64::MAX` is a client that keeps reading.
+    struct Socket {
+        room: u64,
+    }
+
+    impl AsyncRead for Socket {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    impl AsyncWrite for Socket {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buffer: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let this = self.get_mut();
+            if this.room == 0 {
+                // `WouldBlock`, the way a full send buffer reports itself.
+                return Poll::Pending;
+            }
+            let taken = u64::try_from(buffer.len())
+                .unwrap_or(u64::MAX)
+                .min(this.room);
+            this.room -= taken;
+            Poll::Ready(Ok(usize::try_from(taken).unwrap_or(usize::MAX)))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// Stands in for the whole client-facing TLS pipeline, as #415 measured
+    /// it: `poll_write` always reports the plaintext taken, because
+    /// `tokio-rustls` copies it into its own buffer, and `poll_flush` **never
+    /// completes**, because hyper refills that buffer from the response body
+    /// before rustls' `sendable_tls` can empty -- 46 of 46 flush polls
+    /// returned `Pending` in the measured run, with 15,063,727 bytes delivered
+    /// through them.
+    ///
+    /// A write hands the plaintext to the socket below, which is where the
+    /// counter sits, so what this layer reports and what the socket takes are
+    /// independent -- which is the whole of #416.
+    struct TlsShaped<S> {
+        socket: S,
+    }
+
+    impl<S: AsyncRead + Unpin> AsyncRead for TlsShaped<S> {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buffer: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.get_mut().socket).poll_read(cx, buffer)
+        }
+    }
+
+    impl<S: AsyncWrite + Unpin> AsyncWrite for TlsShaped<S> {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buffer: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            let this = self.get_mut();
+            // What the socket takes of it is the socket's business; the TLS
+            // layer reports the plaintext buffered either way.
+            let _ = Pin::new(&mut this.socket).poll_write(cx, buffer);
+            Poll::Ready(Ok(buffer.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            let this = self.get_mut();
+            let _ = Pin::new(&mut this.socket).poll_flush(cx);
+            Poll::Pending
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// The production stack in miniature: a socket that accepts `room` bytes,
+    /// the counter around it, a TLS layer whose flush never completes, and the
+    /// floor above all three.
+    fn over_tls_shaped(
+        room: u64,
+        rate: u64,
+        floor: &ResponseFloor,
+    ) -> (
+        SocketProgress,
+        IdleTimeoutStream<TlsShaped<CountingStream<Socket>>>,
+    ) {
+        let socket = SocketProgress::new();
+        let io = TlsShaped {
+            socket: CountingStream::new(Socket { room }, socket.clone()),
+        };
+        let stream = floored_above(io, &socket, rate, floor);
+        (socket, stream)
+    }
+
+    /// #416, the case the old byte source got wrong: a TLS client the socket
+    /// is draining is never cut, however long the transfer runs, even though
+    /// no flush ever completes.
+    ///
+    /// This is the mirror of `idle::tests::a_tls_client_the_socket_is_draining_is_never_cut`
+    /// for the floor. **It is the test that proves the byte source matters.**
+    /// Put the credit back on a completed flush -- `wrote` parking bytes and
+    /// `flushed` moving them into the window, as #414 shipped it -- and this
+    /// fails on the first window it judges: `window 2 of 6: minimum response
+    /// throughput`. The pipeline completes no flush at all, so every window
+    /// is credited zero bytes however fast the client reads, which is what
+    /// #415 measured on a real client taking 15 MB at 483 KiB/s.
+    #[tokio::test(start_paused = true)]
+    async fn a_tls_client_the_socket_is_draining_is_never_cut() {
+        const WINDOWS: u32 = 6;
+
+        let floor = ResponseFloor::new();
+        let (socket, mut stream) = over_tls_shaped(u64::MAX, RATE, &floor);
+        floor.response_started();
+
+        let started = Instant::now();
+        let required = RATE * WINDOW.as_secs();
+        for window in 0..WINDOWS {
+            let before = socket.count();
+            offer_plaintext(&mut stream, required * 2)
+                .await
+                .unwrap_or_else(|error| panic!("window {window} of {WINDOWS}: {error}"));
+            assert!(
+                socket.count() - before >= required,
+                "window {window}: the socket must take a window's worth for this \
+                 to prove anything, took {}",
+                socket.count() - before
+            );
+            tokio::time::advance(WINDOW).await;
+        }
+
+        assert!(
+            !floor.was_cut(),
+            "a client whose socket keeps accepting is above the floor, whatever \
+             the flush says"
+        );
+        assert_eq!(
+            started.elapsed(),
+            WINDOW * WINDOWS,
+            "the transfer must outlast several windows to prove anything"
+        );
+    }
+
+    /// The other half: a TLS client that takes nothing is still cut at two
+    /// windows, after the socket's bounded overrun.
+    ///
+    /// The socket here absorbs 256,397 bytes -- one kernel send buffer plus
+    /// one 64 KiB rustls buffer, as #415 measured on Windows loopback -- and
+    /// then accepts nothing, while the layer above it keeps taking plaintext
+    /// and reporting it written. The overrun is more than two windows require
+    /// at this rate and still buys nothing, because it lands in the response's
+    /// exempt first window and no window carries credit forward.
+    #[tokio::test(start_paused = true)]
+    async fn a_tls_client_that_takes_nothing_is_cut_after_the_bounded_overrun() {
+        /// The measured overrun on Windows loopback (#415, ADR-0024).
+        const OVERRUN: u64 = 256_397;
+
+        let floor = ResponseFloor::new();
+        let (socket, mut stream) = over_tls_shaped(OVERRUN, RATE, &floor);
+        floor.response_started();
+
+        let started = Instant::now();
+        let required = RATE * WINDOW.as_secs();
+
+        // The grace window, where the whole overrun is absorbed.
+        offer_plaintext(&mut stream, OVERRUN + required)
+            .await
+            .expect("the first window of a response is exempt");
+        assert_eq!(
+            socket.count(),
+            OVERRUN,
+            "the socket takes its buffers and not a byte more"
+        );
+        tokio::time::advance(WINDOW).await;
+
+        // The second window: the TLS layer takes another window's worth of
+        // plaintext, and the socket takes none of it.
+        let accepted = offer_plaintext(&mut stream, required)
+            .await
+            .expect("the second window is not over yet");
+        tokio::time::advance(WINDOW).await;
+
+        let error = offer_plaintext(&mut stream, u64::try_from(FRAME).unwrap())
+            .await
+            .expect_err("a client whose socket takes nothing must be cut");
+
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(floor.was_cut(), "the floor is what cut this client");
+        assert!(
+            accepted >= required,
+            "the layer above must accept a window's worth for this to prove \
+             anything, accepted {accepted}"
+        );
+        assert_eq!(socket.count(), OVERRUN, "nothing more reached the socket");
+        assert_eq!(
+            started.elapsed(),
+            WINDOW * 2,
+            "the grace window, then the first window the client fails"
+        );
     }
 
     /// `0` is off, and off means no meter at all: no timer, no counter, and

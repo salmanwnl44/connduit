@@ -72,6 +72,17 @@ rather than skimming:
   that sharing a client between targets with matching trust keeps pools and descriptors
   from multiplying; measurement showed descriptors do not multiply either way, so the
   sharing clause bought 33 KiB per target and was dropped.
+- **D12 was right about the measurement point and wrong about the signal.**
+  ADR-0023 decided bytes count "where they are flushed to the socket," which is
+  sound about what a completed flush proves and assumed one arrives. #415
+  measured that over TLS none completes while a response streams, so that
+  source would have credited zero bytes for every window of a transfer
+  delivering 15 MB to a healthy client — the client the floor exists to keep.
+  The floor is credited by the socket byte counter instead (ADR-0025, #416).
+  Everything else D12 answered stands. Note the warning at the end of this
+  document's ordering section: it predicted a throughput measure would count
+  "bytes TLS accepted rather than bytes the socket took," and the fix for that
+  went one layer too few.
 - **D14's premise was false.** The question asserted that the write deadline
   *must* move below TLS. It did not have to, and did not. Recording the question
   as answered without recording that would invite someone to do the

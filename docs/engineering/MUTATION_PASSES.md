@@ -411,12 +411,14 @@ triage. It has not been run here; see Remaining.
 
 ### Remaining for #401
 
-- **`src/throughput.rs` (M04-03, #414)** has not landed, so it is not passed.
-  The fault to start with is named in ADR-0024's consequences and in #416: the
-  floor's byte source must be the socket counter, because `RateMeter::flushed`
-  would have counted zero bytes for every window of the transfer #415
-  measured. A pass over it should also check the first-window grace and the
-  wire-versus-body difference the ADR records.
+- **`src/throughput.rs` (M04-03, #414)** has not been passed. The fault named
+  in ADR-0024's consequences and in #416 is now fixed and covered: the floor's
+  byte source is the socket counter, because `RateMeter::flushed` would have
+  counted zero bytes for every window of the transfer #415 measured, and
+  `a_tls_client_the_socket_is_draining_is_never_cut` fails with that source
+  restored (#416, ADR-0025). A pass over the module should still check the
+  first-window grace, the per-response generation that grants it, and the
+  wire-versus-body difference ADR-0025 records.
 - **A `cargo mutants` sweep** over `src/selection.rs` and `src/idle.rs`, for
   the mechanical faults a hand-written set does not enumerate. Both drives on
   the machine this pass ran on were at 91% full, so point `TMP`/`TEMP` at
