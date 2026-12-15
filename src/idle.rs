@@ -801,12 +801,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
 #[cfg(test)]
 mod tests {
     use std::io;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
     use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
     use super::{
-        CountingStream, IdleStream, IdleTimeoutStream, LINGER, ReadIdleGate, SocketProgress,
+        Body, Bytes, CountingStream, Frame, GatedBody, GatedResponse, IdleStream,
+        IdleTimeoutStream, LINGER, ReadIdleGate, SizeHint, SocketProgress,
     };
 
     const IDLE: Duration = Duration::from_secs(30);
@@ -2125,5 +2128,96 @@ mod tests {
             tokio::time::timeout(IDLE, stream.write_vectored(&[io::IoSlice::new(b"g")])).await;
         assert!(refused.is_err(), "a full socket accepts nothing more");
         assert_eq!(progress.count(), 4, "and nothing more is counted");
+    }
+
+    /// A body with a known shape, so a wrapper can be checked against it.
+    ///
+    /// Hand-written rather than `http-body-util`'s `Full`, which this crate
+    /// does not depend on. The two methods under test are pure reports about a
+    /// body that has not started, so nothing here is ever polled.
+    struct Shaped(Vec<&'static str>);
+
+    impl Shaped {
+        fn new(frames: &[&'static str]) -> Self {
+            Self(frames.to_vec())
+        }
+    }
+
+    impl Body for Shaped {
+        type Data = Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(
+                self.0
+                    .pop()
+                    .map(|frame| Ok(Frame::data(Bytes::from_static(frame.as_bytes())))),
+            )
+        }
+
+        fn is_end_stream(&self) -> bool {
+            self.0.is_empty()
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            SizeHint::with_exact(self.0.iter().map(|frame| frame.len() as u64).sum())
+        }
+    }
+
+    /// Both gate wrappers report the body they wrap, unchanged.
+    ///
+    /// `is_end_stream` and `size_hint` are pure delegations on `GatedBody` and
+    /// on `GatedResponse`, and nothing asserted either on either: the
+    /// `cargo mutants` sweep for #401 found five of their six mutants alive,
+    /// which is every survivor that sweep produced. They are not cosmetic.
+    /// `is_end_stream` forced to `true` tells the HTTP layer there is nothing
+    /// more to read, which truncates a body; `size_hint` replaced by its
+    /// default turns an exact length into an unbounded one, which changes how
+    /// that body is framed -- on the request wrapper, the length the upstream
+    /// is told to expect.
+    ///
+    /// Both wrappers are checked, because the sweep's point is that the two are
+    /// the same code twice and a test on one says nothing about the other.
+    #[test]
+    fn the_gate_wrappers_report_the_body_they_wrap() {
+        let gate = ReadIdleGate::new();
+
+        let request = GatedBody::new(Shaped::new(&["abcd"]), gate.clone());
+        assert!(
+            !request.is_end_stream(),
+            "a request body with a frame left has not ended"
+        );
+        assert_eq!(
+            request.size_hint().exact(),
+            Some(4),
+            "the wrapper must not turn an exact length into an unknown one"
+        );
+
+        let ended = GatedBody::new(Shaped::new(&[]), gate.clone());
+        assert!(
+            ended.is_end_stream(),
+            "a request body with no frames left has ended"
+        );
+        assert_eq!(ended.size_hint().exact(), Some(0));
+
+        let response = GatedResponse::new(Shaped::new(&["abcd", "efg"]), gate.clone());
+        assert!(
+            !response.is_end_stream(),
+            "a response body with frames left has not ended"
+        );
+        assert_eq!(
+            response.size_hint().exact(),
+            Some(7),
+            "the response wrapper must not lose the length either"
+        );
+
+        let finished = GatedResponse::new(Shaped::new(&[]), gate);
+        assert!(
+            finished.is_end_stream(),
+            "a response body with no frames left has ended"
+        );
     }
 }
