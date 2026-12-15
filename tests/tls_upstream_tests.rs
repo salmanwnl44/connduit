@@ -692,7 +692,11 @@ async fn a_target_without_a_ca_file_builds_no_client_of_its_own() {
 /// `200` where it wanted `504`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_targets_own_client_keeps_the_configured_header_deadline() {
-    let secure = TlsUpstream::start("trusted", "localhost", "over tls").await;
+    // The label names a temporary directory holding this fixture's CA file,
+    // which its Drop removes: two fixtures sharing a label share a directory,
+    // and the first to finish deletes the other's roots. Every label in this
+    // file is therefore distinct.
+    let secure = TlsUpstream::start("header-deadline", "localhost", "over tls").await;
     let mut settings = config(
         vec![upstream("secure", &secure.url(), Some(&secure.ca_file))],
         vec![route("secure-api", "/api", "secure")],
