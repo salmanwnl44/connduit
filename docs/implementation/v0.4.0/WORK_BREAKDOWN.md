@@ -13,8 +13,9 @@
 ### 0.1 This release cannot start on `main` until v0.3.0 is tagged
 
 `docs/operations/RELEASE_CHECKLIST.md:77` records that the release workflow
-"refuses to build if they fail **or if the tag is not on `main`**", and §5 lists
-a "tag is reachable from `main`" check in the `gate` job. So v0.3.0's tag must
+"refuses to build if they fail **or if the tag is not on `main`**", and §3 names
+the "tag is reachable from `main`" check in the `gate` job among the items that
+were new in v0.2.0. So v0.3.0's tag must
 sit on `main`, which means any v0.4.0 behaviour merged to `main` before that tag
 exists would ship inside it, labelled 0.3.0.
 
