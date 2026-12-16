@@ -64,7 +64,7 @@ ticked.
 | Check | Command / evidence |
 |---|---|
 | `main` is green | every check on the commit to be tagged |
-| Version matches everywhere | `Cargo.toml`, `npm/connduit/package.json` and its optional dependencies, and every `npm/platforms/*/package.json` are `0.2.0` |
+| Version matches everywhere | `Cargo.toml`, `npm/connduit/package.json` and its optional dependencies, every `npm/platforms/*/package.json`, and the `connduit` entry in `fuzz/Cargo.lock` are `0.2.0`. Regenerate the lockfile with cargo — `cargo metadata --manifest-path fuzz/Cargo.toml` suffices and changes only that one line — never by hand (`AGENTS.md`). **Added 2026-12-16 (#438):** this row omitted `fuzz/Cargo.lock`, which is why it sat at `0.2.0` through the whole of v0.2.x while `Cargo.toml` read `0.2.1`. CI now fails on the mismatch instead of hiding it, so skipping this step turns the fuzz job red |
 | Changelog | `CHANGELOG.md` has `[0.2.0]` with the right date |
 | Migration guide | `docs/operations/migration-v0.1.0-to-v0.2.0.md` |
 | Support matrix | `docs/operations/SUPPORT_MATRIX.md` matches the release workflow |
