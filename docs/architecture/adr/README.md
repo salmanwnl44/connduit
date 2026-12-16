@@ -83,6 +83,7 @@ There is no ADR-0009. The number was skipped, never used, and is referenced nowh
 | [0002](0002-ai-assisted-development-governance.md) | Govern AI-assisted development | Accepted | 2026-11-26 |
 | [0003](0003-specification-before-implementation.md) | Specification before implementation | Accepted | 2026-11-26 |
 | [0004](0004-rust-toolchain-baseline.md) | Adopt Rust 2024 edition, MSRV 1.85, and a stable toolchain | Accepted | 2026-11-26 |
+| [0030](0030-validation-warnings-travel-as-data.md) | Validation warnings travel as data beside the config, not as log lines | Accepted | 2026-12-16 |
 | [0029](0029-the-pool-keeps-reqwests-idle-and-dns-staleness-is-unbounded.md) | The upstream pool keeps reqwest's 90-second idle, and DNS staleness is bounded by nothing | Accepted | 2026-12-16 |
 | [0028](0028-no-eligible-target-is-its-own-outcome.md) | No eligible target is its own outcome, and its `Retry-After` is the failure window | Accepted | 2026-12-16 |
 | [0027](0027-target-health-is-counted-passively.md) | Target health is counted passively, and a lone target fails fast rather than leaving rotation | Accepted | 2026-12-16 |
