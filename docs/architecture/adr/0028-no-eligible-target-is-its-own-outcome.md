@@ -40,6 +40,18 @@ becomes **required** for this response, not merely permitted, and the pipeline
 table describes v0.1.0 rather than constraining v0.4.0. Recording this is the
 point: a reader who finds `:256` alone would conclude the opposite.
 
+A fourth passage settles the status code itself. `DESIGN.md:595-596`, inside the
+§8.5 health sketch, reads: "If no target is eligible, the default behavior is
+fail-closed with 503. An explicit operator-controlled `panic_mode` may permit
+fail-open behavior." That sketch is **not live specification** -- it is titled
+"Health model in v0.2", the v0.2.0 pack then excluded health checks
+(`VERSION_SCOPE.md:19`, `:32`) and `DESIGN.md:89-91` declares health checks
+unspecified beyond that pack, which is the freedom [ADR-0027](0027-target-health-is-counted-passively.md)
+used to choose a different shape. But on this one point the sketch and this
+decision agree independently, which is worth recording rather than discovering
+later: **fail-closed is the default, and fail-open is an opt-in that does not
+exist yet.**
+
 ### What the protocol fixes
 
 RFC 9110 §10.2.3, verbatim:
@@ -247,6 +259,16 @@ Rejected. ADR-0027 §5 deliberately keeps the lone-target case on
 there, `503` here. Sharing a counter across two status codes would make the
 counter unreadable.
 
+### Failing open instead -- forwarding to an ineligible target anyway
+
+Out of scope, and deliberately not the default. `DESIGN.md:596-597` contemplates
+exactly this as "an explicit operator-controlled `panic_mode`", and the word
+*explicit* is the whole of it: fail-open sends traffic to a target already known
+to be refusing it, which is right only when a stale answer beats no answer, and
+only an operator knows that. Nothing in 0.4.0 provides the knob, and ADR-0027
+D18 adds no configuration, so the default is all there is. `panic_mode` has no
+issue and no milestone; this ADR names it so the gap is on the record.
+
 ### Sending `Retry-After` on every `503`, including draining
 
 Out of scope. Graceful draining is not in 0.4.0, and the delay a draining
@@ -289,7 +311,11 @@ draining.
 - RFC 9110 §10.2.3 (`Retry-After`) and §15.6.4 (`503 Service Unavailable`),
   read from `https://www.rfc-editor.org/rfc/rfc9110.txt`
 - `DESIGN.md` (v0.1.0 pack) `:253-256` (the request pipeline), `:781-782` (the
-  status table), `:797` (the conditional rule)
+  status table), `:797` (the conditional rule), `:588-597` (the §8.5 health
+  sketch: fail-closed with `503`, and `panic_mode` as the fail-open opt-in) --
+  with `VERSION_SCOPE.md:19` and `:32` in the v0.2.0 pack, and
+  `DESIGN.md:89-91` at the repository root, for why §8.5 is a sketch rather
+  than live specification
 - `src/errors/mod.rs:20` (the enum's shape), `:140-144` (the existing header);
   `src/telemetry/counters.rs:17-64` and `:68` (the variants and `ALL`);
   `src/config/validation.rs:630-635` (a target list is never empty)
