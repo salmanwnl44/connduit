@@ -19,6 +19,9 @@ This directory turns the frozen v0.0.1 specification into modules, work packages
 | [`issues.json`](issues.json) | Machine-readable issue specification used to create GitHub issues |
 | [`issue-numbers.json`](issue-numbers.json) | Stable ID → live GitHub issue number map, plus tracking issues |
 | [`v0.1.0/`](v0.1.0/) | v0.1.0 module map, work breakdown, and 44 issues (see below) |
+| [`v0.2.0/`](v0.2.0/) | v0.2.0 module map, work breakdown, and issues |
+| [`v0.3.0/`](v0.3.0/) | v0.3.0 work breakdown — static redundancy |
+| [`v0.4.0/`](v0.4.0/) | v0.4.0 work breakdown — adaptive resilience (planning) |
 
 ---
 
@@ -84,7 +87,7 @@ The first issue to work is `M00-01` (#3). `M01` does not start until `M00-01` bu
 
 ## v0.1.0
 
-The next milestone has its own plan set:
+Shipped. Each release from v0.1.0 on has its own plan set; this one's was:
 
 | Document | Purpose |
 |---|---|
@@ -94,6 +97,20 @@ The next milestone has its own plan set:
 | [`v0.1.0/issue-numbers.json`](v0.1.0/issue-numbers.json) | ID to GitHub issue number map |
 
 Start with **M00-01**, which resolves the pack's internal conflicts. Nothing in M03 or later should begin until those decisions are recorded.
+
+---
+
+## v0.2.0 and later
+
+The milestone sequence through 1.0 is [ADR-0021](../architecture/adr/0021-milestone-structure-to-1.0.md). Each release's plan set lives beside its version:
+
+| Release | Theme | Plan |
+|---|---|---|
+| v0.2.0 | Upstream TLS, plus Windows as a Tier 1 platform ([ADR-0018](../architecture/adr/0018-windows-tier-1.md)) | [`v0.2.0/WORK_BREAKDOWN.md`](v0.2.0/WORK_BREAKDOWN.md), [`v0.2.0/MODULE_MAP.md`](v0.2.0/MODULE_MAP.md) |
+| v0.3.0 | Static redundancy — two or more backends behind one upstream | [`v0.3.0/WORK_BREAKDOWN.md`](v0.3.0/WORK_BREAKDOWN.md) |
+| v0.4.0 | Adaptive resilience — per-target health state, DNS policy | [`v0.4.0/WORK_BREAKDOWN.md`](v0.4.0/WORK_BREAKDOWN.md) |
+
+From v0.3.0 the plan set is the work breakdown alone: the module map and the two JSON files were an artefact of bulk issue creation, and issues are now filed as the plan identifies them.
 
 ---
 
