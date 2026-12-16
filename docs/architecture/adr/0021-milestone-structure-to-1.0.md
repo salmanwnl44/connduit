@@ -4,6 +4,10 @@
 **Date:** 2026-12-10
 **Issue:** #360 (Decision 1)
 **Amends:** `ROADMAP.md`; the milestone table in `versions/connduit-v0.1.0-engineering-pack/DESIGN.md` section 15 (lines 950-1040)
+**Amended:** 2026-12-16 -- the no-eligible-target `503` listed in the 0.3.0 row
+belongs to 0.4.0 (D11, #405). The table below is left exactly as written; see
+**Amendment** at the end. No other row changes, and no part of the milestone
+structure is reversed.
 
 ## Context
 
@@ -104,3 +108,27 @@ Three rules govern the grouping:
 | Keep the design's numbers and absorb access control into 0.3.0 | Makes the mismatch worse: 0.3.0 would hold the deferred resilience work *and* the design's `v0.3`, and nothing would record why |
 | Define 0.3.0 only, leave later milestones unnumbered | Leaves "which release is this for" unanswerable for anything beyond the next release, which is the exact problem #360 raised |
 | Put the snapshot refactor in 0.5.0 with reload | The refactor touches the request path. Reviewing it inside a reload change means reviewing a behaviour-neutral restructuring and a new control channel at once, in the file that holds the GHSA-3gfq-p833-x2r9 fix |
+
+## Amendment, 2026-12-16: the `503` is 0.4.0 content
+
+The 0.3.0 row lists "the no-eligible-target `503`" among this release's
+contents. It is not in v0.3.0 and was never implemented there.
+
+D11 moved it to 0.4.0 before any of it was built, and the reason is that in
+0.3.0 the condition **cannot occur**: validation guarantees every upstream has
+at least one target, there is no health checking until 0.4.0, so no target can
+become ineligible, and two failed connects already answer `502 upstream_connect`,
+which says more than a `503` would. Implementing it in 0.3.0 would have added an
+`Outcome` variant whose counter is always zero, and the `Retry-After` value the
+design allows (DESIGN:781-782) can only be derived from a recovery interval that
+0.3.0 has no way to know.
+
+The row is annotated rather than rewritten because `README.md` section 7 lists
+editing an accepted ADR as an anti-pattern -- it destroys the historical record
+-- and because the row is evidence of something worth keeping: this is what the
+milestone looked like when the structure was decided, before the release found
+out that one of its features had no reachable condition. The release gate for
+v0.3.0 (#403) is what caught the drift.
+
+The 0.4.0 row's "per-target health state machine" is where the `503` lands,
+which is the same place its `Retry-After` value comes from.

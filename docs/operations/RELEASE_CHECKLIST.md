@@ -1,4 +1,8 @@
-# Release checklist — v0.2.0
+# Release checklist
+
+**Release in preparation:** v0.3.0 — section 0. Sections 1 to 8 are the
+procedure, written for v0.2.0 and reused unchanged, with that release's and
+v0.2.1's recorded evidence still in them.
 
 **Owner:** maintainer
 **Rule:** a human signs off. An agent may prepare the release but must not tag
@@ -7,6 +11,53 @@ or publish without explicit instruction (`AGENTS.md` §13).
 
 Nothing below is ticked. Each item is ticked by the person who checked it, with
 the evidence beside it.
+
+## 0. v0.3.0 — prepared by an agent, awaiting the maintainer
+
+Everything in this section is **prepared, not done**. `AGENTS.md` §13 bars an
+agent from tagging or publishing without explicit instruction, so the steps that
+touch a registry or a tag are listed for the maintainer and are deliberately not
+ticked.
+
+### 0.1 What is ready
+
+| Item | State |
+|---|---|
+| Scope | Every issue in `docs/implementation/v0.3.0/WORK_BREAKDOWN.md` is closed. Six register items moved to later milestones with reasons recorded; #330 was declared in 0.3.0 scope and moved to 0.4.0, which is recorded on the issue |
+| Release gates | All ten gates in that document's section 6 carry evidence from the released revision. An eleventh was **removed** rather than met: in 0.3.0 nothing can make a target ineligible, so it would have shipped an `Outcome` whose counter is always zero (D11, #405) |
+| Throughput and memory | Re-measured 2026-12-16 against `v0.2.1` on the release revision: no measurable difference at one route, 8.3% less resident memory, 30.8% more throughput and 39.3% less memory at 201 routes. `docs/engineering/PERFORMANCE_BASELINE.md` section 9. The earlier run predated the throughput floor and could not have satisfied this |
+| Changelog | `[Unreleased]` holds the v0.3.0 entries, including the `ValidatedUpstream` breaking library change, and its subsections are in Keep a Changelog order |
+| Decisions | Every `[DECISION]` is answered and recorded in an ADR. ADR-0026 was written for D08, which had been answered in the work breakdown and in #398 with no ADR — the gate caught that |
+
+### 0.2 What the maintainer still has to do
+
+1. **Bump the version.** Not done here on purpose: `main` should not advertise a
+   version that is not published. Every place it appears:
+   - `Cargo.toml`
+   - `npm/connduit/package.json` and its optional dependencies
+   - every `npm/platforms/*/package.json`
+   - **`fuzz/Cargo.lock`** — regenerate it with cargo, never by hand. It
+     currently says `connduit 0.2.0` against a `Cargo.toml` of `0.2.1`, because
+     the fuzz job is the only CI job that resolves without `--locked` and so
+     never fails on a stale lockfile (#438)
+2. Rename `[Unreleased]` to `[0.3.0]` with the date.
+3. Run section 2's gates on the tag commit, then sections 3 to 7.
+4. **Fill the `Sign-off (human)` row in the v0.2.1 record below**, which is still
+   empty for a release that shipped, and decide whether
+   `Linux and macOS archives run by hand: Not done` is to be closed out.
+5. #367 (deprecate the npm `0.1.0` packages) is **deferred to 0.8.0**, carried on
+   its own issue rather than left as a loose end in this document.
+
+### 0.3 Known gaps, declared
+
+- The `src/config/validation.rs` mutation sweep is carried to 0.4.0 (#436): the
+  run in the working copy is from 2026-12-10 at a scope this repository already
+  knows over-reports by 44%, so its survivors are re-measured rather than
+  counted.
+- The release gate for the fuzz lockfile and `--locked` is 0.4.0 work (#438);
+  only the regeneration in step 1 above belongs to this release.
+
+---
 
 ## 1. Preconditions
 
