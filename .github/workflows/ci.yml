@@ -92,6 +92,16 @@ jobs:
       - name: Format
         run: cargo +stable fmt --check
         working-directory: fuzz
+      # `cargo fuzz` accepts no `--locked` and forwards no cargo arguments, so
+      # the lockfile is verified by a separate command. Without this the fuzz
+      # job is the one job free to re-resolve and rewrite `fuzz/Cargo.lock` on
+      # the runner, which is how it stayed stale across all of v0.2.x (#438).
+      # `cargo metadata` resolves without compiling, so this costs seconds, and
+      # `--locked` makes needing to change the lockfile exit non-zero instead of
+      # silently rewriting it.
+      - name: Verify the lockfile is current
+        run: cargo metadata --locked --format-version 1 > /dev/null
+        working-directory: fuzz
       # `cargo fuzz run` exits non-zero on a crash or an ASan finding, so the
       # job is the failure signal. Nothing here tolerates a crash.
       - name: Build targets
