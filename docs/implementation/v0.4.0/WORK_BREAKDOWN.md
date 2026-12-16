@@ -1,6 +1,6 @@
 # Work Breakdown — CONNDUIT v0.4.0
 
-**Status:** Planning. No implementation issue in this document may start before the decision it depends on is recorded.
+**Status:** Planning. No implementation issue in this document may start before the decision it depends on is recorded. **As of 2026-12-16 every decision D15-D25 is recorded** (ADR-0027 through ADR-0030), so that condition no longer blocks anything; what remains is §0.1's tag gate, and it binds only behaviour.
 **Scope:** v0.4.0 only. Later releases are listed in [ADR-0021](../../architecture/adr/0021-milestone-structure-to-1.0.md) and are out of scope here.
 **Theme:** Adaptive resilience — a per-target health state machine, passive signals before active probes, and a DNS policy.
 **Milestone structure:** [ADR-0021](../../architecture/adr/0021-milestone-structure-to-1.0.md), the `0.4.0` row.
@@ -24,10 +24,34 @@ the workflow would refuse it.
 
 **Therefore:** planning documents, ADRs and issue grooming for this release may
 land on `main` now — a planning document inside the v0.3.0 tag is harmless and
-arguably accurate, since the planning did happen during 0.3.0. **Code may not.**
-Every implementation issue in sections 3 to 5 is blocked on the v0.3.0 tag,
-which only the maintainer can create (`AGENTS.md` §13 bars an agent from
-tagging). This is recorded once here rather than repeated on eleven issues.
+arguably accurate, since the planning did happen during 0.3.0. **Behaviour may
+not.** It is blocked on the v0.3.0 tag, which only the maintainer can create
+(`AGENTS.md` §13 bars an agent from tagging). This is recorded once here rather
+than repeated on every issue.
+
+**Corrected 2026-12-16:** this paragraph originally read "**Code may not.**
+Every implementation issue in sections 3 to 5 is blocked on the v0.3.0 tag."
+~~That conclusion is wider than the premise above it supports.~~ The premise is
+that v0.4.0 **behaviour** merged before the tag would ship inside it, labelled
+0.3.0. A test-only or CI-only change ships no behaviour -- tests are not in the
+binary at all -- so the tag-reachability constraint does not reach it. §5 says
+as much about #420 already ("a flaky-suite fix, not a behaviour change"), which
+made this document contradict itself.
+
+| Blocked on the tag | Not blocked |
+|---|---|
+| §§3-4 in full, plus **#330** and **#431** from §5 -- all of it changes what an operator sees | **#420, #428, #435, #436, #438, #450** -- tests and CI only |
+
+Two caveats on the right-hand column, so it is not read as a free pass:
+
+1. The release gates (`RELEASE_CHECKLIST.md` §2) run the suite **on the tag
+   commit**, so test churn landing just before a tag adds risk to that tag.
+   #450 is a flaky test by definition. This is a judgement about timing, not a
+   prohibition.
+2. **#438 is arguably better fixed before the tag than after.** A CI job
+   resolving dependencies without `--locked`, against a lockfile stale for a
+   whole release, is a release-integrity problem, and v0.3.0 is the release it
+   was stale through.
 
 ### 0.2 The design specifies the feature and almost none of its parameters
 
