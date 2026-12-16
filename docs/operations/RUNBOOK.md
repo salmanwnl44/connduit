@@ -94,7 +94,7 @@ or has been abandoned.
 | `duration_ms` | the whole exchange, including the response body |
 | `upstream_ttfb_ms` | dispatch to upstream response headers; absent unless forwarded |
 | `bytes_in`, `bytes_out` | request-body bytes sent upstream, response-body bytes relayed |
-| `outcome` | `forwarded`, `forwarded_after_retry`, `client_abort`, `upstream_abort`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_tls`, `upstream_connect_timeout`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented`, `client_too_slow` |
+| `outcome` | `forwarded`, `forwarded_after_retry`, `client_abort`, `upstream_abort`, `route_not_found`, `method_not_allowed`, `bad_request`, `internal_error`, `upstream_error`, `upstream_connect`, `upstream_tls`, `upstream_connect_timeout`, `upstream_timeout`, `capacity_exceeded`, `payload_too_large`, `not_implemented`, `client_timeout`, `client_too_slow` |
 
 `client_too_slow` means the gateway cut the connection because the client took
 bytes more slowly than `limits.min_response_rate` while a response was being
