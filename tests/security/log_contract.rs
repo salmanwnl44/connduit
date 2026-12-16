@@ -490,11 +490,14 @@ async fn the_request_event_never_carries_the_request_path() {
 async fn the_startup_event_has_the_operator_fields() {
     let capture = capture();
 
+    let public = support::free_address();
+    let admin = support::free_address();
+
     let path = std::env::temp_dir().join(format!("connduit-log-{}.toml", std::process::id()));
-    std::fs::write(&path, config_toml()).expect("write the temporary config");
+    std::fs::write(&path, config_toml(public, admin)).expect("write the temporary config");
 
     let run_path = path.clone();
-    let server = tokio::spawn(async move { connduit::run(&run_path).await });
+    let mut server = tokio::spawn(async move { connduit::run(&run_path).await });
 
     // The startup line is synchronous; poll the capture rather than guess.
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -503,9 +506,24 @@ async fn the_startup_event_has_the_operator_fields() {
         .lines()
         .any(|line| line.contains("\"message\":\"listening\""))
     {
+        // Before #420 this loop could only time out, so a port taken from
+        // under the test -- certain when something held the hardcoded 18081 --
+        // reported "the startup event never appeared" and sent the reader
+        // port-hunting with `netstat`. `run` returning first means start-up
+        // failed, and `StartupError::Bind` already names the address.
+        if server.is_finished() {
+            let outcome = (&mut server).await.expect("the gateway task did not panic");
+            let _ = std::fs::remove_file(&path);
+            match outcome {
+                Err(error) => panic!("the gateway did not start: {error}"),
+                Ok(()) => panic!("the gateway returned before it logged that it was listening"),
+            }
+        }
+
         assert!(
             Instant::now() < deadline,
-            "the startup event never appeared"
+            "the startup event never appeared within 5s; \
+             the gateway was still running, on {public} and {admin}"
         );
         tokio::task::yield_now().await;
     }
@@ -525,12 +543,18 @@ async fn the_startup_event_has_the_operator_fields() {
 }
 
 /// Minimal TOML for `run`, so the startup event is produced by the real path.
-fn config_toml() -> String {
-    r#"version = 2
+///
+/// Both addresses are passed in rather than fixed: ports `18081` and `18082`
+/// were hardcoded here, and a benchmark harness holding them failed this test
+/// twice in one day with nothing but "the startup event never appeared"
+/// (#420). `support::free_address` explains the window that replaces it.
+fn config_toml(public: SocketAddr, admin: SocketAddr) -> String {
+    format!(
+        r#"version = 2
 
 [[listeners]]
 name = "public"
-address = "127.0.0.1:18081"
+address = "{public}"
 
 [limits]
 max_connections = 1000
@@ -547,7 +571,7 @@ read_idle = "60s"
 write_idle = "30s"
 
 [admin]
-address = "127.0.0.1:18082"
+address = "{admin}"
 
 [[upstreams]]
 id = "users"
@@ -562,7 +586,7 @@ upstream = "users"
 path_type = "prefix"
 path = "/api"
 "#
-    .to_owned()
+    )
 }
 
 /// A refused transfer coding is the gateway's answer, not the HTTP layer's.

@@ -6,6 +6,13 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// A valid configuration, used as a template.
+///
+/// The address below is a **placeholder and is never bound**: both callers
+/// replace it with a free one before the gateway sees it. Left as a literal
+/// because `replace` needs something to match, and kept documented because a
+/// future caller using `VALID` unaltered would bind `18080` and reintroduce
+/// the collision #420 fixed.
 const VALID: &str = r#"
 version = 2
 
