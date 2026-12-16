@@ -16,17 +16,11 @@ use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use support::{MockUpstream, watch_for_listening};
+use support::{MockUpstream, free_address, watch_for_listening};
 
 /// `CREATE_NEW_PROCESS_GROUP`: the child becomes the root of its own group, so
 /// a control event can be addressed to it alone.
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-
-/// Returns a loopback address that was free a moment ago.
-fn free_address() -> SocketAddr {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a probe port");
-    probe.local_addr().expect("read the local address")
-}
 
 /// A configuration file that removes itself when the test ends.
 struct TempConfig(std::path::PathBuf);
