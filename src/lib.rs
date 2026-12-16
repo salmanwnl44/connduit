@@ -2413,4 +2413,161 @@ path = "/api/users"
         );
         assert_eq!(counted(&state, Outcome::ClientTooSlow), 0);
     }
+
+    /// A throwaway server identity on disk, removed when the test ends.
+    ///
+    /// `tls::load_server` takes paths, so a test that needs `config.tls` to be
+    /// `Some(..)` has to write a pair out. `tests/tls_listener_tests.rs` has
+    /// the same shape for the same reason; this one lives in the crate because
+    /// `serve_connections` is private.
+    struct Identity {
+        directory: PathBuf,
+        certificate: rustls::pki_types::CertificateDer<'static>,
+        tls: crate::tls::ServerTls,
+    }
+
+    impl Identity {
+        fn new(name: &str) -> Self {
+            let directory = std::env::temp_dir()
+                .join(format!("connduit-serve-tls-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&directory).expect("create the temporary directory");
+
+            let generated = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()])
+                .expect("generate a throwaway certificate");
+            let certificate_path = directory.join("server.crt");
+            let key_path = directory.join("server.key");
+            std::fs::write(&certificate_path, generated.cert.pem()).expect("write the certificate");
+            std::fs::write(&key_path, generated.signing_key.serialize_pem())
+                .expect("write the key");
+
+            Self {
+                tls: crate::tls::load_server(&certificate_path, &key_path)
+                    .expect("the generated pair loads"),
+                certificate: generated.cert.der().clone(),
+                directory,
+            }
+        }
+
+        /// Drives the client half of the handshake, trusting this identity
+        /// alone.
+        async fn connect(
+            &self,
+            io: tokio::io::DuplexStream,
+        ) -> tokio_rustls::client::TlsStream<tokio::io::DuplexStream> {
+            use std::sync::Arc;
+
+            let mut roots = rustls::RootCertStore::empty();
+            roots
+                .add(self.certificate.clone())
+                .expect("the certificate is a usable trust anchor");
+            let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .expect("the provider supports the default protocol versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+
+            tokio_rustls::TlsConnector::from(Arc::new(config))
+                .connect(
+                    rustls::pki_types::ServerName::try_from("localhost")
+                        .expect("a valid server name"),
+                    io,
+                )
+                .await
+                .expect("the handshake completes")
+        }
+    }
+
+    impl Drop for Identity {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
+    }
+
+    /// Forwards one request over TLS, through `serve_connections`'s own
+    /// wiring, and returns the gateway's answer.
+    ///
+    /// Criterion 1 of #435: an end-to-end TLS connection through
+    /// `serve_connections` under a paused clock, over the `OneConnection`
+    /// listener. Nothing else reaches that path. `tests/tls_listener_tests.rs`
+    /// drives TLS through `serve`, which binds a real port, and
+    /// `src/throughput.rs`'s `over_tls_only_the_bytes_the_socket_took_count`
+    /// says in its own doc comment that it *models* the wiring "as `serve`
+    /// wraps it" -- by construction, so it cannot observe the line that wraps.
+    ///
+    /// Not `start_paused`: the upstream round trip runs in real time for the
+    /// reason [`backend`] gives. The handshake itself does run under a paused
+    /// clock in `over_tls_only_the_bytes_the_socket_took_count`, so the pause
+    /// is not what this avoids -- `reqwest` is.
+    async fn forwarded_over_tls(identity: &Identity, body: usize) -> String {
+        let upstream = backend(body).await;
+        let mut config = floored(0);
+        config.tls = Some(identity.tls.clone());
+        config.upstreams[0].targets[0].url =
+            url::Url::parse(&format!("http://{upstream}")).expect("the backend URL parses");
+
+        // Room for the whole answer, so this test is about the wiring and not
+        // about any deadline.
+        let (server, client_io) = tokio::io::duplex(64 * 1024);
+        let serving = tokio::spawn(serve_connections(
+            OneConnection(Some(server)),
+            AppState::new(config, client()),
+            std::future::pending(),
+            DRAIN_TIMEOUT,
+        ));
+
+        let mut peer = identity.connect(client_io).await;
+        peer.write_all(b"GET /api/users HTTP/1.1\r\nHost: gateway\r\n\r\n")
+            .await
+            .expect("the request head is written");
+
+        // Reads until the whole body is in rather than a fixed count: the
+        // response head's length is hyper's business, not this test's.
+        // Bounded, so a gateway that never answers fails this test rather
+        // than hanging it (#428).
+        let want = "y".repeat(body);
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            let mut answer = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match peer.read(&mut chunk).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(taken) => answer.extend_from_slice(&chunk[..taken]),
+                }
+                if String::from_utf8_lossy(&answer).contains(&want) {
+                    break;
+                }
+            }
+            answer
+        })
+        .await
+        .expect("the gateway answers within ten seconds");
+
+        serving.abort();
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    /// The TLS path through `serve_connections`, end to end.
+    ///
+    /// A request arrives over a real handshake, is forwarded, and the answer
+    /// comes back encrypted. The whole stack `serve_connections` assembles is
+    /// in the path: the socket byte counter below the TLS position, the
+    /// handshake under its own deadline, the read gate and both idle bounds.
+    #[tokio::test]
+    async fn the_serve_wiring_serves_a_request_over_tls() {
+        const BODY: usize = 64;
+
+        let identity = Identity::new("forwarded");
+        let answer = forwarded_over_tls(&identity, BODY).await;
+
+        assert!(
+            answer.starts_with("HTTP/1.1 200 OK"),
+            "the gateway answers over TLS: {answer:?}"
+        );
+        assert!(
+            answer.contains(&"y".repeat(BODY)),
+            "the upstream body arrives intact over TLS"
+        );
+    }
 }
