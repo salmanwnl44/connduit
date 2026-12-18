@@ -13,7 +13,7 @@ use connduit::config::{
 use connduit::{AppState, StartupError, run, serve, serve_with_shutdown};
 use http::Method;
 use reqwest::StatusCode;
-use support::MockUpstream;
+use support::{MockUpstream, free_address, must_fail_before_serving};
 use tokio::net::TcpListener;
 
 const VALID: &str = r#"
@@ -129,9 +129,7 @@ async fn an_occupied_admin_port_is_a_startup_error() {
         .replace("127.0.0.1:19901", &admin_address.to_string());
     let file = TempConfig::new("admin-occupied", &config);
 
-    let error = run(&file.0)
-        .await
-        .expect_err("an occupied admin port must fail startup");
+    let error = must_fail_before_serving(run(&file.0)).await;
 
     match error {
         StartupError::Bind {
@@ -148,12 +146,12 @@ async fn an_occupied_port_is_a_startup_error() {
     let address = occupied.local_addr().expect("read the local address");
     let file = TempConfig::new(
         "occupied",
-        &VALID.replace("127.0.0.1:8080", &address.to_string()),
+        &VALID
+            .replace("127.0.0.1:8080", &address.to_string())
+            .replace("127.0.0.1:19901", &free_address().to_string()),
     );
 
-    let error = run(&file.0)
-        .await
-        .expect_err("binding an occupied port must fail");
+    let error = must_fail_before_serving(run(&file.0)).await;
 
     match error {
         StartupError::Bind {
@@ -534,7 +532,9 @@ async fn ctrl_c_stops_the_process_cleanly() {
         std::env::temp_dir().join(format!("connduit-shutdown-{}.toml", std::process::id()));
     std::fs::write(
         &config,
-        VALID.replace("127.0.0.1:8080", &address.to_string()),
+        VALID
+            .replace("127.0.0.1:8080", &address.to_string())
+            .replace("127.0.0.1:19901", &free_address().to_string()),
     )
     .expect("write the temporary config");
 

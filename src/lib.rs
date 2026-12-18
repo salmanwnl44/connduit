@@ -1968,12 +1968,43 @@ path = "/api/users"
         assert!(waited.is_err(), "no event was sent, so nothing may resolve");
     }
 
+    /// Awaits a `run` that must fail before it starts serving.
+    ///
+    /// # Why this is not a bare `await`
+    ///
+    /// `run` binds its listeners and then serves until shutdown, so a
+    /// start-up that unexpectedly *succeeds* never returns and the test parks
+    /// instead of failing. #436's sweep hit exactly that: deleting the `!`
+    /// from `validate_with_budget`'s error check made validation accept an
+    /// invalid document, `reports_invalid_configuration` served for ever, and
+    /// `cargo mutants` reported `Timeout` for a mutant that
+    /// `a_valid_configuration_reaches_the_bind_step` had already caught. The
+    /// hang hid the kill.
+    ///
+    /// Two of these tests look safe because they hold a port, so `run` fails
+    /// at `Bind` whatever validation decided. That protection is incidental:
+    /// it depends on which error comes first, which is the thing under test.
+    ///
+    /// This is #428's fix applied to `run`. The call sites keep their own
+    /// assertions.
+    async fn must_fail_before_serving(
+        run: impl std::future::Future<Output = Result<(), StartupError>>,
+    ) -> StartupError {
+        tokio::time::timeout(std::time::Duration::from_secs(30), run)
+            .await
+            .expect(
+                "start-up did not fail: `run` was still serving after 30s, \
+                 so this would have hung instead of failing",
+            )
+            .expect_err("start-up must fail")
+    }
+
     #[tokio::test]
     async fn reports_a_missing_configuration_file() {
         let path =
             std::env::temp_dir().join(format!("connduit-run-absent-{}.toml", std::process::id()));
 
-        let error = run(&path).await.expect_err("a missing file must fail");
+        let error = must_fail_before_serving(run(&path)).await;
 
         assert!(
             matches!(
@@ -1988,7 +2019,7 @@ path = "/api/users"
     async fn reports_invalid_configuration() {
         let file = TempConfig::new("invalid", &VALID.replace("version = 2", "version = 3"));
 
-        let error = run(&file.0).await.expect_err("version 3 must be rejected");
+        let error = must_fail_before_serving(run(&file.0)).await;
 
         match error {
             StartupError::Invalid { errors, .. } => {
@@ -2013,7 +2044,7 @@ path = "/api/users"
             &VALID.replace("127.0.0.1:8080", &address.to_string()),
         );
 
-        let error = run(&file.0).await.expect_err("an occupied port must fail");
+        let error = must_fail_before_serving(run(&file.0)).await;
 
         assert!(
             matches!(error, StartupError::Bind { .. }),

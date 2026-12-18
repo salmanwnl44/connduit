@@ -47,6 +47,35 @@ pub fn free_address() -> SocketAddr {
     probe.local_addr().expect("read the local address")
 }
 
+/// Awaits a `run` that must fail before it starts serving.
+///
+/// # Why this is not a bare `await`
+///
+/// `run` binds its listeners and then serves until shutdown, so a start-up
+/// that unexpectedly *succeeds* never returns and the test parks instead of
+/// failing. #436's sweep hit exactly that shape in the crate's own tests: a
+/// mutant that made validation accept an invalid document left
+/// `reports_invalid_configuration` serving for ever, and `cargo mutants`
+/// reported `Timeout` for a mutant another test had already caught -- the
+/// hang hid the kill.
+///
+/// A test that holds a port looks safe, because `run` then fails at `Bind`
+/// whatever validation decided. That protection is incidental: it depends on
+/// which error comes first, which is the thing under test.
+///
+/// This is #428's fix applied to `run`. Callers keep their own assertions.
+pub async fn must_fail_before_serving(
+    run: impl std::future::Future<Output = Result<(), connduit::StartupError>>,
+) -> connduit::StartupError {
+    tokio::time::timeout(Duration::from_secs(30), run)
+        .await
+        .expect(
+            "start-up did not fail: `run` was still serving after 30s, \
+             so this would have hung instead of failing",
+        )
+        .expect_err("start-up must fail")
+}
+
 /// What the upstream does once it has read a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Behaviour {
