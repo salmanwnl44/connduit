@@ -8,7 +8,7 @@
 //! The counters are plain atomics. They are read by the admin listener and are
 //! never used to make request decisions.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use serde::Serialize;
 
@@ -129,6 +129,19 @@ pub struct Counters {
     outcomes: [AtomicU64; Outcome::ALL.len()],
     retries: AtomicU64,
     capacity_rejections: AtomicU64,
+    /// Entries in the accept loop's connection task set.
+    ///
+    /// A gauge, not a count of events, and the only one here. It exists
+    /// because a finished connection task stays in that set, holding its
+    /// allocation, until it is joined (`serve`, `src/lib.rs`), and nothing
+    /// else can observe that: a task that decremented on its own exit would
+    /// read zero while every finished task still sat in the set, which is the
+    /// exact regression this measures.
+    ///
+    /// Deliberately **not** in [`Snapshot`], so `/stats` is unchanged. Putting
+    /// a gauge on the admin listener is an operator-visible decision this does
+    /// not take.
+    connection_tasks: AtomicUsize,
 }
 
 impl Counters {
@@ -140,7 +153,24 @@ impl Counters {
             outcomes: std::array::from_fn(|_| AtomicU64::new(0)),
             retries: AtomicU64::new(0),
             capacity_rejections: AtomicU64::new(0),
+            connection_tasks: AtomicUsize::new(0),
         }
+    }
+
+    /// Records how many connection tasks the accept loop is holding.
+    ///
+    /// Called by `serve` with the set's own length after every spawn and every
+    /// join, so this is the set's size rather than a tally kept in parallel
+    /// with it — a tally could drift from the set it claims to describe.
+    pub fn set_connection_tasks(&self, tasks: usize) {
+        self.connection_tasks.store(tasks, Ordering::Relaxed);
+    }
+
+    /// Returns the connection tasks the accept loop is holding, finished but
+    /// unjoined ones included.
+    #[must_use]
+    pub fn connection_tasks(&self) -> usize {
+        self.connection_tasks.load(Ordering::Relaxed)
     }
 
     /// Records that one request entered the handler.
