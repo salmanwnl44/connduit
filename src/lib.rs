@@ -560,6 +560,9 @@ where
         .max_header_bytes
         .max(config::MIN_HEADER_BYTES);
     let max_header_count = state.config().limits.max_header_count;
+    // Taken before the state moves into the router. The gauge is published from
+    // the set's own `len`, so it cannot drift from the set it describes.
+    let gauge = state.counters_handle();
     let router = Router::new().fallback(handle).with_state(state);
 
     let (close, _) = tokio::sync::watch::channel(false);
@@ -573,7 +576,9 @@ where
             // until it is joined. Join them as they end: otherwise the set
             // grows by one entry for every connection the process ever
             // accepted. An empty set disables this branch for the iteration.
-            Some(_) = connections.join_next() => {}
+            Some(_) = connections.join_next() => {
+                gauge.set_connection_tasks(connections.len());
+            }
             accepted = listener.accept() => {
                 let (io, remote) = accepted;
                 let remote: SocketAddr = remote.into();
@@ -682,6 +687,7 @@ where
                         }
                     }
                 });
+                gauge.set_connection_tasks(connections.len());
             }
         }
     }
@@ -692,7 +698,9 @@ where
     // how long the whole set may take.
     let _ = close.send(true);
     let drained = tokio::time::timeout(drain, async {
-        while connections.join_next().await.is_some() {}
+        while connections.join_next().await.is_some() {
+            gauge.set_connection_tasks(connections.len());
+        }
     })
     .await;
 

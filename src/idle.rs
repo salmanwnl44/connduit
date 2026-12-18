@@ -800,6 +800,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for IdleTimeoutStream<S> {
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
     use std::io;
     use std::pin::Pin;
     use std::task::{Context, Poll};
@@ -815,6 +816,35 @@ mod tests {
     const IDLE: Duration = Duration::from_secs(30);
     const LONG: Duration = Duration::from_secs(3600);
 
+    /// How long a test waits for a deadline that is supposed to fire.
+    ///
+    /// Four periods: far enough past the bound under test that a correct
+    /// deadline is never cut short, close enough that a broken one fails at
+    /// once.
+    const PATIENCE: Duration = Duration::from_secs(IDLE.as_secs() * 4);
+
+    /// Awaits an operation that a deadline is supposed to cut.
+    ///
+    /// # Why this is not a bare `await`
+    ///
+    /// Under `start_paused` a deadline that never fires does not fail the
+    /// test, it parks it for ever. Auto-advance moves the clock only while a
+    /// timer is pending, so once the timer is gone there is nothing to advance
+    /// to and the task is never woken again. #401's mutation pass hit this
+    /// three times; one run spun for 57 minutes before it was killed by hand,
+    /// and the orphaned test binary kept going after its `cargo test` had
+    /// exited (#428).
+    ///
+    /// Wrapping the await keeps a timer pending, so the clock still advances,
+    /// and turns "the deadline never fired" from a hang into a named failure.
+    /// The call sites keep their own assertions: this only bounds the wait.
+    async fn must_not_park<T>(operation: impl Future<Output = T>) -> T {
+        tokio::time::timeout(PATIENCE, operation).await.expect(
+            "the deadline never fired: still waiting after four periods, \
+             so this would have hung instead of failing",
+        )
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stalled_read_aborts_at_the_deadline() {
         let (input, _peer) = duplex(64);
@@ -822,8 +852,7 @@ mod tests {
         let started = tokio::time::Instant::now();
 
         let mut buffer = [0u8; 1];
-        let error = stream
-            .read(&mut buffer)
+        let error = must_not_park(stream.read(&mut buffer))
             .await
             .expect_err("a stalled read must fail");
 
@@ -843,8 +872,7 @@ mod tests {
             .expect("the buffered byte is accepted");
         let started = tokio::time::Instant::now();
 
-        let error = stream
-            .write_all(b"b")
+        let error = must_not_park(stream.write_all(b"b"))
             .await
             .expect_err("a stalled write must fail");
 
@@ -899,7 +927,7 @@ mod tests {
 
         // Once writes stop, the same read times out one bound later.
         let started = tokio::time::Instant::now();
-        let error = read
+        let error = must_not_park(read)
             .await
             .expect("the read task completes")
             .expect_err("no activity in either direction must time out");
@@ -922,8 +950,7 @@ mod tests {
         // The exchange is over: the bound applies again, from now.
         gate.exchange_finished();
         let started = tokio::time::Instant::now();
-        let error = stream
-            .read(&mut buffer)
+        let error = must_not_park(stream.read(&mut buffer))
             .await
             .expect_err("the keep-alive wait is bounded");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -944,8 +971,7 @@ mod tests {
         gate.body_awaited(true);
         let started = tokio::time::Instant::now();
         let mut buffer = [0u8; 1];
-        let error = stream
-            .read(&mut buffer)
+        let error = must_not_park(stream.read(&mut buffer))
             .await
             .expect_err("a stalled upload must fail");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -969,8 +995,7 @@ mod tests {
         // The forwarder asks for the body: the bound applies, from now.
         gate.body_awaited(true);
         let started = tokio::time::Instant::now();
-        let error = stream
-            .read(&mut buffer)
+        let error = must_not_park(stream.read(&mut buffer))
             .await
             .expect_err("a body that is asked for and does not come must fail");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -1021,8 +1046,7 @@ mod tests {
         gate.exchange_finished();
         let started = tokio::time::Instant::now();
         let mut buffer = [0u8; 1];
-        let error = stream
-            .read(&mut buffer)
+        let error = must_not_park(stream.read(&mut buffer))
             .await
             .expect_err("the keep-alive wait is bounded");
 
@@ -1053,8 +1077,7 @@ mod tests {
 
         let started = tokio::time::Instant::now();
         let mut buffer = [0u8; 1];
-        let error = stream
-            .read(&mut buffer)
+        let error = must_not_park(stream.read(&mut buffer))
             .await
             .expect_err("a stalled read must fail");
 
@@ -1119,8 +1142,7 @@ mod tests {
         assert!(polled, "the body is waiting for bytes");
 
         let mut buffer = [0u8; 1];
-        let error = stream
-            .read(&mut buffer)
+        let error = must_not_park(stream.read(&mut buffer))
             .await
             .expect_err("an awaited body that does not come must fail");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
@@ -1213,7 +1235,7 @@ mod tests {
         assert!(matches!(next(&mut stream).await, Some(Ok(_))));
 
         let started = tokio::time::Instant::now();
-        let error = next(&mut stream)
+        let error = must_not_park(next(&mut stream))
             .await
             .expect("the stall surfaces as an item")
             .expect_err("a stalled stream must fail");
@@ -1295,8 +1317,7 @@ mod tests {
         assert!(waited.is_err(), "a streaming response suspends the bound");
 
         drop(response);
-        let error = stream
-            .read(&mut buffer)
+        let error = must_not_park(stream.read(&mut buffer))
             .await
             .expect_err("after the response the keep-alive wait is bounded");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
