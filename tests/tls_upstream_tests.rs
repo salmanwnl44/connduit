@@ -19,6 +19,8 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+mod support;
+
 /// A throwaway certificate and the key that signed it.
 ///
 /// Held apart from the listener so a second listener can present the same
@@ -717,4 +719,140 @@ async fn a_targets_own_client_keeps_the_configured_header_deadline() {
         1,
         "the outcome names the response-header deadline"
     );
+}
+
+/// A configuration file that removes itself when the test ends.
+struct TempConfig(PathBuf);
+
+impl TempConfig {
+    fn new(name: &str, contents: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "connduit-tls-upstream-{}-{name}.toml",
+            std::process::id()
+        ));
+        std::fs::write(&path, contents).expect("write the temporary config");
+        Self(path)
+    }
+}
+
+impl Drop for TempConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A configuration naming one `https` target and the `ca_file` that trusts it.
+///
+/// TOML literal strings, because a Windows path is full of backslashes and a
+/// basic string would read them as escapes.
+fn config_toml(
+    public: SocketAddr,
+    admin: SocketAddr,
+    url: &str,
+    ca_file: &std::path::Path,
+) -> String {
+    format!(
+        r#"version = 2
+
+[[listeners]]
+name = "public"
+address = "{public}"
+
+[limits]
+max_connections = 1000
+max_in_flight = 800
+max_header_bytes = 16384
+max_header_count = 100
+max_request_body = "10MiB"
+
+[timeouts]
+client_header = "10s"
+upstream_connect = "5s"
+upstream_ttfb = "60s"
+read_idle = "60s"
+write_idle = "30s"
+
+[admin]
+address = "{admin}"
+
+[[upstreams]]
+id = "secure"
+[[upstreams.targets]]
+url = "{url}"
+ca_file = '{ca}'
+
+[[routes]]
+id = "secure-api"
+methods = ["GET"]
+upstream = "secure"
+[routes.match]
+path_type = "prefix"
+path = "/api"
+"#,
+        ca = ca_file.display()
+    )
+}
+
+/// A target that carries its own trust roots is reached through `run`, not
+/// only through a hand-built `AppState`.
+///
+/// Every other test here builds `AppState` directly, so none of them runs
+/// `run`'s own line -- `.with_target_clients(target_clients)`. Dropping it
+/// passed the whole suite (L28 in `docs/engineering/MUTATION_PASSES.md`):
+/// `upstream_for` then falls back to the default client for every target, and
+/// a target with its own `ca_file` silently loses its roots. That is a
+/// configuration that works in a unit test and fails in production, which is
+/// the worst shape a gap can have.
+///
+/// `run` binds its listeners and serves, so it is driven as a task and the
+/// request is the signal that start-up finished.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_gives_a_target_with_its_own_ca_file_a_client_that_trusts_it() {
+    let secure = TlsUpstream::start("run-targets", "localhost", "over tls").await;
+    let public = support::free_address();
+    let admin = support::free_address();
+    let config = TempConfig::new(
+        "run-targets",
+        &config_toml(public, admin, &secure.url(), &secure.ca_file),
+    );
+
+    let path = config.0.clone();
+    let mut gateway = tokio::spawn(async move { connduit::run(&path).await });
+
+    // Retry until the listener is up. A failed connect means `run` has not
+    // bound yet; `run` having returned means it never will, and
+    // `StartupError` says why -- without this the failure would be a
+    // connection refused with no reason attached (#428, #420).
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if gateway.is_finished() {
+            match (&mut gateway)
+                .await
+                .expect("the gateway task did not panic")
+            {
+                Err(error) => panic!("the gateway did not start: {error}"),
+                Ok(()) => panic!("the gateway returned before it served anything"),
+            }
+        }
+        if tokio::net::TcpStream::connect(public).await.is_ok() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the gateway never listened on {public}"
+        );
+        tokio::task::yield_now().await;
+    }
+
+    let response = get(public, "/api/users").await;
+
+    assert_eq!(
+        response.status(),
+        200,
+        "a target with its own ca_file must be reached through run"
+    );
+    assert_eq!(response.text().await.expect("the body arrives"), "over tls");
+    assert_eq!(secure.served(), 1);
+
+    gateway.abort();
 }
