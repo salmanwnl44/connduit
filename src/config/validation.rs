@@ -1275,6 +1275,51 @@ path = "/api/catalog"
         assert!(has_field(&errors_of(config), "limits.min_response_rate"));
     }
 
+    /// The ceilings are values, not only relationships.
+    ///
+    /// Every other test of these two constants is written *in terms of* the
+    /// constant -- `MAX_RESPONSE_RATE`, `MAX_RESPONSE_RATE + 1`,
+    /// `MAX_HEADER_BYTES + 1` -- so each stays green for any value it could
+    /// have: change the constant and the expectation changes with it. They
+    /// pin the relationship (the ceiling is usable, one above it is not) and
+    /// never the number.
+    ///
+    /// #436's sweep found four mutants surviving on exactly that.
+    /// `1024 * 1024 * 1024` becomes **3072** when `*` is replaced with `+`
+    /// and **0** when it is replaced with `/`, and the whole suite passed
+    /// both times. `MAX_HEADER_BYTES` has the same shape.
+    ///
+    /// Both doc comments say the value *is* the policy -- a gibibyte a second
+    /// is "not a protection setting" because no network client can sustain
+    /// it, and the header cap is the largest request head the gateway will
+    /// assemble -- so the value is what this test pins. Written as literals,
+    /// because an expression would be mutated alongside the constant.
+    #[test]
+    fn the_ceilings_are_the_documented_values() {
+        assert_eq!(
+            super::MAX_RESPONSE_RATE,
+            1_073_741_824,
+            "a gibibyte a second, the rate no client over a network can sustain"
+        );
+        assert_eq!(
+            super::MAX_HEADER_BYTES,
+            16_777_216,
+            "sixteen mebibytes, the largest request head that is assembled"
+        );
+        assert_eq!(super::MIN_HEADER_BYTES, 8192, "hyper's own floor");
+
+        // The second claim in `MAX_RESPONSE_RATE`'s documentation: the
+        // ceiling keeps the per-window requirement far inside a `u64`. Ten is
+        // `throughput::WINDOW` in seconds.
+        let per_window = super::MAX_RESPONSE_RATE
+            .checked_mul(10)
+            .expect("the per-window requirement fits in a u64");
+        assert!(
+            per_window < u64::MAX / 1_000_000,
+            "far inside, not merely inside: {per_window}"
+        );
+    }
+
     #[test]
     fn rejects_header_limits_above_their_ceilings() {
         let mut config = valid_config();
