@@ -2334,6 +2334,25 @@ path = "/api/users"
     /// not the floor's. 256 KiB keeps the body in flight for the whole test,
     /// which is the state ADR-0023 is about.
     async fn trickled_from_upstream(rate: u64) -> (bool, AppState) {
+        // One byte every quarter-window is 0.4 bytes a second: below any floor
+        // an operator could configure.
+        served_from_upstream(rate, 8, 1, throughput::WINDOW / 4).await
+    }
+
+    /// Forwards one large response and reads it back `chunk` bytes at a time,
+    /// advancing `step` of paused time between reads, through a pipe of
+    /// `pipe` bytes. Returns whether the gateway closed the connection, and
+    /// the state whose counters say how it ended.
+    ///
+    /// The pipe has to be far smaller than the body: the gateway's write then
+    /// blocks with bytes still owed, which is the only state in which the
+    /// floor's window runs at all.
+    async fn served_from_upstream(
+        rate: u64,
+        pipe: usize,
+        chunk: usize,
+        step: std::time::Duration,
+    ) -> (bool, AppState) {
         const BODY: usize = 256 * 1024;
 
         let upstream = backend(BODY).await;
@@ -2344,7 +2363,7 @@ path = "/api/users"
         let state = AppState::new(config, client());
         // Smaller than the response head, so the gateway's write blocks with
         // the response still owed and a window runs while it is blocked.
-        let (server, mut peer) = tokio::io::duplex(8);
+        let (server, mut peer) = tokio::io::duplex(pipe);
         let serving = tokio::spawn(serve_connections(
             OneConnection(Some(server)),
             state.clone(),
@@ -2373,12 +2392,13 @@ path = "/api/users"
 
         tokio::time::pause();
 
+        let mut taken = vec![0u8; chunk];
         let closed = tokio::time::timeout(throughput::WINDOW * 6, async {
             loop {
-                match peer.read(&mut byte).await {
+                match peer.read(&mut taken).await {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
-                        tokio::time::advance(throughput::WINDOW / 4).await;
+                        tokio::time::advance(step).await;
                         tokio::task::yield_now().await;
                     }
                 }
@@ -2451,6 +2471,45 @@ path = "/api/users"
             "off means off: no floor is created, so nothing is counted or cut"
         );
         assert_eq!(counted(&state, Outcome::ClientTooSlow), 0);
+    }
+
+    /// The floor measures the socket the write deadline watches, not a counter
+    /// of its own.
+    ///
+    /// L5 in `MUTATION_PASSES.md` replaces the shared `socket` handed to
+    /// `with_rate_floor` with a fresh `SocketProgress`. Both the floor and the
+    /// write deadline still exist and are still installed, so every test that
+    /// asserts a trickling client *is* cut stays green -- a floor reading a
+    /// counter stuck at zero cuts even more eagerly than a working one. The
+    /// fault only shows from the other side: a client that **is** keeping up
+    /// is cut as well, because the floor never sees the bytes it took.
+    ///
+    /// That is the gap this closes. Every other floor test either trickles
+    /// (cut, under the fault too) or configures no floor at all (nothing is
+    /// created, so no counter identity matters). None of them serves a client
+    /// that meets the floor, which is the only case that can tell the two
+    /// counters apart.
+    ///
+    /// The arithmetic, with `WINDOW` at ten seconds: 1 KiB taken every
+    /// quarter-window is 409 bytes a second against a 256-byte floor, so the
+    /// requirement is met with room to spare, while a 1 KiB pipe against a
+    /// 256 KiB body keeps the write blocked and the window running.
+    #[tokio::test]
+    async fn the_serve_wiring_does_not_cut_a_client_that_meets_the_floor() {
+        use crate::telemetry::counters::Outcome;
+
+        let (closed, state) = served_from_upstream(256, 1024, 1024, throughput::WINDOW / 4).await;
+
+        assert!(
+            !closed,
+            "this client takes 409 bytes a second against a 256-byte floor, \
+             so the floor it meets must not cut it"
+        );
+        assert_eq!(
+            counted(&state, Outcome::ClientTooSlow),
+            0,
+            "nothing was cut, so nothing may be counted as too slow"
+        );
     }
 
     /// A throwaway server identity on disk, removed when the test ends.
