@@ -17,6 +17,36 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// An address the operating system had free a moment ago.
+///
+/// # Why not configure port `0`
+///
+/// Letting the gateway bind port `0` would have no race at all, and it is not
+/// available: validation rejects port `0` for both the listener and the admin
+/// address (`src/config/validation.rs`, `PORT_ZERO` — "port 0 is not allowed;
+/// choose a fixed port"), because a gateway on a port nothing announces cannot
+/// be reached by an operator. A test must therefore name a port, and the only
+/// question is how it picks one.
+///
+/// # The window this leaves
+///
+/// The probe binds, reads the address back, and drops the listener, so the
+/// port is free — and anything on the machine may take it before the gateway
+/// binds. That window is real and was observed during #417's verification.
+///
+/// It is accepted, because the alternative is worse rather than safer: a
+/// hardcoded port collides *certainly* under contention, which is what #420
+/// recorded twice in one day, while this collides only on a coincidence of
+/// timing. What makes it tolerable is that the caller must make the failure
+/// legible — see [`Listening`], which keeps a child's output for exactly this,
+/// and `StartupError::Bind`, which formats as "cannot bind to {address}". A
+/// test that reports only "it never listened" turns this window into the
+/// hardest kind of flake to act on.
+pub fn free_address() -> SocketAddr {
+    let probe = TcpListener::bind("127.0.0.1:0").expect("bind a probe port");
+    probe.local_addr().expect("read the local address")
+}
+
 /// What the upstream does once it has read a request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Behaviour {

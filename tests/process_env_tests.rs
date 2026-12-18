@@ -9,13 +9,7 @@ mod support;
 use std::net::SocketAddr;
 use std::process::{Child, Command, Stdio};
 
-use support::{MockUpstream, watch_for_listening};
-
-/// Returns a loopback address that was free a moment ago.
-fn free_address() -> SocketAddr {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a probe port");
-    probe.local_addr().expect("read the local address")
-}
+use support::{MockUpstream, free_address, watch_for_listening};
 
 /// A configuration file that removes itself when the test ends.
 struct TempConfig(std::path::PathBuf);
