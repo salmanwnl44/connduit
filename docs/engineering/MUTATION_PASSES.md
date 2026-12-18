@@ -348,6 +348,10 @@ otherwise be free.
 
 ### Four faults are caught by a test that never finishes
 
+> **Resolved 2026-12-16 (#428).** None of the four hangs any more: each
+> now fails with a named assertion, measured at the end of this section.
+> What follows records the pass as it ran.
+
 I8, I17, I23 and I30 each stop a deadline reaching the operation it bounds, and
 the test that holds each one waits for the cut that no longer comes. None of
 the four fails.
@@ -389,6 +393,43 @@ the operation directly while their "must keep waiting" counterparts wrap it in
 tests than a verification pass should carry, so it is filed as #428
 rather than done here, with the three faults named so the fix can be checked
 against them.
+
+#### How it was fixed, and what the faults cost now
+
+**Resolved 2026-12-16 (#428).** Every awaited operation in `src/idle.rs`'s
+tests that a deadline is supposed to cut now goes through `must_not_park`,
+which wraps it in a `tokio::time::timeout` of four periods. That keeps a timer
+pending, so auto-advance still has something to jump to, and turns "the
+deadline never fired" from a hang into a failure that says so. No assertion
+changed: the call sites keep their own `expect_err` and elapsed checks, and a
+bound four times the deadline under test cannot cut a correct one short.
+
+Re-applying each fault against the fixed suite:
+
+| Fault | In this pass | With the bound in place |
+| --- | --- | --- |
+| I8 | 3423 s, killed by hand | FAILED, 3 named tests, 0.03 s |
+| I17 | parked for ever | FAILED, 6 named tests, 0.00 s |
+| I23 | parked for ever | FAILED, 1 named test, 0.01 s |
+| I30 | parked for ever | FAILED, 1 named test, 0.00 s |
+
+A clean run is 34 passed, 0 failed.
+
+Two corrections to what this section says above.
+
+**The count was six; it is eleven.** Eleven awaited operations across eleven
+tests had the bare shape, not the six listed in #428. The five the issue did
+not name are `a_pending_read_survives_while_writes_make_progress`,
+`the_read_deadline_is_suspended_while_the_upstream_is_awaited`,
+`a_body_nobody_has_asked_for_does_not_run_the_read_deadline`,
+`a_stalled_upstream_stream_fails_at_the_idle_bound_then_ends` and
+`the_gate_stays_suspended_until_the_response_body_is_dropped`. The last two are
+the tests that hold I23 and I30, so a fix limited to the six named would have
+left two of the four faults still hanging.
+
+**I30 belongs with the other three.** This section names four faults, and #428
+named three of them in its acceptance, leaving I30 out. Its test is in the
+eleven and it is verified above.
 
 ### What this pass does not cover
 
