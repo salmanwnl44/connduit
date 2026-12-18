@@ -181,6 +181,8 @@ impl MockUpstreamBuilder {
         let recorded = Arc::clone(&requests);
         let served = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&served);
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let signal = Arc::clone(&arrived);
 
         let behaviour = self.behaviour.clone();
         let status = self.status;
@@ -197,6 +199,10 @@ impl MockUpstreamBuilder {
                     return;
                 };
                 counter.fetch_add(1, Ordering::SeqCst);
+                // Wakes `wait_for_connection`. `notify_one` stores a
+                // permit when nobody is waiting yet, so a connection
+                // that arrives before the test awaits is not lost.
+                signal.notify_one();
 
                 let request = read_request(&mut socket);
                 recorded
@@ -253,6 +259,7 @@ impl MockUpstreamBuilder {
             address,
             requests,
             served,
+            arrived,
         }
     }
 }
@@ -262,6 +269,8 @@ pub struct MockUpstream {
     address: SocketAddr,
     requests: Arc<Mutex<Vec<String>>>,
     served: Arc<AtomicUsize>,
+    /// Raised by the accept thread for every connection it takes.
+    arrived: Arc<tokio::sync::Notify>,
 }
 
 impl MockUpstream {
@@ -291,6 +300,34 @@ impl MockUpstream {
     /// How many connections have been accepted.
     pub fn connections(&self) -> usize {
         self.served.load(Ordering::SeqCst)
+    }
+
+    /// Resolves once at least one connection has been accepted.
+    ///
+    /// # Why not poll `connections`
+    ///
+    /// #389 records four waits that spun on a condition with
+    /// `yield_now`, which starves what it is waiting for: on a two-core
+    /// runner the spin occupies the cores the other side needs. Three of
+    /// them waited on a subprocess and #417 replaced those with
+    /// [`watch_for_listening`], which blocks on a pipe.
+    ///
+    /// This one waits on the mock's own accept thread, which is in this
+    /// process -- so it can share a primitive, and #389's reason for
+    /// leaving the spin in place ("there is no synchronisation primitive
+    /// shared with one") does not apply. That makes this the explicit
+    /// synchronization `AGENTS.md` asks for rather than an exception to
+    /// it, and it needs no amendment to the no-sleep rule.
+    ///
+    /// Callers still bound the wait, so a connection that never arrives
+    /// fails the test instead of hanging it (#428).
+    pub async fn wait_for_connection(&self) {
+        loop {
+            if self.connections() > 0 {
+                return;
+            }
+            self.arrived.notified().await;
+        }
     }
 }
 

@@ -14,7 +14,7 @@ mod support;
 use std::net::SocketAddr;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use support::{MockUpstream, free_address, watch_for_listening};
 
@@ -176,14 +176,12 @@ async fn ctrl_break_drains_in_flight_requests_and_exits_zero() {
     });
 
     // Send the event only once the request has reached the upstream.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while upstream.connections() == 0 {
-        assert!(
-            Instant::now() < deadline,
-            "the request never reached the upstream"
-        );
-        tokio::task::yield_now().await;
-    }
+    // Awaited rather than spun on: the spin starved what it waited for
+    // (#389). Bounded, so a request that never arrives fails this test
+    // rather than hanging it (#428).
+    tokio::time::timeout(Duration::from_secs(10), upstream.wait_for_connection())
+        .await
+        .expect("the request never reached the upstream");
 
     tokio::task::spawn_blocking(move || send_ctrl_break(pid))
         .await
