@@ -48,6 +48,7 @@ If two sources conflict materially, **stop and report the conflict**. Do not cho
 | Any Rust code | `docs/engineering/CODING_STANDARDS.md`, `docs/engineering/TESTING_STRATEGY.md` |
 | Anything that will be merged | `docs/engineering/QUALITY_GATES.md`, `docs/engineering/CODE_REVIEW.md` |
 | AI-assisted work | `docs/llmops/AI_ASSISTED_DEVELOPMENT.md` |
+| A decision you are unsure you may take alone | `docs/engineering/DECISION_AUTHORITY.md` |
 | Security-sensitive area | `docs/security/THREAT_MODEL.md` |
 
 `DESIGN.md` is the normative specification. It points at the released pack in `versions/`. Where it is silent, **do not invent behavior to fill the gap**: escalate. `docs/engineering/BOOTSTRAP_AUDIT.md` describes the repository at bootstrap, not today.
@@ -330,14 +331,29 @@ The following are automatic rejection reasons:
 
 ## 14. Escalation triggers
 
+Section 2 ranks the documents and section 3 forbids inventing behaviour where
+`DESIGN.md` is silent. Those two rules settle most questions on their own:
+**where a higher-precedence document determines the answer, there is nothing to
+escalate — reading it is the work.** Escalation is for what the documents
+cannot settle.
+
 Stop and ask a human when:
 
-- the specification is missing, contradictory, or silent on observable behavior;
-- a change affects the public API, config schema, or wire behavior;
-- a new dependency or architectural boundary is needed;
-- a security control, authentication path, or secret is involved;
-- tests fail for reasons you cannot explain;
-- the change would exceed the budget or require touching unrelated modules;
-- you are about to make an irreversible change.
+- two sources conflict materially, or the specification is silent on observable behavior;
+- a non-negotiable from section 5 would have to move: a crate-level lint, a new dependency, an architectural boundary, or a change budget;
+- the question is a product or risk preference with no technical answer, so reading more cannot resolve it;
+- the change is irreversible, or sends anything outside the repository;
+- the options differ in how they could *fail* rather than in what they do;
+- tests fail for reasons you cannot explain.
 
-When escalating, state the decision needed, the options, your recommendation, and the consequences of each option.
+Otherwise decide, proceed, and say in the pull request what you assumed and
+what would change it. A question that blocks is reserved for the list above; it
+stops only the work that depends on its answer, never the rest of the task.
+
+When escalating, state the decision needed, the options, your recommendation,
+and the consequences of each option. Say which parts are measured and which are
+still assumed, and cost each option — "smallest diff" and "needs an ADR plus a
+lint exception" are different answers to the same question.
+
+Full policy, with the worked examples this project has already produced:
+`docs/engineering/DECISION_AUTHORITY.md`.
