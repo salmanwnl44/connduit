@@ -5,7 +5,7 @@
 # runtime image (bookworm, Debian 12): a binary built against a newer glibc
 # than the one it runs on does not start. Both base images are pinned by
 # digest; dependabot proposes the updates.
-FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS builder
+FROM rust:1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
 WORKDIR /build
 
 # Copy the manifests first so a source-only change reuses the dependency layer.
